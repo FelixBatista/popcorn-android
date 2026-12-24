@@ -73,8 +73,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_below="@id/title_header"
-                android:layout_toLeftOf="@id/play_button"
-                android:layout_toStartOf="@id/play_button"
                 android:layout_marginTop="@dimen/detail_vertical_offset"
                 android:layout_marginLeft="@dimen/detail_title_header_offset"
                 android:layout_marginStart="@dimen/detail_title_header_offset"

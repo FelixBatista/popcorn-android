@@ -48,8 +48,6 @@ import butter.droid.tv.TVButterApplication;
 import butter.droid.tv.activities.TVMediaDetailActivity;
 import butter.droid.tv.presenters.MediaCardPresenter;
 import butter.droid.tv.utils.BackgroundUpdater;
-import hugo.weaving.DebugLog;
-
 public class TVSearchFragment extends androidx.leanback.app.SearchFragment
 		implements androidx.leanback.app.SearchFragment.SearchResultProvider {
 	private static final int SEARCH_DELAY_MS = 300;
@@ -123,8 +121,6 @@ public class TVSearchFragment extends androidx.leanback.app.SearchFragment
 		queryByWords(query);
 		return true;
 	}
-
-	@DebugLog
 	private void loadRows(String query) {
 		//mShowsProvider.cancel();
 		mRowsAdapter.clear();
@@ -174,12 +170,22 @@ public class TVSearchFragment extends androidx.leanback.app.SearchFragment
 	}
 
 	private void addRow(String title, List<MediaCardPresenter.MediaCardItem> items) {
-		mRowsAdapter.remove(mLoadingRow);
+		mHandler.post(new Runnable() {
+			@Override
+			public void run() {
+				mRowsAdapter.remove(mLoadingRow);
+			}
+		});
 
 		HeaderItem header = new HeaderItem(0, title);
 		ArrayObjectAdapter listRowAdapter = new ArrayObjectAdapter(new MediaCardPresenter(getActivity()));
 		listRowAdapter.addAll(0, items);
-		mRowsAdapter.add(new ListRow(header, listRowAdapter));
+		mHandler.post(new Runnable() {
+			@Override
+			public void run() {
+				mRowsAdapter.add(new ListRow(header, listRowAdapter));
+			}
+		});
 	}
 
 	private void addLoadingRow() {

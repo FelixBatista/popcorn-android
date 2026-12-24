@@ -17,18 +17,14 @@
 
 package butter.droid.activities;
 
-import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.google.android.material.tabs.TabLayout;
-import androidx.core.app.ActivityCompat;
 import androidx.fragment.app.FragmentManager;
 import androidx.core.content.ContextCompat;
 import androidx.viewpager.widget.ViewPager;
@@ -38,16 +34,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.Toast;
 
-import java.io.IOException;
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
-import java.util.HashMap;
-
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.Response;
 
 import javax.inject.Inject;
 
@@ -60,8 +47,10 @@ import butter.droid.base.beaming.BeamPlayerNotificationService;
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.manager.provider.ProviderManager;
 import butter.droid.base.manager.youtube.YouTubeManager;
+import butter.droid.base.providers.media.AnimeProvider;
 import butter.droid.base.providers.media.models.Movie;
 import butter.droid.base.torrent.StreamInfo;
+import butter.droid.base.torrent.TorrentSourceResolver;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.base.utils.ProviderUtils;
 import butter.droid.base.vpn.VPNManager;
@@ -77,7 +66,7 @@ import timber.log.Timber;
  */
 public class MainActivity extends ButterBaseActivity implements ProviderManager.OnProviderChangeListener {
 
-    private static final int PERMISSIONS_REQUEST = 123;
+    private static final int MENU_RETURN_TO_PLAYER = 0x7201;
 
     @Inject
     ProviderManager providerManager;
@@ -102,28 +91,28 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
                 .getComponent()
                 .inject(this);
 
-        super.onCreate(savedInstanceState, R.layout.activity_main);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_main);
 
         if (!PrefUtils.contains(this, TermsActivity.TERMS_ACCEPTED)) {
-            startActivity(new Intent(this, TermsActivity.class));
-        }
-
-        if(!isFullAccessStorageAllowed()){
-            ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE}, PERMISSIONS_REQUEST);
+            Intent terms = new Intent(this, TermsActivity.class);
+            if (Intent.ACTION_VIEW.equals(getIntent().getAction()) && getIntent().getData() != null) {
+                terms.setData(getIntent().getData());
+                terms.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            startActivity(terms);
+            finish();
+            return;
         }
 
         String action = getIntent().getAction();
         Uri data = getIntent().getData();
         if (action != null && action.equals(Intent.ACTION_VIEW) && data != null) {
-            String streamUrl = data.toString();
-            try {
-                streamUrl = URLDecoder.decode(streamUrl, "utf-8");
-                StreamLoadingActivity.startActivity(this, new StreamInfo(streamUrl));
+            TorrentSourceResolver.resolve(this, data, location -> {
+                StreamLoadingActivity.startActivity(this, new StreamInfo(location));
                 finish();
-                return;
-            } catch (UnsupportedEncodingException e) {
-                e.printStackTrace();
-            }
+            });
+            return;
         }
 
         FragmentManager.enableDebugLogging(BuildConfig.DEBUG);
@@ -148,6 +137,10 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
         }
 
         @ProviderManager.ProviderType int provider = PrefUtils.get(this, Prefs.DEFAULT_PROVIDER, ProviderManager.PROVIDER_TYPE_MOVIE);
+        if (provider == ProviderManager.PROVIDER_TYPE_ANIME && !AnimeProvider.hasConfiguredCatalog(this)) {
+            provider = ProviderManager.PROVIDER_TYPE_MOVIE;
+            PrefUtils.save(this, Prefs.DEFAULT_PROVIDER, provider);
+        }
         mNavigationDrawerFragment.selectItem(provider);
         showProvider(provider);
     }
@@ -210,11 +203,29 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
         MenuItem playerTestMenuItem = menu.findItem(R.id.action_playertests);
         playerTestMenuItem.setVisible(BuildConfig.DEBUG);
 
+        MenuItem returnToPlayer = menu.add(Menu.NONE, MENU_RETURN_TO_PLAYER, Menu.NONE,
+                R.string.return_to_player);
+        returnToPlayer.setIcon(R.drawable.ic_av_play);
+        returnToPlayer.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        returnToPlayer.setVisible(VideoPlayerActivity.hasActivePlayer());
+
         return true;
     }
 
     @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        MenuItem returnToPlayer = menu.findItem(MENU_RETURN_TO_PLAYER);
+        if (returnToPlayer != null) {
+            returnToPlayer.setVisible(VideoPlayerActivity.hasActivePlayer());
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
     public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == MENU_RETURN_TO_PLAYER) {
+            return VideoPlayerActivity.returnToActivePlayer(this);
+        }
         switch (item.getItemId()) {
             case android.R.id.home:
                 /* Override default {@link pct.droid.activities.BaseActivity } behaviour */
@@ -303,8 +314,9 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
                 final String location = files[index];
                 if (location.equals("dialog")) {
                     final EditText dialogInput = new EditText(MainActivity.this);
-                    dialogInput.setText(
-                            "http://download.wavetlan.com/SVV/Media/HTTP/MP4/ConvertedFiles/QuickTime/QuickTime_test13_5m19s_AVC_VBR_324kbps_640x480_25fps_AAC-LCv4_CBR_93.4kbps_Stereo_44100Hz.mp4");
+                    // Do not ship a stale test-media URL; this field is for
+                    // entering a user-provided HTTP/file location.
+                    dialogInput.setText("");
                     AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
                             .setView(dialogInput)
                             .setPositiveButton("Start", new DialogInterface.OnClickListener() {
@@ -320,10 +332,10 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
                                     BeamManager bm = BeamManager.getInstance(MainActivity.this);
                                     if (bm.isConnected()) {
                                         BeamPlayerActivity.startActivity(MainActivity.this,
-                                                new StreamInfo(media, null, null, null, null, location), 0);
+                                                StreamInfo.forVideo(media, location), 0);
                                     } else {
                                         VideoPlayerActivity.startActivity(MainActivity.this,
-                                                new StreamInfo(media, null, null, null, null, location), 0);
+                                                StreamInfo.forVideo(media, location), 0);
                                     }
                                 }
                             });
@@ -339,35 +351,9 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
                     final Movie media = new Movie();
                     media.videoId = "bigbucksbunny";
                     media.title = file_types[index];
-                    media.subtitles = new HashMap<>();
-                    media.subtitles.put("en", "http://sv244.cf/bbb-subs.srt");
-
-                    providerManager.getCurrentSubsProvider().download(media, "en", new Callback() {
-                        @Override
-                        public void onFailure(Call call, IOException e) {
-                            BeamManager bm = BeamManager.getInstance(MainActivity.this);
-
-                            if (bm.isConnected()) {
-                                BeamPlayerActivity.startActivity(MainActivity.this,
-                                        new StreamInfo(media, null, null, null, null, location), 0);
-                            } else {
-                                VideoPlayerActivity.startActivity(MainActivity.this,
-                                        new StreamInfo(media, null, null, null, null, location), 0);
-                            }
-                        }
-
-                        @Override
-                        public void onResponse(Call call, Response response) throws IOException {
-                            BeamManager bm = BeamManager.getInstance(MainActivity.this);
-                            if (bm.isConnected()) {
-                                BeamPlayerActivity.startActivity(MainActivity.this,
-                                        new StreamInfo(media, null, null, "en", null, location), 0);
-                            } else {
-                                VideoPlayerActivity.startActivity(MainActivity.this,
-                                        new StreamInfo(media, null, null, "en", null, location), 0);
-                            }
-                        }
-                    });
+                    // The former hard-coded subtitle mirror is retired. Player
+                    // tests now use the supplied media URL without that link.
+                    startPlayerTest(media, location);
                 }
             }
         });
@@ -375,25 +361,13 @@ public class MainActivity extends ButterBaseActivity implements ProviderManager.
         builder.show();
     }
 
-    private boolean isFullAccessStorageAllowed() {
-        int read = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE);
-        int write = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE);
-
-        if (read == PackageManager.PERMISSION_GRANTED && write == PackageManager.PERMISSION_GRANTED)
-            return true;
-
-        return false;
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String permissions[], @NonNull int[] grantResults) {
-        switch (requestCode) {
-            case PERMISSIONS_REQUEST: {
-                if (grantResults.length < 1 || grantResults[0] == PackageManager.PERMISSION_DENIED) {
-                    Toast.makeText(this,"Permissions granted, now you can read and write the storage",Toast.LENGTH_LONG).show();
-                    finish();
-                }
-            }
+    private void startPlayerTest(Movie media, String location) {
+        BeamManager bm = BeamManager.getInstance(MainActivity.this);
+        StreamInfo info = StreamInfo.forVideo(media, location);
+        if (bm.isConnected()) {
+            BeamPlayerActivity.startActivity(MainActivity.this, info, 0);
+        } else {
+            VideoPlayerActivity.startActivity(MainActivity.this, info, 0);
         }
     }
 

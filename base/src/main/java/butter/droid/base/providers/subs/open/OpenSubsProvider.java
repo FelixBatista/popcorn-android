@@ -1,299 +1,160 @@
-/*
- * This file is part of Butter.
- *
- * Butter is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * Butter is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with Butter. If not, see <http://www.gnu.org/licenses/>.
- */
-
+/* This file is part of Butter. Distributed under GPL-3.0-or-later. */
 package butter.droid.base.providers.subs.open;
 
 import android.content.Context;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
+import java.io.IOException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
+import butter.droid.base.content.preferences.ServiceEndpoints;
 import butter.droid.base.providers.media.models.Episode;
+import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.providers.media.models.Movie;
 import butter.droid.base.providers.subs.SubsProvider;
-import de.timroes.axmlrpc.XMLRPCCallback;
-import de.timroes.axmlrpc.XMLRPCClient;
-import de.timroes.axmlrpc.XMLRPCException;
-import de.timroes.axmlrpc.XMLRPCServerException;
+import okhttp3.Call;
+import okhttp3.HttpUrl;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 
-public class OpenSubsProvider extends SubsProvider {
+/** OpenSubtitles.com REST integration. File IDs are resolved only when a subtitle is selected. */
+public final class OpenSubsProvider extends SubsProvider {
+    private static final String API = "https://api.opensubtitles.com/api/v1/";
+    private static final String USER_AGENT = "PopcornTimeAndroid v0.3.6";
+    private static final String FILE_PREFIX = "opensubtitles-file:";
+    private static final MediaType JSON = MediaType.get("application/json");
+    private final Context context;
+    private final OkHttpClient apiClient;
 
-    static final String API_URL = "http://api.opensubtitles.org/xml-rpc";
-    static final String USER_AGENT = "Popcorn Time NodeJS";//"Popcorn Time Android v1";
-
-    private final XMLRPCClient client;
-
-    private final ArrayList<Long> ongoingCalls = new ArrayList<>();
-
-    public OpenSubsProvider(Context context, OkHttpClient client, ObjectMapper mapper, XMLRPCClient xmlClient) {
+    public OpenSubsProvider(Context context, OkHttpClient client, ObjectMapper mapper) {
         super(context, client, mapper);
-        this.client = xmlClient;
+        this.context = context.getApplicationContext();
+        // Never forward the API key to a redirected host.
+        this.apiClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build();
     }
 
-    @Override
-    public void getList(final Movie movie, final Callback callback) {
-        login(new XMLRPCCallback() {
-            @Override
-            public void onResponse(long id, Object result) {
-                Map<String, Object> response = (Map<String, Object>) result;
-                String token = (String) response.get("token");
+    @Override public boolean isAvailable() {
+        return !ServiceEndpoints.subtitleKey(context).isEmpty();
+    }
 
-                if (token != null && !token.isEmpty()) {
-                    search(movie, token, new XMLRPCCallback() {
-                        @Override
-                        public void onResponse(long id, Object result) {
-                            Map<String, Integer[]> scoreMap = new HashMap<>();
-                            Map<String, String> subsMap = new HashMap<>();
-                            Map<String, Object> subData = (Map<String, Object>) result;
-                            if (subData != null && subData.get("data") != null && subData.get("data") instanceof Object[]) {
-                                Object[] dataList = (Object[]) subData.get("data");
-                                for (Object dataItem : dataList) {
-                                    Map<String, String> item = (Map<String, String>) dataItem;
-                                    if (!item.get("SubFormat").equals("srt")) {
-                                        continue;
-                                    }
+    @Override public void getList(Movie movie, Callback callback) {
+        search(movie == null ? null : movie.imdbId, 0, 0, callback);
+    }
 
-                                    // imdb & year check
-                                    if (Integer.parseInt(item.get("IDMovieImdb")) != Integer.parseInt(movie.imdbId.replace("tt", ""))) {
-                                        continue;
-                                    }
-                                    if (!item.get("MovieYear").equals(movie.year)) {
-                                        continue;
-                                    }
+    @Override public void getList(Episode episode, Callback callback) {
+        if (episode == null || episode.season <= 0 || episode.episode <= 0) {
+            callback.onFailure(new IOException("Missing episode identity"));
+            return;
+        }
+        search(episode.imdbId, episode.season, episode.episode, callback);
+    }
 
-                                    String url = item.get("SubDownloadLink").replace(".gz", ".srt");
-                                    String lang = item.get("ISO639").replace("pb", "pt-br");
-                                    int downloads = Integer.parseInt(item.get("SubDownloadsCnt"));
-                                    int score = 0;
-
-                                    if (item.get("MatchedBy").equals("tag")) {
-                                        score += 50;
-                                    }
-                                    if (item.get("UserRank").equals("trusted")) {
-                                        score += 100;
-                                    }
-                                    if (!subsMap.containsKey(lang)) {
-                                        subsMap.put(lang, url);
-                                        scoreMap.put(lang, new Integer[]{score, downloads});
-                                    } else if (score > scoreMap.get(lang)[0] || (score == scoreMap.get(lang)[0] && downloads > scoreMap.get(lang)[1])) {
-                                        subsMap.put(lang, url);
-                                        scoreMap.put(lang, new Integer[]{score, downloads});
-                                    }
-                                }
-
-                                callback.onSuccess(subsMap);
-                            } else {
-                                callback.onFailure(new XMLRPCException("No subs found"));
-                                removeCall(id);
-                            }
-                        }
-
-                        @Override
-                        public void onError(long id, XMLRPCException error) {
-                            callback.onFailure(error);
-                            removeCall(id);
-                        }
-
-                        @Override
-                        public void onServerError(long id, XMLRPCServerException error) {
-                            callback.onFailure(error);
-                            removeCall(id);
-                        }
-                    });
-                } else {
-                    callback.onFailure(new XMLRPCException("Token not correct"));
+    private void search(String imdbId, int season, int episode, Callback callback) {
+        String id = numericImdbId(imdbId);
+        if (!isAvailable() || id == null) {
+            callback.onFailure(new IOException("OpenSubtitles API key or IMDb ID missing"));
+            return;
+        }
+        HttpUrl.Builder url = HttpUrl.parse(API + "subtitles").newBuilder();
+        if (season > 0) {
+            url.addQueryParameter("episode_number", Integer.toString(episode));
+            url.addQueryParameter("parent_imdb_id", id);
+            url.addQueryParameter("season_number", Integer.toString(season));
+        } else {
+            url.addQueryParameter("imdb_id", id);
+        }
+        request(new Request.Builder().url(url.build()), new okhttp3.Callback() {
+            @Override public void onFailure(Call call, IOException error) { callback.onFailure(error); }
+            @Override public void onResponse(Call call, Response response) {
+                try (Response closeable = response) {
+                    JsonNode root = readResponse(closeable);
+                    callback.onSuccess(parseSubtitles(root));
+                } catch (IOException | RuntimeException error) {
+                    callback.onFailure(error);
                 }
-            }
-
-            @Override
-            public void onError(long id, XMLRPCException error) {
-                callback.onFailure(error);
-                removeCall(id);
-            }
-
-            @Override
-            public void onServerError(long id, XMLRPCServerException error) {
-                callback.onFailure(error);
-                removeCall(id);
             }
         });
     }
 
-    @Override
-    public void getList(final Episode episode, final Callback callback) {
-        login(new XMLRPCCallback() {
-            @Override
-            public void onResponse(long id, Object result) {
-                Map<String, Object> response = (Map<String, Object>) result;
-                String token = (String) response.get("token");
-
-                final String episodeStr = Integer.toString(episode.episode);
-                final String seasonStr = Integer.toString(episode.season);
-
-                if (token != null && !token.isEmpty()) {
-                    search(episode, token, new XMLRPCCallback() {
-                        @Override
-                        public void onResponse(long id, Object result) {
-                            Map<String, Map<String, String>> returnMap = new HashMap<>();
-                            Map<String, Integer[]> scoreMap = new HashMap<>();
-                            Map<String, String> episodeMap = new HashMap<>();
-                            Map<String, Object> subData = (Map<String, Object>) result;
-                            if (subData != null && subData.get("data") != null && subData.get("data") instanceof Object[]) {
-                                Object[] dataList = (Object[]) subData.get("data");
-                                for (Object dataItem : dataList) {
-                                    Map<String, String> item = (Map<String, String>) dataItem;
-                                    if (!item.get("SubFormat").equals("srt")) {
-                                        continue;
-                                    }
-
-                                    // episode check
-                                    if (Integer.parseInt(item.get("SeriesIMDBParent")) != Integer.parseInt(episode.imdbId.replace("tt", ""))) {
-                                        continue;
-                                    }
-                                    if (!item.get("SeriesSeason").equals(seasonStr)) {
-                                        continue;
-                                    }
-                                    if (!item.get("SeriesEpisode").equals(episodeStr)) {
-                                        continue;
-                                    }
-
-                                    String url = item.get("SubDownloadLink").replace(".gz", ".srt");
-                                    String lang = item.get("ISO639").replace("pb", "pt-br");
-                                    int downloads = Integer.parseInt(item.get("SubDownloadsCnt"));
-                                    int score = 0;
-
-                                    if (item.get("MatchedBy").equals("tag")) {
-                                        score += 50;
-                                    }
-                                    if (item.get("UserRank").equals("trusted")) {
-                                        score += 100;
-                                    }
-                                    if (!episodeMap.containsKey(lang)) {
-                                        episodeMap.put(lang, url);
-                                        scoreMap.put(lang, new Integer[]{score, downloads});
-                                    } else if (score > scoreMap.get(lang)[0] || (score == scoreMap.get(lang)[0] && downloads > scoreMap.get(lang)[1])) {
-                                        episodeMap.put(lang, url);
-                                        scoreMap.put(lang, new Integer[]{score, downloads});
-                                    }
-                                }
-                                returnMap.put(episode.videoId, episodeMap);
-                                callback.onSuccess(returnMap.get(episode.videoId));
-                            } else {
-                                callback.onFailure(new XMLRPCException("No subs found"));
-                                removeCall(id);
+    @Override public Call download(Media media, String language, okhttp3.Callback callback) {
+        String value = media == null || media.subtitles == null ? null : media.subtitles.get(language);
+        if (value == null || !value.startsWith(FILE_PREFIX)) return super.download(media, language, callback);
+        String fileId = value.substring(FILE_PREFIX.length());
+        if (!isAvailable() || !fileId.matches("[0-9]+")) {
+            callback.onFailure(null, new IOException("Invalid OpenSubtitles file ID or API key"));
+            return null;
+        }
+        String body = "{\"file_id\":" + fileId + ",\"sub_format\":\"srt\"}";
+        return request(new Request.Builder().url(API + "download").post(RequestBody.create(body, JSON)),
+                new okhttp3.Callback() {
+                    @Override public void onFailure(Call call, IOException error) { callback.onFailure(call, error); }
+                    @Override public void onResponse(Call call, Response response) {
+                        try (Response closeable = response) {
+                            String link = readResponse(closeable).path("link").asText("");
+                            HttpUrl url = HttpUrl.parse(link);
+                            if (url == null || !url.isHttps() || !url.username().isEmpty() || !url.password().isEmpty()) {
+                                throw new IOException("Invalid subtitle download link");
                             }
+                            downloadUrl(media, language, url.toString(), "subtitle.srt", callback);
+                        } catch (IOException | RuntimeException error) {
+                            callback.onFailure(call, error instanceof IOException ? (IOException) error : new IOException(error));
                         }
+                    }
+                });
+    }
 
-                        @Override
-                        public void onError(long id, XMLRPCException error) {
-                            callback.onFailure(error);
-                            removeCall(id);
-                        }
+    private Call request(Request.Builder builder, okhttp3.Callback callback) {
+        Request request = builder.header("Api-Key", ServiceEndpoints.subtitleKey(context))
+                .header("User-Agent", USER_AGENT).header("Accept", "application/json")
+                .tag(OpenSubsProvider.class).build();
+        Call call = apiClient.newCall(request);
+        call.enqueue(callback);
+        return call;
+    }
 
-                        @Override
-                        public void onServerError(long id, XMLRPCServerException error) {
-                            callback.onFailure(error);
-                            removeCall(id);
-                        }
-                    });
-                } else {
-                    callback.onFailure(new XMLRPCException("Token not correct"));
-                }
+    private JsonNode readResponse(Response response) throws IOException {
+        if (!response.isSuccessful() || response.body() == null) {
+            throw new IOException("OpenSubtitles returned HTTP " + response.code());
+        }
+        JsonNode node = mapper.readTree(response.body().string());
+        if (node == null) throw new IOException("Empty OpenSubtitles response");
+        return node;
+    }
+
+    static String numericImdbId(String value) {
+        if (value == null) return null;
+        String id = value.trim().toLowerCase(Locale.US);
+        if (id.startsWith("tt")) id = id.substring(2);
+        if (!id.matches("[0-9]+")) return null;
+        return id.replaceFirst("^0+(?!$)", "");
+    }
+
+    static Map<String, String> parseSubtitles(JsonNode root) {
+        Map<String, String> result = new LinkedHashMap<>();
+        Map<String, Integer> scores = new HashMap<>();
+        JsonNode rows = root.path("data");
+        if (!rows.isArray()) return result;
+        for (JsonNode row : rows) {
+            JsonNode attributes = row.path("attributes");
+            String language = attributes.path("language").asText("").toLowerCase(Locale.US);
+            JsonNode files = attributes.path("files");
+            if (!language.matches("[a-z]{2,3}(-[a-z]{2})?") || !files.isArray() || files.size() == 0) continue;
+            long fileId = files.get(0).path("file_id").asLong(0);
+            if (fileId <= 0) continue;
+            int score = attributes.path("download_count").asInt(0);
+            if (!scores.containsKey(language) || score > scores.get(language)) {
+                result.put(language, FILE_PREFIX + fileId);
+                scores.put(language, score);
             }
-
-            @Override
-            public void onError(long id, XMLRPCException error) {
-                callback.onFailure(error);
-                removeCall(id);
-            }
-
-            @Override
-            public void onServerError(long id, XMLRPCServerException error) {
-                callback.onFailure(error);
-                removeCall(id);
-            }
-        });
-    }
-
-    @Override
-    public void cancel() {
-        super.cancel();
-
-        synchronized (ongoingCalls) {
-            for (Long ongoingCall : ongoingCalls) {
-                client.cancel(ongoingCall);
-            }
-            ongoingCalls.clear();
         }
+        return result;
     }
-
-    private void removeCall(long callId) {
-        synchronized (ongoingCalls) {
-            ongoingCalls.remove(callId);
-        }
-    }
-
-    /**
-     * Login to server and get token
-     *
-     * @param callback XML RPC callback
-     */
-    private void login(XMLRPCCallback callback) {
-        long callId = client.callAsync(callback, "LogIn", "", "", "en", USER_AGENT);
-        synchronized (ongoingCalls) {
-            ongoingCalls.add(callId);
-        }
-    }
-
-    /**
-     * @param episode  Episode
-     * @param token    Login token
-     * @param callback XML RPC callback callback
-     */
-    private void search(Episode episode, String token, XMLRPCCallback callback) {
-        Map<String, String> option = new HashMap<>();
-        option.put("imdbid", episode.imdbId.replace("tt", ""));
-        option.put("season", String.format(Locale.US, "%d", episode.season));
-        option.put("episode", String.format(Locale.US, "%d", episode.episode));
-        option.put("sublanguageid", "all");
-        long callId = client.callAsync(callback, "SearchSubtitles", token, new Object[]{option});
-        synchronized (ongoingCalls) {
-            ongoingCalls.add(callId);
-        }
-    }
-
-    /**
-     * @param movie  Movie
-     * @param token    Login token
-     * @param callback XML RPC callback callback
-     */
-    private void search(Movie movie, String token, XMLRPCCallback callback) {
-        Map<String, String> option = new HashMap<>();
-        option.put("imdbid", movie.imdbId.replace("tt", ""));
-        option.put("sublanguageid", "all");
-        long callId = client.callAsync(callback, "SearchSubtitles", token, new Object[]{option});
-        synchronized (ongoingCalls) {
-            ongoingCalls.add(callId);
-        }
-    }
-
 }

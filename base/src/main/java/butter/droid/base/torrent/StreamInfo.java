@@ -45,6 +45,11 @@ public class StreamInfo implements Parcelable {
         this(null, null, torrentUrl, "", null, null);
     }
 
+    /** Creates playback information for a direct video location. */
+    public static StreamInfo forVideo(Media media, String location) {
+        return new StreamInfo(media, null, null, "", null, "", location);
+    }
+
     public StreamInfo(Media media, String torrentUrl, String subtitleLanguage, String quality) {
         this(media, null, torrentUrl, "", subtitleLanguage, quality);
     }

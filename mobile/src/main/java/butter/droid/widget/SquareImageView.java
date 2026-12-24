@@ -21,9 +21,9 @@ import android.annotation.TargetApi;
 import android.content.Context;
 import android.os.Build;
 import android.util.AttributeSet;
-import android.widget.ImageView;
+import androidx.appcompat.widget.AppCompatImageView;
 
-public class SquareImageView extends ImageView {
+public class SquareImageView extends AppCompatImageView {
 
     public SquareImageView(Context context) {
         super(context);
@@ -39,7 +39,8 @@ public class SquareImageView extends ImageView {
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     public SquareImageView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-        super(context, attrs, defStyleAttr, defStyleRes);
+        // AppCompatImageView has no four-argument constructor.
+        super(context, attrs, defStyleAttr);
     }
 
     @Override

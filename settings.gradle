@@ -1,7 +1,9 @@
-include ':mobile', ':vlc', ':base', ':connectsdk', ':tv'
-
-include ":StreamServerTorrent"
-project(":StreamServerTorrent").projectDir = file("./base/submodules/TorrentStreamServer-Android/library")
-
-include ":StreamTorrent"
-project(":StreamTorrent").projectDir = file("./base/submodules/TorrentStreamServer-Android/TorrentStream-Android/library")
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = 'PopcornTimeAndroid'
+include ':base', ':mobile', ':tv', ':connectsdk', ':stream-server', ':stream-torrent'

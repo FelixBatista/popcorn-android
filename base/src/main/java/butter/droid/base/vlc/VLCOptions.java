@@ -51,6 +51,8 @@ public class VLCOptions {
     public final static int MEDIA_NO_HWACCEL = 0x02;
     private final static int MEDIA_PAUSED = 0x4;
     public final static int MEDIA_FORCE_AUDIO = 0x8;
+    /** Keep hardware decoding but avoid direct MediaCodec/OMX rendering to the output surface. */
+    public final static int MEDIA_NO_DIRECT_RENDER = 0x10;
 
     public static ArrayList<String> getLibOptions(Context context, boolean timeStreching, String subtitlesEncoding, boolean frameSkip, String chroma, boolean verboseMode) {
         final SharedPreferences pref = PreferenceManager.getDefaultSharedPreferences(context);
@@ -79,10 +81,7 @@ public class VLCOptions {
         /* XXX: why can't the default be fine ? #7792 */
         if (networkCaching > 0)
             options.add("--network-caching=" + networkCaching);
-        options.add("--androidwindow-chroma");
-        options.add(chroma != null && chroma.length() > 0 ? chroma : "RV32");
-
-        options.add(verboseMode ? "-vvv" : "-vv");
+        options.add(verboseMode ? "-vvv" : "--quiet");
         return options;
     }
 
@@ -128,6 +127,7 @@ public class VLCOptions {
 
     public static void setMediaOptions(Media media, Context context, int flags) {
         boolean noHardwareAcceleration = (flags & MEDIA_NO_HWACCEL) != 0;
+        boolean noDirectRender = (flags & MEDIA_NO_DIRECT_RENDER) != 0;
         boolean noVideo = (flags & MEDIA_VIDEO) == 0;
         final boolean paused = (flags & MEDIA_PAUSED) != 0;
         int hardwareAcceleration = HW_ACCELERATION_DISABLED;
@@ -146,6 +146,14 @@ public class VLCOptions {
                 media.addOption(":no-omxil-dr");
             }
         } /* else automatic: use default options */
+
+        // A Presentation-owned HDMI SurfaceView can reject MediaCodec direct
+        // rendering while hardware decode itself remains healthy. Keep decode
+        // accelerated but let LibVLC copy the output to that surface instead.
+        if (noDirectRender && hardwareAcceleration != HW_ACCELERATION_DISABLED) {
+            media.addOption(":no-mediacodec-dr");
+            media.addOption(":no-omxil-dr");
+        }
 
         if (noVideo)
             media.addOption(":no-video");

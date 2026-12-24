@@ -33,12 +33,12 @@ import butter.droid.tv.fragments.TVMediaGridFragment;
 import butter.droid.tv.fragments.TVMovieDetailsFragment;
 import butter.droid.tv.fragments.TVOverviewFragment;
 import butter.droid.tv.fragments.TVPreferencesFragment;
+import butter.droid.tv.fragments.TVPlaybackOverlayFragment;
 import butter.droid.tv.fragments.TVSearchFragment;
 import butter.droid.tv.fragments.TVShowDetailsFragment;
 import butter.droid.tv.fragments.TVStreamLoadingFragment;
 import butter.droid.tv.fragments.TVVideoPlayerFragment;
-import butter.droid.tv.service.RecommendationService;
-import butter.droid.tv.service.recommendation.RecommendationContentProvider;
+import butter.droid.tv.service.RecommendationWorker;
 import dagger.Component;
 
 @Singleton
@@ -69,7 +69,7 @@ public interface ApplicationComponent {
 
     void inject(TVWelcomeActivity activity);
 
-    void inject(RecommendationService service);
+    void inject(RecommendationWorker worker);
 
     void inject(TVOverviewFragment fragment);
 
@@ -83,10 +83,11 @@ public interface ApplicationComponent {
 
     void inject(TVPreferencesFragment fragment);
 
+    void inject(TVPlaybackOverlayFragment fragment);
+
     void inject(TVSearchFragment fragment);
 
     void inject(TVVideoPlayerFragment fragment);
 
-    void inject(RecommendationContentProvider contentProvider);
 
 }

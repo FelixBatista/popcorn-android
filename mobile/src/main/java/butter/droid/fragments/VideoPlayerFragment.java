@@ -19,6 +19,7 @@ package butter.droid.fragments;
 
 import android.annotation.TargetApi;
 import android.app.AlertDialog;
+import android.app.Presentation;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Color;
@@ -26,6 +27,7 @@ import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,15 +43,22 @@ import android.text.SpannableStringBuilder;
 import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.GestureDetector;
+import android.view.Gravity;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.animation.Animation;
 import android.view.animation.AnimationUtils;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
@@ -59,11 +68,16 @@ import android.widget.TextView;
 import com.github.se_bastiaan.torrentstream.StreamStatus;
 import com.github.se_bastiaan.torrentstream.Torrent;
 
+import org.videolan.libvlc.MediaPlayer;
+
 import butter.droid.MobileButterApplication;
 import butter.droid.R;
 import butter.droid.activities.BeamPlayerActivity;
+import butter.droid.activities.VideoPlayerActivity;
+import butter.droid.base.content.preferences.DefaultPlayer;
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.fragments.BaseVideoPlayerFragment;
+import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment;
 import butter.droid.base.subs.Caption;
 import butter.droid.base.utils.AnimUtils;
 import butter.droid.base.utils.FragmentUtil;
@@ -78,6 +92,13 @@ import butterknife.ButterKnife;
 import butterknife.OnClick;
 
 public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View.OnSystemUiVisibilityChangeListener {
+
+    private static final int MENU_AUDIO_TRACK = 0x7101;
+    private static final int MENU_EXTERNAL_DISPLAY = 0x7102;
+    private static final int MENU_PLAYBACK_SPEED = 0x7103;
+    private static final int MENU_PICTURE_IN_PICTURE = 0x7104;
+    private static final int MENU_OPEN_EXTERNAL = 0x7105;
+    private static final float[] PLAYBACK_SPEEDS = {0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
 
     @BindView(R.id.toolbar)
     Toolbar mToolbar;
@@ -119,6 +140,7 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
     private boolean mOverlayVisible = true;
 
     private Handler mDisplayHandler;
+    private ExternalDisplayController mExternalDisplayController;
 
     private static final int TOUCH_NONE = 0;
     private static final int TOUCH_VOLUME = 1;
@@ -276,13 +298,90 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
 
 
         mSubtitleText.setTextColor(PrefUtils.get(getActivity(), Prefs.SUBTITLE_COLOR, Color.WHITE));
-        mSubtitleText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE, 16));
         mSubtitleText.setStrokeColor(PrefUtils.get(getActivity(), Prefs.SUBTITLE_STROKE_COLOR, Color.BLACK));
         mSubtitleText.setStrokeWidth(TypedValue.COMPLEX_UNIT_DIP, PrefUtils.get(getActivity(), Prefs.SUBTITLE_STROKE_WIDTH, 2));
 
         mControlBar.setOnSeekBarChangeListener(mOnControlBarListener);
 
         getAppCompatActivity().setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        mExternalDisplayController = new ExternalDisplayController();
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+        super.onCreateOptionsMenu(menu, inflater);
+
+        MenuItem audioItem = menu.findItem(MENU_AUDIO_TRACK);
+        if (audioItem == null) {
+            audioItem = menu.add(Menu.NONE, MENU_AUDIO_TRACK, Menu.NONE, R.string.audio_track);
+            audioItem.setIcon(R.drawable.ic_av_volume);
+            audioItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        }
+
+        MenuItem externalItem = menu.findItem(MENU_EXTERNAL_DISPLAY);
+        if (externalItem == null) {
+            externalItem = menu.add(Menu.NONE, MENU_EXTERNAL_DISPLAY, Menu.NONE, R.string.external_display);
+            externalItem.setIcon(R.drawable.ic_action_external_display);
+            externalItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        }
+        externalItem.setVisible(mExternalDisplayController != null
+                && mExternalDisplayController.hasExternalDisplay());
+
+        MenuItem speedItem = menu.findItem(MENU_PLAYBACK_SPEED);
+        if (speedItem == null) {
+            speedItem = menu.add(Menu.NONE, MENU_PLAYBACK_SPEED, Menu.NONE, R.string.playback_speed);
+            speedItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        }
+
+        MenuItem openExternalItem = menu.findItem(MENU_OPEN_EXTERNAL);
+        if (openExternalItem == null) {
+            openExternalItem = menu.add(Menu.NONE, MENU_OPEN_EXTERNAL, Menu.NONE,
+                    R.string.open_in_external_player);
+            openExternalItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        }
+
+        MenuItem pictureInPictureItem = menu.findItem(MENU_PICTURE_IN_PICTURE);
+        if (pictureInPictureItem == null) {
+            pictureInPictureItem = menu.add(Menu.NONE, MENU_PICTURE_IN_PICTURE, Menu.NONE,
+                    R.string.picture_in_picture);
+            pictureInPictureItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        }
+        pictureInPictureItem.setVisible(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && (mExternalDisplayController == null
+                || !mExternalDisplayController.isShowingExternalDisplay()));
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == MENU_AUDIO_TRACK) {
+            showAudioTrackSelector();
+            return true;
+        }
+        if (item.getItemId() == MENU_EXTERNAL_DISPLAY) {
+            toggleExternalDisplay();
+            return true;
+        }
+        if (item.getItemId() == MENU_PLAYBACK_SPEED) {
+            showPlaybackSpeedSelector();
+            return true;
+        }
+        if (item.getItemId() == MENU_PICTURE_IN_PICTURE) {
+            enterPictureInPicture();
+            return true;
+        }
+        if (item.getItemId() == MENU_OPEN_EXTERNAL) {
+            openInExternalPlayer();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (mExternalDisplayController != null) {
+            mExternalDisplayController.start();
+        }
     }
 
     @Override
@@ -293,6 +392,8 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
 
     @Override
     public void onStop() {
+        // Do not dismiss the HDMI Presentation here: Home/backgrounding
+        // should leave playback running on whichever display owns the video.
         super.onStop();
         //restore brightness
         if (mRestoreAutoBrightness != -1f) {
@@ -308,6 +409,9 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
 
     @Override
     public void onDestroyView() {
+        if (mExternalDisplayController != null) {
+            mExternalDisplayController.stop();
+        }
         super.onDestroyView();
         mAudioManager = null;
     }
@@ -319,6 +423,12 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
     @Override
     protected SurfaceView getVideoSurface() {
         return videoSurface;
+    }
+
+    @Override
+    protected boolean shouldAttachVideoSurfaceOnResume() {
+        return mExternalDisplayController == null
+                || !mExternalDisplayController.isShowingExternalDisplay();
     }
 
 
@@ -405,16 +515,15 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
         // Size of the jump, 10 minutes max (600000), with a bi-cubic progression, for a 8cm gesture
         int jump = (int) (Math.signum(gesturesize) * ((600000 * Math.pow((gesturesize / 8), 4)) + 3000));
 
-        // Adjust the jump
-        if ((jump > 0) && ((getCurrentTime() + jump) > mControlBar.getSecondaryProgress())) {
-            jump = (int) (mControlBar.getSecondaryProgress() - getCurrentTime());
-        }
+        // Clamp only at the beginning of the media. Streaming seeks may be
+        // ahead of the currently buffered range; the torrent HTTP server
+        // handles the resulting byte-range request and buffers that position.
         if ((jump < 0) && ((getCurrentTime() + jump) < 0)) {
             jump = (int) -getCurrentTime();
         }
 
         long currentTime = getCurrentTime();
-        if (seek && mControlBar.getSecondaryProgress() > 0) {
+        if (seek && getDuration() > 0) {
             seek(jump);
         }
 
@@ -575,12 +684,21 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
         if(FragmentUtil.isNotAdded(this))
             return;
 
-        if (isPlaying()) {
+        boolean playing = isPlaying();
+        if (playing) {
             mPlayButton.setImageResource(R.drawable.ic_av_pause);
             mPlayButton.setContentDescription(getString(R.string.pause));
         } else {
             mPlayButton.setImageResource(R.drawable.ic_av_play);
             mPlayButton.setContentDescription(getString(R.string.play));
+        }
+        updateMediaSession();
+    }
+
+    private void updateMediaSession() {
+        if (getActivity() instanceof VideoPlayerActivity) {
+            ((VideoPlayerActivity) getActivity()).updateMediaSession(wasPlaybackActive(),
+                    getCurrentTime(), getDuration());
         }
     }
 
@@ -597,7 +715,7 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
 
         @Override
         public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-            if (fromUser && isSeeking() && progress <= (getDuration() / 100 * seekBar.getSecondaryProgress())) {
+            if (fromUser && isSeeking()) {
                 setLastSubtitleCaption(null);
                 setCurrentTime(progress);
                 VideoPlayerFragment.this.onProgressChanged(getCurrentTime(), getDuration());
@@ -649,9 +767,7 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
             @Override
             public void run() {
                 if (text == null) {
-                    if (mSubtitleText.getText().length() > 0) {
-                        mSubtitleText.setText("");
-                    }
+                    setSubtitleText("");
                     return;
                 }
                 SpannableStringBuilder styledString = (SpannableStringBuilder) Html.fromHtml(text.content);
@@ -661,11 +777,27 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
                     styledString.removeSpan(remove);
                 }
 
-                if (!mSubtitleText.getText().toString().equals(styledString.toString())) {
-                    mSubtitleText.setText(styledString);
-                }
+                setSubtitleText(styledString);
             }
         });
+    }
+
+    private void setSubtitleText(CharSequence text) {
+        if (mSubtitleText != null) {
+            mSubtitleText.setText(text);
+        }
+        if (mExternalDisplayController != null) {
+            mExternalDisplayController.setSubtitleText(text);
+        }
+    }
+
+    private void setSubtitleRouting(boolean external) {
+        if (mSubtitleText != null) {
+            mSubtitleText.setVisibility(external ? View.INVISIBLE : View.VISIBLE);
+        }
+        if (mExternalDisplayController != null) {
+            mExternalDisplayController.setSubtitleVisible(external);
+        }
     }
 
     @Override
@@ -696,6 +828,7 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
             mCurrentTimeTextView.setText(StringUtils.millisToString(currentTime));
         if (getDuration() >= 0)
             lengthTime.setText(StringUtils.millisToString(duration));
+        updateMediaSession();
     }
 
     @Override
@@ -709,7 +842,16 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
     }
 
     protected void updateSubtitleSize(int size) {
-        mSubtitleText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
+        if (size <= 0) {
+            int displayHeight = Math.max(1, getActiveVideoDisplayHeight());
+            mSubtitleText.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                    Math.round(displayHeight * 0.05f));
+        } else {
+            mSubtitleText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
+        }
+        if (mExternalDisplayController != null) {
+            mExternalDisplayController.setSubtitleSize(size);
+        }
     }
 
     @OnClick(R.id.play_button)
@@ -732,14 +874,559 @@ public class VideoPlayerFragment extends BaseVideoPlayerFragment implements View
         scaleClick();
     }
 
+    @OnClick(R.id.stop_button)
+    void onStopPlaybackClick() {
+        if (getActivity() instanceof VideoPlayerActivity) {
+            ((VideoPlayerActivity) getActivity()).stopPlayback();
+        }
+    }
+
     @OnClick(R.id.subs_button)
     void onSubsClick() {
         subsClick();
     }
 
 
+    private void showAudioTrackSelector() {
+        MediaPlayer.TrackDescription[] tracks = getAudioTracks();
+        if (tracks == null || tracks.length == 0) {
+            showPlayerInfo(getString(R.string.no_audio_tracks));
+            return;
+        }
+
+        String[] names = new String[tracks.length];
+        int selected = 0;
+        int selectedTrack = getSelectedAudioTrack();
+        for (int i = 0; i < tracks.length; i++) {
+            names[i] = tracks[i].name == null || tracks[i].name.length() == 0
+                    ? getString(R.string.audio_track_number, i + 1)
+                    : tracks[i].name;
+            if (tracks[i].id == selectedTrack) {
+                selected = i;
+            }
+        }
+
+        StringArraySelectorDialogFragment.showSingleChoice(
+                getChildFragmentManager(), R.string.audio_track, names, selected,
+                new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int position) {
+                        if (position >= 0 && position < tracks.length
+                                && selectAudioTrack(tracks[position].id)) {
+                            showPlayerInfo(names[position]);
+                        }
+                        dialog.dismiss();
+                    }
+                });
+    }
+
+    private void showPlaybackSpeedSelector() {
+        final String[] labels = new String[PLAYBACK_SPEEDS.length];
+        int selected = 0;
+        float currentRate = getPlaybackRate();
+        float bestDistance = Float.MAX_VALUE;
+        for (int i = 0; i < PLAYBACK_SPEEDS.length; i++) {
+            labels[i] = String.format(LocaleUtils.getCurrent(), "%.2gx", PLAYBACK_SPEEDS[i])
+                    .replace(".00x", "x").replace("0x", "x");
+            float distance = Math.abs(currentRate - PLAYBACK_SPEEDS[i]);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                selected = i;
+            }
+        }
+        StringArraySelectorDialogFragment.showSingleChoice(
+                getChildFragmentManager(), R.string.playback_speed, labels, selected,
+                new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int position) {
+                        if (position >= 0 && position < PLAYBACK_SPEEDS.length
+                                && setPlaybackRate(PLAYBACK_SPEEDS[position])) {
+                            showPlayerInfo(labels[position]);
+                        }
+                        dialog.dismiss();
+                    }
+                });
+    }
+
+    private void openInExternalPlayer() {
+        if (mCallback == null || mCallback.getInfo() == null) {
+            showPlayerInfo(getString(R.string.no_external_player));
+            return;
+        }
+        String location = mCallback.getInfo().getVideoLocation();
+        // Manual handoff follows the exact player configured in Preferences;
+        // VLC is no longer silently preferred over that explicit choice.
+        android.content.Intent externalIntent = DefaultPlayer.createIntent(mCallback.getInfo(), location);
+        if (externalIntent != null) {
+            externalIntent.putExtra("from_start", false);
+            externalIntent.putExtra("position", getCurrentTime());
+        }
+        if (DefaultPlayer.start(externalIntent)) {
+            pause();
+        } else {
+            showPlayerInfo(getString(R.string.no_external_player));
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private void enterPictureInPicture() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && (mExternalDisplayController == null
+                || !mExternalDisplayController.isShowingExternalDisplay())) {
+            getAppCompatActivity().enterPictureInPictureMode();
+        }
+    }
+
+    /** Called by the Activity so playback remains running while controls are hidden in PiP. */
+    public void setPictureInPictureMode(boolean inPictureInPictureMode) {
+        if (mControlLayout == null || mToolbar == null) {
+            return;
+        }
+        if (inPictureInPictureMode) {
+            mDisplayHandler.removeCallbacks(mOverlayHideRunnable);
+            mControlLayout.setVisibility(View.GONE);
+            mToolbar.setVisibility(View.GONE);
+            mOverlayVisible = false;
+        } else {
+            showOverlay();
+        }
+    }
+
+    private void toggleExternalDisplay() {
+        if (mExternalDisplayController == null || !mExternalDisplayController.toggle()) {
+            showPlayerInfo(getString(R.string.no_external_display));
+        } else if (mExternalDisplayController.isShowingExternalDisplay()) {
+            showPlayerInfo(getString(R.string.external_display_active));
+        } else {
+            showPlayerInfo(getString(R.string.external_display_primary));
+        }
+    }
+
+    private void updatePlayerMenu() {
+        if (isAdded() && getActivity() != null) {
+            getActivity().invalidateOptionsMenu();
+        }
+    }
+
+
     public void startBeamPlayerActivity(){
         BeamPlayerActivity.startActivity(getActivity(), mCallback.getInfo(), getCurrentTime());
+    }
+
+    /** VLC-style secondary-display output using a Presentation-owned SurfaceView. */
+    private final class ExternalDisplayController implements DisplayManager.DisplayListener {
+        private final DisplayManager displayManager;
+        private ExternalVideoPresentation presentation;
+        private boolean started;
+        private boolean switching;
+
+        private ExternalDisplayController() {
+            displayManager = (DisplayManager) getActivity().getSystemService(Context.DISPLAY_SERVICE);
+        }
+
+        private void start() {
+            if (started || displayManager == null) {
+                return;
+            }
+            started = true;
+            displayManager.registerDisplayListener(this, new Handler(Looper.getMainLooper()));
+            // Preserve the previous behavior when the activity starts on the
+            // tablet. If Android launched the activity on the TV, its primary
+            // surface is already there and must not be moved again.
+            if (isActivityOnDefaultDisplay() && hasExternalDisplay()) {
+                moveToExternalDisplay();
+            } else {
+                updatePlayerMenu();
+            }
+        }
+
+        private void stop() {
+            if (!started) {
+                return;
+            }
+            started = false;
+            displayManager.unregisterDisplayListener(this);
+            dismissPresentation(false);
+            updatePlayerMenu();
+        }
+
+        private boolean hasExternalDisplay() {
+            return displayManager != null && findExternalDisplay() != null;
+        }
+
+        private boolean isActivityOnDefaultDisplay() {
+            return getActivityDisplayId() == Display.DEFAULT_DISPLAY;
+        }
+
+        private int getActivityDisplayId() {
+            if (getActivity() == null || getActivity().getWindow() == null
+                    || getActivity().getWindow().getDecorView().getDisplay() == null) {
+                return Display.DEFAULT_DISPLAY;
+            }
+            return getActivity().getWindow().getDecorView().getDisplay().getDisplayId();
+        }
+
+        private boolean isShowingExternalDisplay() {
+            return presentation != null;
+        }
+
+        private void setSubtitleText(CharSequence text) {
+            if (presentation != null) {
+                presentation.setSubtitleText(text);
+            }
+        }
+
+        private void setSubtitleVisible(boolean visible) {
+            if (presentation != null) {
+                presentation.setSubtitleVisible(visible);
+            }
+        }
+
+        private void setSubtitleSize(int size) {
+            if (presentation != null) {
+                presentation.setSubtitleSize(size);
+            }
+        }
+
+        private boolean stopForSurfaceTransition() {
+            boolean resumePlayback = wasPlaybackActive();
+            try {
+                // Rebinding a MediaCodec-backed LibVLC vout while it is
+                // playing/buffering can leave the next SurfaceView black.
+                // Stop the decoder first, then reopen the same Media on the
+                // new display and restore its exact position.
+                stopVideoForSurfaceTransition();
+            } catch (IllegalStateException ignored) {
+                return false;
+            }
+            return resumePlayback;
+        }
+
+        private int configuredSubtitleSize() {
+            int size = PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE, 16);
+            return PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE_AUTO, false) ? -1 : size;
+        }
+
+        private boolean toggle() {
+            if (!started || switching) {
+                return false;
+            }
+            if (presentation != null) {
+                dismissPresentation(true);
+                return true;
+            }
+            if (!hasExternalDisplay()) {
+                updatePlayerMenu();
+                return false;
+            }
+            moveToExternalDisplay();
+            return presentation != null;
+        }
+
+        private Display findExternalDisplay() {
+            // Some Xiaomi/USB-C HDMI paths do not advertise the presentation
+            // category even though Android exposes a real secondary display.
+            // Use the display other than the one currently hosting the
+            // activity, so starting on the TV can also move back to the tablet.
+            int activityDisplayId = getActivityDisplayId();
+            Display[] displays = displayManager.getDisplays();
+            for (Display display : displays) {
+                if (display.getDisplayId() != activityDisplayId
+                        && (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT_WATCH
+                        || display.getState() != Display.STATE_OFF)) {
+                    return display;
+                }
+            }
+            return null;
+        }
+
+        private void moveToExternalDisplay() {
+            if (switching) {
+                return;
+            }
+            switching = true;
+            Display display = findExternalDisplay();
+            if (display == null) {
+                dismissPresentation(true);
+                switching = false;
+                updatePlayerMenu();
+                return;
+            }
+            if (presentation != null && presentation.getDisplay().getDisplayId() == display.getDisplayId()) {
+                switching = false;
+                return;
+            }
+
+            final long playbackPosition = getCurrentTime();
+            final boolean resumePlayback = stopForSurfaceTransition();
+            dismissPresentation(false);
+            // Detach and clear the tablet surface before the Presentation
+            // receives the decoder, otherwise Android may retain its last
+            // video buffer as a ghost frame.
+            detachVideoSurface();
+            clearVideoSurface(videoSurface);
+            try {
+                final ExternalVideoPresentation newPresentation = new ExternalVideoPresentation(getActivity(), display);
+                newPresentation.show();
+                presentation = newPresentation;
+                newPresentation.setSubtitleText(mSubtitleText == null ? "" : mSubtitleText.getText());
+                newPresentation.setSubtitleSize(configuredSubtitleSize());
+                newPresentation.setSubtitleVisible(true);
+                setSubtitleRouting(true);
+                newPresentation.getWindow().setLayout(display.getWidth(), display.getHeight());
+
+                final SurfaceHolder holder = newPresentation.videoSurface.getHolder();
+                final boolean[] surfaceAttached = new boolean[]{false};
+                final Runnable fallbackToPrimary = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (surfaceAttached[0] || presentation != newPresentation || !started) {
+                            return;
+                        }
+                        // A valid Presentation surface never arrived. Do not
+                        // leave a stopped decoder or a permanently disabled
+                        // display switch behind; restore the known primary vout.
+                        newPresentation.dismiss();
+                        presentation = null;
+                        setSubtitleRouting(false);
+                        attachVideoSurface(videoSurface, playbackPosition, false, new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadMediaForOutputRoute(playbackPosition, resumePlayback,
+                                        false, new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                switching = false;
+                                            }
+                                        });
+                            }
+                        });
+                    }
+                };
+                final Runnable transitionReady = new Runnable() {
+                    @Override
+                    public void run() {
+                        mDisplayHandler.removeCallbacks(fallbackToPrimary);
+                        switching = false;
+                    }
+                };
+                holder.addCallback(new SurfaceHolder.Callback() {
+
+                    private void attachIfReady() {
+                        if (!surfaceAttached[0] && presentation == newPresentation && started
+                                && holder.getSurface() != null && holder.getSurface().isValid()) {
+                            surfaceAttached[0] = true;
+                            attachVideoSurface(newPresentation.videoSurface, playbackPosition,
+                                    false, new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            reloadMediaForOutputRoute(playbackPosition,
+                                                    resumePlayback, true, transitionReady);
+                                        }
+                                    });
+                        }
+                    }
+
+                    @Override
+                    public void surfaceCreated(SurfaceHolder surfaceHolder) {
+                        attachIfReady();
+                    }
+
+                    @Override
+                    public void surfaceChanged(SurfaceHolder surfaceHolder, int format, int width, int height) {
+                        attachIfReady();
+                        if (surfaceAttached[0] && presentation == newPresentation && width > 1 && height > 1) {
+                            changeSurfaceSize(false);
+                        }
+                    }
+
+                    @Override
+                    public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
+                        if (surfaceAttached[0] && presentation == newPresentation) {
+                            surfaceAttached[0] = false;
+                            detachVideoSurface();
+                        }
+                    }
+                });
+                newPresentation.videoSurface.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!surfaceAttached[0] && holder.getSurface() != null && holder.getSurface().isValid()
+                                && presentation == newPresentation && started) {
+                            surfaceAttached[0] = true;
+                            attachVideoSurface(newPresentation.videoSurface, playbackPosition,
+                                    false, new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            reloadMediaForOutputRoute(playbackPosition,
+                                                    resumePlayback, true, transitionReady);
+                                        }
+                                    });
+                        }
+                    }
+                });
+                // Surface callbacks are asynchronous and some HDMI stacks can
+                // fail to deliver them. Recover rather than leaving the player
+                // stopped on a black screen.
+                mDisplayHandler.postDelayed(fallbackToPrimary, 2000L);
+            } catch (WindowManager.InvalidDisplayException e) {
+                presentation = null;
+                setSubtitleRouting(false);
+                attachVideoSurface(videoSurface, playbackPosition, false,
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadMediaForOutputRoute(playbackPosition, resumePlayback,
+                                        false, new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                switching = false;
+                                            }
+                                        });
+                            }
+                        });
+            }
+            updatePlayerMenu();
+        }
+
+        private void dismissPresentation(boolean restorePrimary) {
+            long playbackPosition = getCurrentTime();
+            boolean resumePlayback = restorePrimary && stopForSurfaceTransition();
+            if (presentation != null) {
+                SurfaceView oldSurface = presentation.videoSurface;
+                detachVideoSurface();
+                clearVideoSurface(oldSurface);
+                presentation.dismiss();
+                presentation = null;
+            }
+            if (restorePrimary && started) {
+                attachVideoSurface(videoSurface, playbackPosition, false,
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadMediaForOutputRoute(playbackPosition, resumePlayback,
+                                        false, new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                switching = false;
+                                            }
+                                        });
+                            }
+                        });
+            } else {
+                switching = false;
+            }
+            setSubtitleRouting(false);
+            updatePlayerMenu();
+        }
+
+        @Override
+        public void onDisplayAdded(int displayId) {
+            if (presentation == null && started) {
+                moveToExternalDisplay();
+            } else {
+                updatePlayerMenu();
+            }
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+            if (presentation != null) {
+                moveToExternalDisplay();
+            } else {
+                updatePlayerMenu();
+            }
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            if (presentation != null && presentation.getDisplay().getDisplayId() == displayId) {
+                presentation.getWindow().setLayout(presentation.getDisplay().getWidth(), presentation.getDisplay().getHeight());
+                presentation.setSubtitleSize(configuredSubtitleSize());
+                presentation.videoSurface.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        changeSurfaceSize(false);
+                    }
+                });
+            }
+            updatePlayerMenu();
+        }
+    }
+
+    private static final class ExternalVideoPresentation extends Presentation {
+        private SurfaceView videoSurface;
+        private StrokedRobotoTextView subtitleText;
+
+        private ExternalVideoPresentation(Context context, Display display) {
+            super(context, display);
+        }
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+
+            FrameLayout content = new FrameLayout(getContext());
+            videoSurface = new SurfaceView(getContext());
+            videoSurface.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            content.addView(videoSurface);
+
+            subtitleText = new StrokedRobotoTextView(getContext());
+            FrameLayout.LayoutParams subtitleParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            int margin = getResources().getDimensionPixelSize(R.dimen.player_subtitles_margin);
+            subtitleParams.setMargins(margin, 0, margin, margin);
+            subtitleText.setLayoutParams(subtitleParams);
+            subtitleText.setGravity(Gravity.CENTER_HORIZONTAL);
+            subtitleText.setTextColor(PrefUtils.get(getContext(), Prefs.SUBTITLE_COLOR, Color.WHITE));
+            subtitleText.setStrokeColor(PrefUtils.get(getContext(), Prefs.SUBTITLE_STROKE_COLOR, Color.BLACK));
+            subtitleText.setStrokeWidth(TypedValue.COMPLEX_UNIT_DIP,
+                    PrefUtils.get(getContext(), Prefs.SUBTITLE_STROKE_WIDTH, 2));
+            subtitleText.setVisibility(View.INVISIBLE);
+            content.addView(subtitleText);
+
+            setContentView(content);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+        private void setSubtitleText(CharSequence text) {
+            if (subtitleText != null) {
+                subtitleText.setText(text == null ? "" : text);
+            }
+        }
+
+        private void setSubtitleVisible(boolean visible) {
+            if (subtitleText != null) {
+                subtitleText.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+            }
+        }
+
+        private void setSubtitleSize(int size) {
+            if (subtitleText == null) {
+                return;
+            }
+            if (size <= 0) {
+                int displayHeight = videoSurface.getHeight();
+                if (displayHeight <= 1) {
+                    // The Presentation has not been measured yet. Defer the
+                    // auto-size instead of using the tablet's display metrics.
+                    videoSurface.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            setSubtitleSize(-1);
+                        }
+                    });
+                    return;
+                }
+                subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                        Math.round(displayHeight * 0.05f));
+            } else {
+                subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
+            }
+        }
     }
 
 }

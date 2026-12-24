@@ -73,13 +73,20 @@ public abstract class SubsProvider extends BaseProvider {
      * @return Call
      */
     public Call download(final Media media, final String languageCode, final okhttp3.Callback callback) {
-        if (media.subtitles != null && media.subtitles.containsKey(languageCode)) {
+        String url = media == null || media.subtitles == null ? null : media.subtitles.get(languageCode);
+        return downloadUrl(media, languageCode, url, null, callback);
+    }
+
+    /** Downloads a subtitle URL, using an optional filename to identify its format. */
+    protected Call downloadUrl(final Media media, final String languageCode, final String url,
+                               final String filename, final okhttp3.Callback callback) {
+        if (media != null && url != null && !url.isEmpty()) {
             try {
-                Request request = new Request.Builder().url(media.subtitles.get(languageCode)).build();
+                Request request = new Request.Builder().url(url).build();
                 Call call = client.newCall(request);
 
                 final File subsDirectory = getStorageLocation(context);
-                final String fileName = media.videoId + "-" + languageCode;
+                final String fileName = subtitleFileName(media, languageCode);
                 final File srtPath = new File(subsDirectory, fileName + ".srt");
 
                 if (srtPath.exists()) {
@@ -99,8 +106,8 @@ public abstract class SubsProvider extends BaseProvider {
                             InputStream inputStream = null;
                             boolean failure = false;
                             try {
-                                if (!subsDirectory.mkdirs()) {
-                                    Timber.w("Could not create directory: " + subsDirectory.getAbsolutePath());
+                                if (!subsDirectory.isDirectory() && !subsDirectory.mkdirs()) {
+                                    throw new IOException("Could not create subtitle directory");
                                 }
                                 if (srtPath.exists()) {
                                     File to = new File(subsDirectory, "temp" + System.currentTimeMillis());
@@ -112,8 +119,11 @@ public abstract class SubsProvider extends BaseProvider {
                                     }
                                 }
 
+                                if (response.body() == null) {
+                                    throw new IOException("Empty subtitle response");
+                                }
                                 inputStream = response.body().byteStream();
-                                String urlString = response.request().url().toString();
+                                String urlString = filename == null ? response.request().url().encodedPath() : filename;
 
                                 if (urlString.contains(".zip") || urlString.contains(".gz")) {
                                     SubsProvider.unpack(inputStream, srtPath, languageCode);
@@ -128,12 +138,14 @@ public abstract class SubsProvider extends BaseProvider {
                                 callback.onFailure(call, e);
                                 failure = true;
                             } finally {
-                                if (inputStream != null)
+                                if (inputStream != null) {
                                     inputStream.close();
-
+                                }
+                                response.close();
                                 if (!failure) callback.onResponse(call, response);
                             }
                         } else {
+                            response.close();
                             callback.onFailure(call, new IOException("Unknown error"));
                         }
                     }
@@ -148,6 +160,15 @@ public abstract class SubsProvider extends BaseProvider {
         return null;
     }
 
+    public static String subtitleFileName(Media media, String languageCode) {
+        String id = media.videoId == null ? "video" : media.videoId.replaceAll("[^A-Za-z0-9._-]", "_");
+        String language = languageCode == null ? "unknown" : languageCode.replaceAll("[^A-Za-z0-9_-]", "_");
+        return id + "-" + language;
+    }
+
+    /** Whether automatic subtitle lookup is configured. */
+    public boolean isAvailable() { return true; }
+
     /**
      * Unpack ZIP and save SRT
      *
@@ -157,26 +178,20 @@ public abstract class SubsProvider extends BaseProvider {
      * @throws IOException
      */
     private static void unpack(InputStream is, File srtPath, String languageCode) throws IOException {
-        String filename;
         ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is));
-        ZipEntry ze;
-
-        while ((ze = zis.getNextEntry()) != null) {
-            filename = ze.getName();
-            if (filename.contains("_MACOSX")) continue;
-
-            if (isSubFormat(filename)) {
-                parseFormatAndSave(filename, srtPath, languageCode, zis);
-                try {
-                    zis.closeEntry();
-                } catch (IOException e) {
-                    e.printStackTrace();
+        try {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String filename = entry.getName();
+                if (!entry.isDirectory() && !filename.contains("_MACOSX") && isSubFormat(filename)) {
+                    parseFormatAndSave(filename, srtPath, languageCode, zis);
+                    return;
                 }
-                return;
             }
+            throw new IOException("Archive contains no supported subtitle file");
+        } finally {
+            zis.close();
         }
-
-        zis.close();
     }
 
     /**
@@ -186,8 +201,12 @@ public abstract class SubsProvider extends BaseProvider {
      * @return is subtitle?
      */
     private static boolean isSubFormat(String filename) {
+        if (filename == null) {
+            return false;
+        }
+        String lower = filename.toLowerCase(java.util.Locale.US);
         for (String ext : SUB_EXTENSIONS) {
-            if (filename.contains("." + ext)) {
+            if (lower.endsWith("." + ext)) {
                 return true;
             }
         }
@@ -208,10 +227,11 @@ public abstract class SubsProvider extends BaseProvider {
         String inputString = FileUtils.inputstreamToCharsetString(inputStream, languageCode);
         String[] inputText = inputString.split("\n|\r\n");
 
-        if (inputUrl.contains(".ass") || inputUrl.contains(".ssa")) {
+        String lowerUrl = inputUrl == null ? "" : inputUrl.toLowerCase(java.util.Locale.US);
+        if (lowerUrl.endsWith(".ass") || lowerUrl.endsWith(".ssa")) {
             FormatASS formatASS = new FormatASS();
             subtitleObject = formatASS.parseFile(inputUrl, inputText);
-        } else if (inputUrl.contains(".srt")) {
+        } else if (lowerUrl.endsWith(".srt")) {
             FormatSRT formatSRT = new FormatSRT();
             subtitleObject = formatSRT.parseFile(inputUrl, inputText);
         }

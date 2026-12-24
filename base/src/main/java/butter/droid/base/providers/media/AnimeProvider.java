@@ -30,6 +30,7 @@ import java.util.List;
 import butter.droid.base.BuildConfig;
 import butter.droid.base.ButterApplication;
 import butter.droid.base.R;
+import butter.droid.base.content.preferences.ServiceEndpoints;
 import butter.droid.base.manager.updater.DhtManager;
 import butter.droid.base.providers.media.models.Genre;
 import butter.droid.base.providers.media.models.Media;
@@ -44,6 +45,16 @@ public class AnimeProvider extends MediaProvider {
 
     public AnimeProvider(Context context, OkHttpClient client, ObjectMapper mapper, DhtManager dhtManager, @Nullable SubsProvider subsProvider) {
         super(context, client, mapper, dhtManager, subsProvider, BuildConfig.ANIME_URLS, "animes/", "anime/", 0);
+    }
+
+    /** Anime remains an optional legacy provider until it has a maintained catalog source. */
+    public static boolean hasConfiguredCatalog(Context context) {
+        return !ServiceEndpoints.anime(context).isEmpty();
+    }
+
+    @Override protected String[] getApiUrls() {
+        String url = ServiceEndpoints.anime(context);
+        return url.isEmpty() ? new String[0] : new String[]{url};
     }
 
     @Override

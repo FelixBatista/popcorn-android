@@ -157,8 +157,9 @@ public class Foreground implements Application.ActivityLifecycleCallbacks {
         return !foreground;
     }
 
-    public void addListener(Listener listener) {
-        listeners.add(listener);
+    /** Register a lifecycle listener and return an explicit cleanup handle. */
+    public Binding addListener(Listener listener) {
+        return listeners.add(listener);
     }
 
     @Override

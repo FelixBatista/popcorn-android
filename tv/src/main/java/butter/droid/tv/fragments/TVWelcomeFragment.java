@@ -17,6 +17,7 @@
 
 package butter.droid.tv.fragments;
 
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.annotation.NonNull;
 import androidx.leanback.app.GuidedStepFragment;
@@ -29,6 +30,7 @@ import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.tv.R;
 import butter.droid.tv.activities.TVMainActivity;
+import butter.droid.tv.activities.TVLaunchActivity;
 
 public class TVWelcomeFragment extends GuidedStepFragment {
 
@@ -60,7 +62,14 @@ public class TVWelcomeFragment extends GuidedStepFragment {
                 PrefUtils.save(getActivity(), Prefs.FIRST_RUN, false);
                 //start main activity
 
-                TVMainActivity.startActivity(getActivity());
+				if (getActivity().getIntent().getData() != null) {
+					Intent launch = new Intent(getActivity(), TVLaunchActivity.class)
+							.setAction(Intent.ACTION_VIEW).setData(getActivity().getIntent().getData())
+							.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+					startActivity(launch);
+				} else {
+					TVMainActivity.startActivity(getActivity());
+				}
                 getActivity().finish();
                 return;
             case R.id.action_decline:

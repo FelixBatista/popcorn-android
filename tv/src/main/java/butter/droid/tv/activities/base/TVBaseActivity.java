@@ -21,6 +21,9 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import androidx.core.content.FileProvider;
+
+import java.io.File;
 
 import javax.inject.Inject;
 
@@ -34,8 +37,8 @@ public abstract class TVBaseActivity extends TVTorrentBaseActivity {
 	ButterUpdateManager updateManager;
 
 	@Override
-	protected void onCreate(Bundle savedInstanceState, int layoutId) {
-		super.onCreate(savedInstanceState, layoutId);
+	protected void initializeLayout(int layoutId) {
+		super.initializeLayout(layoutId);
 
 		if(!VersionUtils.isUsingCorrectBuild()) {
 			new AlertDialog.Builder(this)
@@ -47,8 +50,11 @@ public abstract class TVBaseActivity extends TVTorrentBaseActivity {
 				@Override
 				public void updateAvailable(String updateFile) {
 					Intent installIntent = new Intent(Intent.ACTION_VIEW);
-					installIntent.setDataAndType(Uri.parse("file://" + updateFile), ButterUpdateManager.ANDROID_PACKAGE);
-					installIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+					Uri updateUri = FileProvider.getUriForFile(TVBaseActivity.this,
+							getPackageName() + ".provider", new File(updateFile));
+					installIntent.setDataAndType(updateUri, ButterUpdateManager.ANDROID_PACKAGE);
+					installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+							| Intent.FLAG_GRANT_READ_URI_PERMISSION);
 					startActivity(installIntent);
 				}
 			});

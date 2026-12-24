@@ -43,7 +43,8 @@ public class TVSearchActivity extends TVBaseActivity {
 				.getComponent()
 				.inject(this);
 
-		super.onCreate(savedInstanceState, R.layout.activity_search);
+		super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_search);
 
 	}
 }

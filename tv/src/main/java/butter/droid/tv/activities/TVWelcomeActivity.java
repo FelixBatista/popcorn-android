@@ -29,6 +29,9 @@ public class TVWelcomeActivity extends TVBaseActivity {
 
 	public static Intent startActivity(Activity activity) {
 		Intent intent = new Intent(activity, TVWelcomeActivity.class);
+		if (Intent.ACTION_VIEW.equals(activity.getIntent().getAction()) && activity.getIntent().getData() != null) {
+			intent.setData(activity.getIntent().getData()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+		}
 		activity.startActivity(intent);
 		return intent;
 	}
@@ -38,7 +41,8 @@ public class TVWelcomeActivity extends TVBaseActivity {
 		TVButterApplication.getAppContext()
 				.getComponent()
 				.inject(this);
-		super.onCreate(savedInstanceState, R.layout.activity_welcome);
+		super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_welcome);
 	}
 
 }

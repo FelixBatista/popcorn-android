@@ -21,7 +21,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
 import androidx.annotation.NonNull;
@@ -50,16 +49,20 @@ import android.util.Log;
 import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+
+import javax.inject.Inject;
 
 import de.greenrobot.event.EventBus;
 import butter.droid.base.activities.TorrentActivity;
 import butter.droid.base.content.preferences.Prefs;
+import butter.droid.base.manager.provider.ProviderManager;
+import butter.droid.base.providers.media.MediaProvider;
+import butter.droid.base.providers.media.TVProvider;
 import butter.droid.base.providers.media.models.Episode;
 import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.providers.media.models.Show;
@@ -67,6 +70,7 @@ import butter.droid.base.providers.subs.SubsProvider;
 import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.tv.R;
+import butter.droid.tv.TVButterApplication;
 import butter.droid.tv.activities.TVStreamLoadingActivity;
 import butter.droid.tv.activities.TVVideoPlayerActivity;
 import butter.droid.tv.events.ConfigureSubtitleEvent;
@@ -88,6 +92,9 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
         OnItemViewSelectedListener,
         View.OnKeyListener {
     private static final String TAG = "PlaybackOverlayFragment";
+
+    @Inject ProviderManager providerManager;
+    private boolean loadingEpisode;
 
     private static final int MODE_NOTHING = 0;
     private static final int MODE_FAST_FORWARD = 1;
@@ -127,6 +134,7 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
     @Override
     public void onCreate(Bundle savedInstanceState) {
         Log.i(TAG, "onCreate");
+        TVButterApplication.getAppContext().getComponent().inject(this);
         super.onCreate(savedInstanceState);
 
         setFadeCompleteListener(new OnFadeCompleteListener() {
@@ -269,8 +277,9 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
         else if (event instanceof PlaybackProgressChangedEvent) {
             // Ignore if currently seeking
             PlaybackProgressChangedEvent progressChangedEvent = (PlaybackProgressChangedEvent) event;
-            if (mPlaybackControlsRow.getTotalTime() == 0) {
-                mPlaybackControlsRow.setTotalTime((int) progressChangedEvent.getDuration());
+            long duration = progressChangedEvent.getDuration();
+            if (duration > 0 && mPlaybackControlsRow.getTotalTime() != Math.min(Integer.MAX_VALUE, duration)) {
+                mPlaybackControlsRow.setTotalTime((int) Math.min(Integer.MAX_VALUE, duration));
             }
             if (mSeek != 0 && mCurrentMode != MODE_NOTHING) {
                 return;
@@ -278,15 +287,15 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
             mCurrentTime = (int) progressChangedEvent.getCurrentTime();
             if (!isHidden()) {
                 mPlaybackControlsRow.setCurrentTime(mCurrentTime);
-                if (mRowsAdapter != null) mRowsAdapter.notifyArrayItemRangeChanged(0, mRowsAdapter.size());
             }
         }
         else if (event instanceof StreamProgressChangedEvent) {
             StreamProgressChangedEvent streamProgressChangedEvent = (StreamProgressChangedEvent) event;
-            mBufferedTime = (int) streamProgressChangedEvent.getBufferedTime();
+            int bufferedTime = (int) streamProgressChangedEvent.getBufferedTime();
+            if (mBufferedTime == bufferedTime) return;
+            mBufferedTime = bufferedTime;
             if (!isHidden()) {
                 mPlaybackControlsRow.setBufferedProgress(mBufferedTime);
-                if (mRowsAdapter != null) mRowsAdapter.notifyArrayItemRangeChanged(0, mRowsAdapter.size());
             }
         }
         else if (event instanceof ToggleSubtitleEvent) {
@@ -418,8 +427,9 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
 
         // Add rest of controls to secondary adapter.
         mSecondaryActionsAdapter.add(mScaleVideoAction);
-        if(mSubsButtonEnabled)
-        mSecondaryActionsAdapter.add(mClosedCaptioningAction);
+        if (mSubsButtonEnabled) {
+            mSecondaryActionsAdapter.add(mClosedCaptioningAction);
+        }
     }
 
     private void notifyPlaybackControlActionChanged(@NonNull Action action) {
@@ -557,15 +567,53 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
             return;
         }
 
-        Episode mEpisodeInfo = (Episode) mStreamInfo.getMedia();
+        if (!(mStreamInfo.getMedia() instanceof Episode)) return;
+        Episode current = (Episode) mStreamInfo.getMedia();
         mShow = getActivity().getIntent().getParcelableExtra(TVVideoPlayerActivity.EXTRA_SHOW_INFO);
-        if (mShow == null) return;
+        mPreviousEpisode = null;
+        mNextEpisode = null;
+        if (mShow == null || mShow.episodes == null) return;
+        for (Episode candidate : mShow.episodes) {
+            if (candidate == null) continue;
+            int order = compareEpisodes(candidate, current);
+            if (order < 0 && (mPreviousEpisode == null || compareEpisodes(candidate, mPreviousEpisode) > 0)) {
+                mPreviousEpisode = candidate;
+            } else if (order > 0 && (mNextEpisode == null || compareEpisodes(candidate, mNextEpisode) < 0)) {
+                mNextEpisode = candidate;
+            }
+        }
+    }
 
-        SkipEpisodeAsyncTask skipEpisodeAsyncTask = new SkipEpisodeAsyncTask(mEpisodeInfo);
-        skipEpisodeAsyncTask.execute(mShow);
+    private static int compareEpisodes(Episode first, Episode second) {
+        int season = Integer.compare(first.season, second.season);
+        return season == 0 ? Integer.compare(first.episode, second.episode) : season;
     }
 
     private void playSelectedEpisode(@NonNull final Episode episode) {
+        if (episode.torrents.isEmpty() && !loadingEpisode && getActivity() != null) {
+            MediaProvider provider = providerManager.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW);
+            if (provider instanceof TVProvider) {
+                loadingEpisode = true;
+                Activity activity = getActivity();
+                ((TVProvider) provider).getEpisodeStreams(mShow, episode, new TVProvider.EpisodeStreamsCallback() {
+                    @Override public void onSuccess(Map<String, Media.Torrent> streams) {
+                        activity.runOnUiThread(() -> {
+                            loadingEpisode = false;
+                            if (isAdded() && !activity.isFinishing()) playSelectedEpisode(episode);
+                        });
+                    }
+
+                    @Override public void onFailure(Exception error) {
+                        activity.runOnUiThread(() -> {
+                            loadingEpisode = false;
+                            if (isAdded()) Toast.makeText(activity, R.string.no_video_found, Toast.LENGTH_LONG).show();
+                        });
+                    }
+                });
+                return;
+            }
+        }
+        if (loadingEpisode) return;
         List<Map.Entry<String, Media.Torrent>> torrents = new ArrayList<>(episode.torrents.entrySet());
 
         if (torrents.size() == 0) {
@@ -665,56 +713,4 @@ public class TVPlaybackOverlayFragment extends PlaybackSupportFragment
         }
     }
 
-    /**
-     * Sort available episodes of a TV show. Then determine if a previous or next
-     * episode is available. Sorting probably can take a while.
-     */
-    class SkipEpisodeAsyncTask extends AsyncTask<Show, Void, Void> {
-
-        private final Episode mEpisode;
-
-        public SkipEpisodeAsyncTask(Episode episode) {
-            mEpisode = episode;
-        }
-
-        @Override
-        protected Void doInBackground(Show... shows) {
-            for (Show show : shows) {
-                Collections.sort(show.episodes, new Comparator<Episode>() {
-                    @Override
-                    public int compare(Episode me, Episode them) {
-                        return (me.season * 10 + me.episode) - (them.season * 10 + them.episode);
-                    }
-                });
-
-                int episodeIndex = 0;
-                int episodes = show.episodes.size() - 1;
-
-                for (Episode episode : show.episodes) {
-                    if (mEpisode.season == episode.season && mEpisode.episode == episode.episode) {
-                        break;
-                    }
-                    episodeIndex++;
-                }
-
-                if (episodeIndex < episodes) {
-                    mNextEpisode = show.episodes.get(episodeIndex + 1);
-                }
-
-                if (episodeIndex > 0) {
-                    mPreviousEpisode = show.episodes.get(episodeIndex - 1);
-                }
-            }
-
-            return null;
-        }
-
-        @Override
-        protected void onPostExecute(Void aVoid) {
-            super.onPostExecute(aVoid);
-            if (mPreviousEpisode != null || mNextEpisode != null) {
-                setupPlaybackControlItemsToReadyState();
-            }
-        }
-    }
 }

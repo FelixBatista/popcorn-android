@@ -1,8 +1,6 @@
 package butter.droid.base.manager.updater;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import com.fasterxml.jackson.core.JsonParseException;
@@ -16,7 +14,9 @@ import org.libtorrent4j.Hex;
 import org.libtorrent4j.SessionManager;
 
 import java.io.IOException;
-import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import javax.inject.Inject;
 
@@ -28,6 +28,7 @@ public class DhtManager implements Runnable {
 
     private Context mContext;
     private ObjectMapper mMapper;
+    private final ScheduledExecutorService mExecutor = Executors.newSingleThreadScheduledExecutor();
 
     private static final int UPDATE_INTERVAL = 7 * 24 * 60 * 60;
 
@@ -45,21 +46,22 @@ public class DhtManager implements Runnable {
             return;
         }
 
-        try {
-            SessionManager sm = TorrentStream.getInstance().getSessionManager();
-            this.updateFromDHT(sm);
-            return;
-        } catch (NotInitializedException e) {
-            Log.d("DHT", "NotInitializedException");
-        }
-
-        final Handler handler = new Handler(Looper.getMainLooper());
-        handler.postDelayed(this, 5000);
+        // DHT lookups can block for up to 20 seconds. Never perform them on the
+        // main thread, otherwise Android reports an input-dispatching ANR.
+        mExecutor.execute(this);
     }
 
     @Override
     public void run() {
-        this.updateSettings();
+        try {
+            SessionManager sm = TorrentStream.getInstance().getSessionManager();
+            updateFromDHT(sm);
+        } catch (NotInitializedException e) {
+            Log.d("DHT", "Torrent session not initialized; retrying DHT update");
+            mExecutor.schedule(this, 5, TimeUnit.SECONDS);
+        } catch (RuntimeException e) {
+            Log.e("DHT", "Unable to update settings from DHT", e);
+        }
     }
 
     protected void updateFromDHT(SessionManager sm) {

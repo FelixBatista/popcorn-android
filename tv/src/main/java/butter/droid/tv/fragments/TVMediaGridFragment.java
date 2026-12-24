@@ -49,7 +49,6 @@ import butter.droid.tv.TVButterApplication;
 import butter.droid.tv.activities.TVMediaDetailActivity;
 import butter.droid.tv.presenters.MediaCardPresenter;
 import butter.droid.tv.utils.BackgroundUpdater;
-import hugo.weaving.DebugLog;
 import timber.log.Timber;
 
 
@@ -126,7 +125,6 @@ public class TVMediaGridFragment extends VerticalGridFragment implements OnItemV
     private void loadItems() {
 
         providerManager.getCurrentMediaProvider().getList(null, getFilters(), new MediaProvider.Callback() {
-            @DebugLog
             @Override
             public void onSuccess(MediaProvider.Filters filters, ArrayList<Media> items) {
                 mCurrentPage = filters.getPage();
@@ -143,8 +141,6 @@ public class TVMediaGridFragment extends VerticalGridFragment implements OnItemV
                     }
                 });
             }
-
-            @DebugLog
             @Override
             public void onFailure(Exception e) {
                 e.printStackTrace();

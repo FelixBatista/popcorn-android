@@ -112,7 +112,7 @@ public class BeamPlayerNotificationService extends Service {
     private NotificationCompat.Action generateAction( int icon, String title, String intentAction ) {
         Intent intent = new Intent( getApplicationContext(), BeamPlayerNotificationService.class );
         intent.setAction(intentAction);
-        PendingIntent pendingIntent = PendingIntent.getService(getApplicationContext(), 1, intent, 0);
+        PendingIntent pendingIntent = PendingIntent.getService(getApplicationContext(), 1, intent, PendingIntent.FLAG_IMMUTABLE);
         return new NotificationCompat.Action.Builder( icon, title, pendingIntent ).build();
     }
 
@@ -124,7 +124,7 @@ public class BeamPlayerNotificationService extends Service {
 
         Intent intent = new Intent(this, BeamPlayerNotificationService.class);
         intent.setAction( ACTION_STOP );
-        PendingIntent pendingIntent = PendingIntent.getService(getApplicationContext(), 1, intent, 0);
+        PendingIntent pendingIntent = PendingIntent.getService(getApplicationContext(), 1, intent, PendingIntent.FLAG_IMMUTABLE);
         NotificationCompat.Builder builder = (NotificationCompat.Builder) new NotificationCompat.Builder(this)
                 .setSmallIcon(R.drawable.ic_notif_logo)
                 .setContentTitle(mManager.getStreamInfo().getTitle() == null ? "Video" : mManager.getStreamInfo().getTitle())

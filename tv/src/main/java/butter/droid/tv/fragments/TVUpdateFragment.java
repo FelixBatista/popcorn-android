@@ -21,10 +21,12 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import androidx.annotation.NonNull;
+import androidx.core.content.FileProvider;
 import androidx.leanback.app.GuidedStepFragment;
 import androidx.leanback.widget.GuidanceStylist;
 import androidx.leanback.widget.GuidedAction;
 
+import java.io.File;
 import java.util.List;
 
 import butter.droid.base.manager.updater.ButterUpdateManager;
@@ -57,13 +59,27 @@ public class TVUpdateFragment extends GuidedStepFragment {
     public void onGuidedActionClicked(GuidedAction action) {
         switch ((int) action.getId()) {
             case R.id.action_update_now:
+                if (getActivity() == null) {
+                    return;
+                }
                 String updateFile = PrefUtils.get(getActivity(), ButterUpdateManager.UPDATE_FILE, "");
+                File update = new File(updateFile);
+                if (!update.isFile()) {
+                    getActivity().finish();
+                    return;
+                }
                 Intent updateIntent = new Intent(Intent.ACTION_VIEW);
-                updateIntent.setDataAndType(Uri.parse("file://" + updateFile), ButterUpdateManager.ANDROID_PACKAGE);
-
+                Uri updateUri = FileProvider.getUriForFile(getActivity(),
+                        getActivity().getPackageName() + ".provider", update);
+                updateIntent.setDataAndType(updateUri, ButterUpdateManager.ANDROID_PACKAGE);
+                updateIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 getActivity().startActivity(updateIntent);
-            case R.id.action_update_later:
                 getActivity().finish();
+                return;
+            case R.id.action_update_later:
+                if (getActivity() != null) {
+                    getActivity().finish();
+                }
                 return;
         }
         super.onGuidedActionClicked(action);

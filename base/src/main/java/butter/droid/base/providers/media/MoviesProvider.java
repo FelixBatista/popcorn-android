@@ -25,23 +25,113 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import butter.droid.base.BuildConfig;
 import butter.droid.base.ButterApplication;
 import butter.droid.base.R;
+import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.manager.updater.DhtManager;
 import butter.droid.base.providers.media.models.Genre;
 import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.providers.media.response.MovieResponse;
 import butter.droid.base.providers.media.response.models.movies.Movie;
 import butter.droid.base.providers.subs.SubsProvider;
+import butter.droid.base.utils.LocaleUtils;
+import butter.droid.base.utils.PrefUtils;
 import okhttp3.OkHttpClient;
 
 public class MoviesProvider extends MediaProvider {
 
+    private final CinemetaProvider cinemetaProvider;
+    private final TorrentioProvider torrentioProvider;
+
     public MoviesProvider(Context context, OkHttpClient client, ObjectMapper mapper, DhtManager dhtManager, @Nullable SubsProvider subsProvider) {
-        super(context, client, mapper, dhtManager, subsProvider, BuildConfig.MOVIE_URLS, "movies/", "", 0);
+        super(context, client, mapper, dhtManager, subsProvider, BuildConfig.MOVIE_URLS, "movies/", "movie/", 0);
+        cinemetaProvider = new CinemetaProvider(context, client, mapper);
+        torrentioProvider = new TorrentioProvider(context, client, mapper);
+    }
+
+    @Override
+    public void getList(final ArrayList<Media> existingList, final Filters filters, final Callback callback) {
+        cinemetaProvider.getCatalog(true, filters, new CinemetaProvider.Callback() {
+            @Override
+            public void onSuccess(ArrayList<Media> items) {
+                ArrayList<Media> result = existingList == null ? new ArrayList<Media>() : new ArrayList<>(existingList);
+                result.addAll(items);
+                callback.onSuccess(filters, result);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                callback.onFailure(e);
+            }
+        });
+    }
+
+    @Override
+    public void getDetail(final ArrayList<Media> currentList, final Integer index, final Callback callback) {
+        if (currentList == null || index == null || index < 0 || index >= currentList.size()) {
+            super.getDetail(currentList, index, callback);
+            return;
+        }
+        cinemetaProvider.getMovie(currentList.get(index).videoId, new CinemetaProvider.Callback() {
+            @Override
+            public void onSuccess(ArrayList<Media> items) {
+                enrichDetails(items, callback);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                callback.onFailure(e);
+            }
+        });
+    }
+
+    @Override
+    public void cancel() {
+        super.cancel();
+        cinemetaProvider.cancel();
+        torrentioProvider.cancel();
+    }
+
+    @Override
+    protected void enrichDetails(final ArrayList<Media> formattedData, final Callback callback) {
+        if (formattedData.isEmpty() || !(formattedData.get(0) instanceof butter.droid.base.providers.media.models.Movie)) {
+            super.enrichDetails(formattedData, callback);
+            return;
+        }
+
+        final butter.droid.base.providers.media.models.Movie movie =
+                (butter.droid.base.providers.media.models.Movie) formattedData.get(0);
+        torrentioProvider.getMovieStreams(movie.imdbId, new TorrentioProvider.Callback() {
+            @Override
+            public void onSuccess(List<TorrentioProvider.Stream> streams) {
+                Map<String, Media.Torrent> torrents = new LinkedHashMap<>();
+                for (TorrentioProvider.Stream stream : streams) {
+                    torrents.put(stream.getQuality(), stream.getTorrent());
+                }
+                if (!torrents.isEmpty()) {
+                    movie.torrents.clear();
+                    movie.torrents.put(contentLocale(), torrents);
+                }
+                callback.onSuccess(null, formattedData);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                // Keep the catalog API torrents when Torrentio is unavailable.
+                callback.onSuccess(null, formattedData);
+            }
+        });
+    }
+
+    private String contentLocale() {
+        String systemLanguage = ButterApplication.getSystemLanguage();
+        String contentLanguage = PrefUtils.get(context, Prefs.CONTENT_LOCALE, systemLanguage);
+        return LocaleUtils.toLocale(contentLanguage).getLanguage();
     }
 
     @Override
@@ -55,10 +145,11 @@ public class MoviesProvider extends MediaProvider {
     }
 
     @Override
-    public void getDetail(ArrayList<Media> currentList, Integer index, Callback callback) {
-        ArrayList<Media> returnList = new ArrayList<>();
-        returnList.add(currentList.get(index));
-        callback.onSuccess(null, returnList);
+    public ArrayList<Media> getResponseDetailsFormattedList(String responseStr) throws IOException {
+        ArrayList<Movie> formattedData = new ArrayList<>();
+        Movie detail = mapper.readValue(responseStr, Movie.class);
+        formattedData.add(detail);
+        return new MovieResponse(formattedData).formatListForPopcorn(context, new ArrayList<>(), this, getSubsProvider());
     }
 
     @Override
@@ -80,37 +171,6 @@ public class MoviesProvider extends MediaProvider {
 
     @Override
     public List<Genre> getGenres() {
-        List<Genre> returnList = new ArrayList<>();
-        returnList.add(new Genre("all", R.string.genre_all));
-        returnList.add(new Genre("action", R.string.genre_action));
-        returnList.add(new Genre("adventure", R.string.genre_adventure));
-        returnList.add(new Genre("animation", R.string.genre_animation));
-        returnList.add(new Genre("comedy", R.string.genre_comedy));
-        returnList.add(new Genre("crime", R.string.genre_crime));
-        returnList.add(new Genre("disaster", R.string.genre_disaster));
-        returnList.add(new Genre("documentary", R.string.genre_documentary));
-        returnList.add(new Genre("drama", R.string.genre_drama));
-        returnList.add(new Genre("eastern", R.string.genre_eastern));
-        returnList.add(new Genre("family", R.string.genre_family));
-        returnList.add(new Genre("fantasy", R.string.genre_fantasy));
-        returnList.add(new Genre("fan-film", R.string.genre_fan_film));
-        returnList.add(new Genre("film-noir", R.string.genre_film_noir));
-        returnList.add(new Genre("history", R.string.genre_history));
-        returnList.add(new Genre("holiday", R.string.genre_holiday));
-        returnList.add(new Genre("horror", R.string.genre_horror));
-        returnList.add(new Genre("indie", R.string.genre_indie));
-        returnList.add(new Genre("music", R.string.genre_music));
-        returnList.add(new Genre("mystery", R.string.genre_mystery));
-        returnList.add(new Genre("road", R.string.genre_road));
-        returnList.add(new Genre("romance", R.string.genre_romance));
-        returnList.add(new Genre("science-fiction", R.string.genre_sci_fi));
-        returnList.add(new Genre("short", R.string.genre_short));
-        returnList.add(new Genre("sports", R.string.genre_sport));
-        returnList.add(new Genre("suspense", R.string.genre_suspense));
-        returnList.add(new Genre("thriller", R.string.genre_thriller));
-        returnList.add(new Genre("tv-movie", R.string.genre_tv_movie));
-        returnList.add(new Genre("war", R.string.genre_war));
-        returnList.add(new Genre("western", R.string.genre_western));
-        return returnList;
+        return CinemetaProvider.genres(true);
     }
 }

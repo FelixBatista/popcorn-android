@@ -22,8 +22,9 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.util.AttributeSet;
+import androidx.appcompat.widget.AppCompatSeekBar;
 
-public class ButterSeekBar extends android.widget.SeekBar {
+public class ButterSeekBar extends AppCompatSeekBar {
 
     private Drawable mThumb;
 
@@ -41,7 +42,9 @@ public class ButterSeekBar extends android.widget.SeekBar {
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     public ButterSeekBar(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-        super(context, attrs, defStyleAttr, defStyleRes);
+        // AppCompatSeekBar has no four-argument constructor; the themed
+        // defStyleAttr path is the compatible equivalent on older Android.
+        super(context, attrs, defStyleAttr);
     }
 
     @Override

@@ -47,7 +47,8 @@ public class TVMainActivity extends TVBaseActivity {
         TVButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_main);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_main);
     }
 
     @Override

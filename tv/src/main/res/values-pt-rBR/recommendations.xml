@@ -1,0 +1,10 @@
+<resources>
+    <string name="tv_browse_episodes">Ver episódios</string>
+    <string name="tv_recommendations_title">Recomendações da TV</string>
+    <string name="tv_recommendations_summary">Exibir recomendações do catálogo em notificações quando a TV oferecer suporte.</string>
+    <string name="tv_recommendations_enable">Ativar recomendações</string>
+    <string name="tv_recommendations_disable">Desativar recomendações</string>
+    <string name="tv_recommendations_permission">Ative as notificações nas configurações do Android.</string>
+    <string name="loading_data">Carregando dados…</string>
+    <string name="loading_details">Carregando detalhes…</string>
+</resources>

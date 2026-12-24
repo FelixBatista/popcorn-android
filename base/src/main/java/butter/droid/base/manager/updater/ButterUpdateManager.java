@@ -117,30 +117,38 @@ public class ButterUpdateManager extends Observable {
         public void onResponse(Call call, Response response) throws IOException {
             String status = STATUS_NO_UPDATE;
             try {
-                if (response.isSuccessful()) {
-                    JsonNode data = mapper.readTree(response.body().string());
-                    JsonNode variant = data.get(mVariantStr);
-
-                    JsonNode arch = null;
-                    JsonNode channel = variant.get(mChannelStr);
-                    if (channel != null) {
-                        arch = channel.get(mAbi);
-                    }
-
-                    ApplicationInfo appinfo = mContext.getApplicationInfo();
-                    if (arch != null) {
-                        if ((!arch.get("checksum").asText().equals(SHA1(appinfo.sourceDir)) || arch.get("versionCode").asInt() <= mVersionCode) || !VersionUtils.isUsingCorrectBuild()) {
-                            status = STATUS_GOT_UPDATE;
-                            downloadFile(arch.get("updateUrl").asText());
-                        }
-                    }
+                if (!response.isSuccessful() || response.body() == null) {
+                    return;
+                }
+                JsonNode data = mapper.readTree(response.body().string());
+                JsonNode variant = data == null ? null : data.get(mVariantStr);
+                JsonNode channel = variant == null ? null : variant.get(mChannelStr);
+                JsonNode arch = channel == null ? null : channel.get(mAbi);
+                if (arch == null) {
+                    return;
                 }
 
+                int remoteVersion = arch.path("versionCode").asInt(-1);
+                String expectedChecksum = arch.path("checksum").asText("");
+                String updateUrl = arch.path("updateUrl").asText("");
+                int currentVersion = mVersionCode == null ? -1 : mVersionCode;
+                boolean correctBuild = VersionUtils.isUsingCorrectBuild();
+                boolean newer = remoteVersion > currentVersion;
+                boolean correctVariantReplacement = !correctBuild && remoteVersion >= currentVersion;
+                if ((newer || correctVariantReplacement)
+                        && isTrustedUpdateUrl(updateUrl)
+                        && isSupportedChecksum(expectedChecksum)) {
+                    status = STATUS_GOT_UPDATE;
+                    downloadFile(updateUrl, expectedChecksum);
+                } else if (remoteVersion > 0 && (newer || correctVariantReplacement)) {
+                    Timber.w("Ignoring update without HTTPS URL or supported checksum");
+                }
+            } catch (Exception e) {
+                Timber.e(e, "Could not process update metadata");
+            } finally {
+                response.close();
                 setChanged();
                 notifyObservers(status);
-
-            } catch (Exception e) {
-                e.printStackTrace();
             }
         }
     };
@@ -211,37 +219,65 @@ public class ButterUpdateManager extends Observable {
         mListener = listener;
     }
 
-    private void downloadFile(final String location) {
-        Request request = new Request.Builder()
-                .url(location)
-                .build();
-
+    private void downloadFile(final String location, final String expectedChecksum) {
+        Request request = new Request.Builder().url(location).build();
         mHttpClient.newCall(request).enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                Timber.e("Failed to download update file", e);
+                Timber.e(e, "Failed to download update file");
             }
 
             @Override
             public void onResponse(Call call, Response response) throws IOException {
-                if (response.isSuccessful()) {
-                    String fileName = location.substring(location.lastIndexOf('/') + 1);
-                    File downloadedFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName);
-                    BufferedSink sink = Okio.buffer(Okio.sink(downloadedFile));
-                    sink.writeAll(response.body().source());
-                    sink.close();
+                File partial = null;
+                try {
+                    if (!response.isSuccessful() || response.body() == null) {
+                        return;
+                    }
+                    File updateDirectory = mContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (updateDirectory == null
+                            || (!updateDirectory.isDirectory() && !updateDirectory.mkdirs())) {
+                        Timber.e("Could not create private update directory");
+                        return;
+                    }
+                    File downloadedFile = new File(updateDirectory, "popcorntime-update.apk");
+                    partial = new File(updateDirectory, "popcorntime-update.apk.partial");
+                    BufferedSink sink = Okio.buffer(Okio.sink(partial));
+                    try {
+                        sink.writeAll(response.body().source());
+                    } finally {
+                        sink.close();
+                    }
+                    if (!matchesChecksum(partial, expectedChecksum)) {
+                        Timber.e("Downloaded update checksum did not match metadata");
+                        partial.delete();
+                        return;
+                    }
+                    if (downloadedFile.exists() && !downloadedFile.delete()) {
+                        Timber.e("Could not replace previous update file");
+                        return;
+                    }
+                    if (!partial.renameTo(downloadedFile)) {
+                        Timber.e("Could not finalize verified update file");
+                        return;
+                    }
 
-                    String updateFilePath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath() + "/" + fileName;
-
+                    String updateFilePath = downloadedFile.getAbsolutePath();
                     PrefUtils.getPrefs(mContext).edit()
                             .putString(SHA1_KEY, SHA1(updateFilePath))
                             .putString(UPDATE_FILE, updateFilePath)
                             .putLong(SHA1_TIME, System.currentTimeMillis())
                             .apply();
-
                     if (mListener != null) {
                         mListener.updateAvailable(updateFilePath);
                     }
+                } catch (Exception e) {
+                    if (partial != null) {
+                        partial.delete();
+                    }
+                    Timber.e(e, "Could not store verified update file");
+                } finally {
+                    response.close();
                 }
             }
         });
@@ -262,6 +298,10 @@ public class ButterUpdateManager extends Observable {
         PrefUtils.save(mContext, LAST_UPDATE_CHECK, now);
 
         if (forced || (lastUpdate + UPDATE_INTERVAL) < now) {
+            if (DATA_URLS == null || DATA_URLS.length == 0) {
+                return;
+            }
+            mCurrentUrl = 0;
             lastUpdate = System.currentTimeMillis();
             PrefUtils.save(mContext, LAST_UPDATE_KEY, lastUpdate);
 
@@ -303,14 +343,36 @@ public class ButterUpdateManager extends Observable {
         }
     }
 
+    private boolean isTrustedUpdateUrl(String location) {
+        return location != null && location.startsWith("https://");
+    }
+
+    private boolean isSupportedChecksum(String checksum) {
+        return checksum != null && (checksum.matches("(?i)[0-9a-f]{40}")
+                || checksum.matches("(?i)[0-9a-f]{64}"));
+    }
+
+    private boolean matchesChecksum(File file, String expectedChecksum) {
+        if (!isSupportedChecksum(expectedChecksum)) {
+            return false;
+        }
+        String algorithm = expectedChecksum.length() == 64 ? "SHA-256" : "SHA-1";
+        String actual = digest(file.getAbsolutePath(), algorithm);
+        return expectedChecksum.equalsIgnoreCase(actual);
+    }
+
     private String SHA1(String filename) {
+        return digest(filename, "SHA-1");
+    }
+
+    private String digest(String filename, String algorithm) {
         final int BUFFER_SIZE = 8192;
         byte[] buf = new byte[BUFFER_SIZE];
         int length;
+        BufferedInputStream bis = null;
         try {
-            FileInputStream fis = new FileInputStream(filename);
-            BufferedInputStream bis = new BufferedInputStream(fis);
-            MessageDigest md = MessageDigest.getInstance("SHA1");
+            bis = new BufferedInputStream(new FileInputStream(filename));
+            MessageDigest md = MessageDigest.getInstance(algorithm);
             while ((length = bis.read(buf)) != -1) {
                 md.update(buf, 0, length);
             }
@@ -322,7 +384,15 @@ public class ButterUpdateManager extends Observable {
             }
             return sb.toString();
         } catch (Exception e) {
-            e.printStackTrace();
+            Timber.e(e, "Could not calculate update digest");
+        } finally {
+            if (bis != null) {
+                try {
+                    bis.close();
+                } catch (IOException ignored) {
+                    // A failed close cannot change the calculated digest.
+                }
+            }
         }
 
         return "sha1bad";

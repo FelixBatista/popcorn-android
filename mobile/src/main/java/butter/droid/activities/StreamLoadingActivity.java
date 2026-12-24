@@ -68,12 +68,18 @@ public class StreamLoadingActivity extends ButterBaseActivity implements StreamL
                 .getComponent()
                 .inject(this);
 
-        super.onCreate(savedInstanceState, R.layout.activity_streamloading);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_streamloading);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         if (!getIntent().hasExtra(EXTRA_INFO)) finish();
 
         mInfo = getIntent().getParcelableExtra(EXTRA_INFO);
+
+        // The torrent engine supports one active stream. Selecting a new item
+        // must replace a hidden player instead of leaving this loader waiting
+        // forever behind the prior stream.
+        VideoPlayerActivity.stopActivePlayerForReplacement();
 
         mFragment = (StreamLoadingFragment) getSupportFragmentManager().findFragmentById(R.id.fragment);
     }

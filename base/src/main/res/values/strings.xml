@@ -52,11 +52,30 @@
     <string name="title_shows">Shows</string>
     <string name="title_movies">Movies</string>
     <string name="title_anime">Anime</string>
+    <string name="continue_watching">Recent</string>
+    <string name="continue_watching_empty">Nothing to continue yet</string>
 
     <string name="signature_invalid">App signature invalid</string>
     <string name="possibly_dangerous">This app has been tampered with. Please download a new install file from butterproject.org</string>
 
 	<string name="subtitles">Subtitles</string>
+    <string name="audio_track">Audio track</string>
+    <string name="audio_track_number">Audio %1$d</string>
+    <string name="playback_speed">Playback speed</string>
+    <string name="picture_in_picture">Picture-in-picture</string>
+    <string name="return_to_player">Return to player</string>
+    <string name="stop_playback">Stop playback</string>
+    <string name="open_in_external_player">Open in external player</string>
+    <string name="no_external_player">No external player is available</string>
+    <string name="no_audio_tracks">No alternate audio tracks</string>
+    <string name="embedded_subtitle_track">Embedded subtitle track</string>
+    <string name="subtitle_track_number">Subtitle %1$d</string>
+    <string name="subtitle_size_auto">Automatic subtitle size</string>
+    <string name="subtitle_size_auto_description">Auto (5% of display height)</string>
+    <string name="external_display">External display</string>
+    <string name="external_display_active">Playing on external display</string>
+    <string name="external_display_primary">Playing on tablet</string>
+    <string name="no_external_display">No external display connected</string>
 	<string name="now_playing">Now playing</string>
 
     <!-- SettingsActivity strings -->
@@ -72,6 +91,24 @@
     <string name="translate_option_translated">Translated Only</string>
     <string name="translate_option_original">Original Only</string>
     <string name="default_view">Default overview</string>
+    <string name="api_sources">API sources</string>
+    <string name="api_sources_enabled">%1$d of %2$d enabled</string>
+    <string name="api_sources_description">Catalog sources are tried from top to bottom. Changes apply to Movies, Shows, and Anime.</string>
+    <string name="api_source_add">Add source</string>
+    <string name="api_source_reset">Reset defaults</string>
+    <string name="api_source_url">HTTPS endpoint URL</string>
+    <string name="api_source_testing">Testing API source…</string>
+    <string name="api_source_invalid">Enter a valid HTTPS endpoint URL.</string>
+    <string name="api_source_duplicate">That API source is already in the list.</string>
+    <string name="api_source_incompatible">The endpoint did not return a compatible Movies, Shows, or Anime response.</string>
+    <string name="api_source_keep_one">At least one API source must remain enabled.</string>
+    <string name="api_source_remove_title">Remove API source?</string>
+    <string name="api_source_remove_message">Remove %1$s?</string>
+    <string name="api_source_reset_title">Reset API sources?</string>
+    <string name="api_source_reset_message">Replace the current list with the bundled defaults?</string>
+    <string name="api_source_move_up">Move source up</string>
+    <string name="api_source_move_down">Move source down</string>
+    <string name="api_source_remove">Remove source</string>
     <string name="default_player">Default video player</string>
     <string name="i18n_language">App language</string>
     <string name="content_language">Content language</string>
@@ -393,4 +430,21 @@ By using \'Popcorn Time\' or accessing this site you affirm that you are either 
     <string name="vpn_download">Download</string>
     <string name="vpn_later">Later</string>
     <string name="vpn_hide">Hide</string>
+
+    <string name="streams">Streams</string>
+    <string name="stream_quality_filter">Quality:</string>
+    <string name="stream_quality_all">All qualities</string>
+    <string name="download">Download</string>
+    <string name="download_queued">Added to download queue</string>
+    <string name="download_service_unavailable">Download service unavailable</string>
+    <string name="resume">Resume</string>
+    <string name="downloads">Downloads</string>
+    <string name="downloads_empty">No downloads yet</string>
+    <string name="download_quality_filter">Quality:</string>
+    <string name="download_waiting_for_turn">Waiting for the active download to finish</string>
+    <string name="download_file_missing">Downloaded file is no longer available</string>
+    <string name="stream_size_any">Max size: Any</string>
+    <string name="stream_size_gb">Max size: %1$d GB</string>
+    <string name="stream_no_matches">No streams match this size limit</string>
+    <string name="no_streams_available">No playable streams are available for this item.</string>
 </resources>

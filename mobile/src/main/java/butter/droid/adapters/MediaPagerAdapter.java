@@ -33,6 +33,8 @@ import butter.droid.fragments.MediaListFragment;
 
 public class MediaPagerAdapter extends FragmentStatePagerAdapter {
 
+    private static final int RECENT_TAB_COUNT = 1;
+
     private final List<MediaProvider.NavInfo> mTabs;
     private FragmentManager mFragmentManager;
     private MediaProvider mProvider;
@@ -62,11 +64,16 @@ public class MediaPagerAdapter extends FragmentStatePagerAdapter {
 
     @Override
     public int getCount() {
-        return mTabs.size() + mHasGenreTabs;
+        return RECENT_TAB_COUNT + mTabs.size() + mHasGenreTabs;
     }
 
     @Override
     public CharSequence getPageTitle(int position) {
+        if (position == 0) {
+            return ButterApplication.getAppContext().getString(R.string.continue_watching)
+                    .toUpperCase(LocaleUtils.getCurrent());
+        }
+        position -= RECENT_TAB_COUNT;
         if (mHasGenreTabs > 0 && position == 0) {
             return ButterApplication.getAppContext().getString(R.string.genres).toUpperCase(LocaleUtils.getCurrent());
         }
@@ -76,6 +83,10 @@ public class MediaPagerAdapter extends FragmentStatePagerAdapter {
 
     @Override
     public Fragment getItem(int position) {
+        if (position == 0) {
+            return MediaListFragment.newRecentInstance();
+        }
+        position -= RECENT_TAB_COUNT;
         if (mHasGenreTabs > 0 && position == 0) {
             if (mGenreFragment == null) {
                 mGenreFragment = MediaGenreSelectionFragment.newInstance(mMediaGenreSelectionFragment);

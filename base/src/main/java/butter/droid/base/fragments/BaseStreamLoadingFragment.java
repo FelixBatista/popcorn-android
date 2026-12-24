@@ -18,6 +18,7 @@
 package butter.droid.base.fragments;
 
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
@@ -44,9 +45,7 @@ import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.torrent.TorrentService;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.base.utils.ThreadUtils;
-import hugo.weaving.DebugLog;
-
-
+import timber.log.Timber;
 /**
  * This fragment handles starting a stream of a torrent.
  * <p/>
@@ -77,16 +76,11 @@ public abstract class BaseStreamLoadingFragment extends Fragment
     protected FragmentListener mCallback;
     protected boolean mPlayingExternal = false;
     protected Boolean mPlayerStarted = false;
-    private Boolean mHasSubs = false;
+    private final PlaybackStartGate mPlaybackStart = new PlaybackStartGate();
     private TorrentService mService;
 
     protected StreamInfo mStreamInfo;
     private State mState;
-
-    private enum SubsStatus {SUCCESS, FAILURE, DOWNLOADING}
-
-    private SubsStatus mSubsStatus = SubsStatus.DOWNLOADING;
-    private String mVideoLocation = "";
 
     public enum State {
         UNINITIALISED, WAITING_TORRENT, WAITING_SUBTITLES, BUFFERING, STREAMING, ERROR
@@ -142,6 +136,13 @@ public abstract class BaseStreamLoadingFragment extends Fragment
         }
     }
 
+    /** Make the background torrent notification reopen the selected player. */
+    protected void setExternalPlayerIntent(Intent intent) {
+        if (mService != null) {
+            mService.setExternalPlayerIntent(intent);
+        }
+    }
+
     @Override
     public void onPause() {
         super.onPause();
@@ -165,13 +166,9 @@ public abstract class BaseStreamLoadingFragment extends Fragment
      * @param resumePosition Resume position
      */
     protected abstract void startPlayerActivity(String location, int resumePosition);
-
-    @DebugLog
     protected void setState(final State state) {
         setState(state, null);
     }
-
-    @DebugLog
     private void setState(final State state, final Object extra) {
         mState = state;
 
@@ -188,9 +185,12 @@ public abstract class BaseStreamLoadingFragment extends Fragment
      * <p/>
      * Will either start an external player, or the internal one
      */
-    @DebugLog
-    private void startPlayer(String location) {
-        if (mHasSubs && mSubsStatus == SubsStatus.DOWNLOADING) {
+    private void startPlayer() {
+        String location = mPlaybackStart.getLocation();
+        if (mPlayerStarted || mService == null || !isAdded() || location == null) {
+            return;
+        }
+        if (mPlaybackStart.getReadyLocation() == null) {
             ThreadUtils.runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -201,6 +201,7 @@ public abstract class BaseStreamLoadingFragment extends Fragment
         }
 
         if (!mPlayerStarted) {
+            Timber.d("Starting video player");
             mService.removeListener(BaseStreamLoadingFragment.this);
             startPlayerActivity(location, 0);
 
@@ -237,7 +238,7 @@ public abstract class BaseStreamLoadingFragment extends Fragment
         String torrentFile = mStreamInfo.getTorrentFile();
 
         //if the torrent service is currently streaming another file, stop it.
-        if (mService.isStreaming() && !mService.getCurrentTorrentUrl().equals(torrentUrl)) {
+        if (mService.isStreaming() && !android.text.TextUtils.equals(mService.getCurrentTorrentUrl(), torrentUrl)) {
             mService.stopStreaming();
         } else if(mService.isReady()) {
             onStreamReady(mService.getCurrentTorrent());
@@ -251,7 +252,6 @@ public abstract class BaseStreamLoadingFragment extends Fragment
     /**
      * Stops the torrent service streaming
      */
-    @DebugLog
     public void cancelStream() {
         if (mService != null) {
             mService.stopStreaming();
@@ -259,17 +259,17 @@ public abstract class BaseStreamLoadingFragment extends Fragment
     }
 
     @Override
-    @DebugLog
     public void onStreamStarted(Torrent torrent) {
         setState(State.BUFFERING);
     }
 
     @Override
-    @DebugLog
     public void onStreamError(Torrent torrent, final Exception e) {
-        if (e.getMessage().equals("Write error")) {
+        if (!isAdded() || getActivity() == null || getActivity().isFinishing()) return;
+        String message = e == null ? "" : e.getMessage();
+        if ("Write error".equals(message)) {
             setState(State.ERROR, getString(R.string.error_files));
-        } else if (e.getMessage().equals("Torrent error")) {
+        } else if ("Torrent error".equals(message)) {
             setState(State.ERROR, getString(R.string.torrent_failed));
         } else {
             setState(State.ERROR, getString(R.string.unknown_error));
@@ -282,7 +282,6 @@ public abstract class BaseStreamLoadingFragment extends Fragment
      * @param torrent The torrent file
      */
     @Override
-    @DebugLog
     public void onStreamReady(Torrent torrent) { }
 
     /**
@@ -290,9 +289,14 @@ public abstract class BaseStreamLoadingFragment extends Fragment
      * @param url
      */
     @Override
-    @DebugLog
     public void onServerReady(String url) {
-        startPlayer(url);
+        if (android.text.TextUtils.isEmpty(url)) {
+            setState(State.ERROR, getString(R.string.unknown_error));
+            return;
+        }
+        Timber.d("Stream server ready");
+        mPlaybackStart.serverReady(url);
+        startPlayer();
     }
 
     /**
@@ -302,10 +306,11 @@ public abstract class BaseStreamLoadingFragment extends Fragment
      * @param status Stream status
      */
     @Override
-    @DebugLog
     public void onStreamProgress(Torrent torrent, StreamStatus status) {
-        if (!mVideoLocation.isEmpty()) {
-            startPlayer(mVideoLocation);
+        if (mPlayerStarted) return;
+        if (mPlaybackStart.getLocation() != null) {
+            startPlayer();
+            return;
         }
         setState(State.STREAMING, status);
     }
@@ -338,42 +343,68 @@ public abstract class BaseStreamLoadingFragment extends Fragment
 
     @Override
     public void onSuccess(Map<String, String> items) {
+        ThreadUtils.runOnUiThread(() -> handleSubtitlesFound(items));
+    }
+
+    private void handleSubtitlesFound(Map<String, String> items) {
+        if (!isAdded() || getActivity() == null || mStreamInfo == null || mPlayerStarted) return;
         Media media = mStreamInfo.getMedia();
+        if (media == null) return;
         media.subtitles = items;
 
-        mSubsStatus = SubsStatus.SUCCESS;
-        mHasSubs = false;
+        mPlaybackStart.subtitlesFinished();
 
-        if (media.subtitles == null || media.subtitles.size() == 0) return;
+        if (media.subtitles == null || media.subtitles.size() == 0) {
+            startPlayer();
+            return;
+        }
 
         if (mStreamInfo.getSubtitleLanguage() == null) {
-            if (media.subtitles.containsKey(PrefUtils.get(getActivity(), Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE))) {
-                mStreamInfo.setSubtitleLanguage(PrefUtils.get(getActivity(), Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE));
-            }
-            else {
+            String defaultSubtitle = PrefUtils.get(getActivity(), Prefs.SUBTITLE_DEFAULT, "en");
+            if (media.subtitles.containsKey(defaultSubtitle)) {
+                mStreamInfo.setSubtitleLanguage(defaultSubtitle);
+            } else if (media.subtitles.containsKey("en")) {
+                mStreamInfo.setSubtitleLanguage("en");
+            } else {
                 mStreamInfo.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE);
             }
         }
 
         if (mStreamInfo.getSubtitleLanguage() != null && !mStreamInfo.getSubtitleLanguage().equals(SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
             String mSubtitleLanguage = mStreamInfo.getSubtitleLanguage();
-            mSubsStatus = SubsStatus.DOWNLOADING;
-            mHasSubs = true;
-            SubtitleDownloader subtitleDownloader = new SubtitleDownloader(providerManager.getCurrentSubsProvider(),
+            mPlaybackStart.subtitlesStarted();
+            SubsProvider provider = providerManager.getCurrentSubsProvider();
+            if (provider == null || !provider.isAvailable()) {
+                mPlaybackStart.subtitlesFinished();
+                mStreamInfo.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE);
+                startPlayer();
+                return;
+            }
+            SubtitleDownloader subtitleDownloader = new SubtitleDownloader(provider,
                     getActivity(), mStreamInfo, mSubtitleLanguage);
             subtitleDownloader.setSubtitleDownloaderListener(this);
             subtitleDownloader.downloadSubtitle();
+        } else {
+            startPlayer();
         }
     }
 
     @Override
     public void onFailure(Exception e) {
-        mSubsStatus = SubsStatus.FAILURE;
+        ThreadUtils.runOnUiThread(() -> finishSubtitlePreparation(false));
     }
 
     @Override
     public void onSubtitleDownloadCompleted(boolean isSuccessful, TimedTextObject subtitleFile) {
-        mSubsStatus = isSuccessful ? SubsStatus.SUCCESS : SubsStatus.FAILURE;
+        ThreadUtils.runOnUiThread(() -> finishSubtitlePreparation(isSuccessful));
+    }
+
+    private void finishSubtitlePreparation(boolean successful) {
+        mPlaybackStart.subtitlesFinished();
+        if (!successful && mStreamInfo != null) {
+            mStreamInfo.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE);
+        }
+        startPlayer();
     }
 
     public interface FragmentListener {

@@ -43,6 +43,8 @@ import javax.inject.Inject;
 import butter.droid.MobileButterApplication;
 import butter.droid.R;
 import butter.droid.activities.MediaDetailActivity;
+import butter.droid.activities.StreamLoadingActivity;
+import butter.droid.activities.VideoPlayerActivity;
 import butter.droid.adapters.MediaGridAdapter;
 import butter.droid.base.ButterApplication;
 import butter.droid.base.content.preferences.Prefs;
@@ -51,12 +53,12 @@ import butter.droid.base.providers.media.MediaProvider;
 import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.utils.LocaleUtils;
 import butter.droid.base.utils.NetworkUtils;
+import butter.droid.base.utils.PlaybackResumeStore;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.base.utils.ThreadUtils;
 import butter.droid.fragments.dialog.LoadingDetailDialogFragment;
 import butterknife.BindView;
 import butterknife.ButterKnife;
-import hugo.weaving.DebugLog;
 import okhttp3.OkHttpClient;
 
 /**
@@ -103,54 +105,66 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     private State mState = State.UNINITIALISED;
     private Mode mMode = Mode.NORMAL;
     private ArrayList<Media> mItems = new ArrayList<>();
+    private ArrayList<PlaybackResumeStore.RecentEntry> mRecentEntries = new ArrayList<>();
     private boolean mEndOfListReached = false;
     private int mTotalItemCount = 0, mLoadingTreshold = mColumns * 3, mPreviousTotal = 0;
     private int mPage = 1;
     private MediaProvider.Filters mFilters = new MediaProvider.Filters();
     private MediaProvider.Callback mCallback = new MediaProvider.Callback() {
         @Override
-        @DebugLog
         public void onSuccess(MediaProvider.Filters filters, final ArrayList<Media> items) {
-            items.removeAll(mItems);
-            mEndOfListReached = items.size() == 0;
-            if (!mEndOfListReached) {
-                mItems.addAll(items);
-                if (isAdded()) {
-                    mPage = mPage + 1;
-                    ThreadUtils.runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            mAdapter.setItems(mItems);
-                            mPreviousTotal = mTotalItemCount = mAdapter.getItemCount();
-                        }
-                    });
+            final ArrayList<Media> incoming = items == null
+                    ? new ArrayList<Media>() : new ArrayList<>(items);
+            ThreadUtils.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isAdded() || mAdapter == null) {
+                        return;
+                    }
+                    incoming.removeAll(mItems);
+                    mEndOfListReached = incoming.isEmpty();
+                    if (!mEndOfListReached) {
+                        mItems.addAll(incoming);
+                        mPage++;
+                        mAdapter.setItems(mItems);
+                        mPreviousTotal = mTotalItemCount = mAdapter.getItemCount();
+                    }
+                    setState(State.LOADED);
                 }
-            }
-            setState(State.LOADED);
+            });
         }
 
         @Override
-        @DebugLog
-        public void onFailure(Exception e) {
-            if (!isDetached() || !e.getMessage().equals("Canceled")) {
-                e.printStackTrace();
-                ThreadUtils.runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
+        public void onFailure(final Exception e) {
+            final String message = e == null ? null : e.getMessage();
+            final boolean cancelled = "Canceled".equals(message);
+            ThreadUtils.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isAdded() || isDetached()) {
+                        return;
+                    }
+                    mEndOfListReached = true;
+                    if (mAdapter != null && mAdapter.isLoading()) {
+                        mAdapter.removeLoading();
+                    }
+                    if (!cancelled && mRootView != null) {
+                        if (e != null) {
+                            e.printStackTrace();
+                        }
                         Snackbar.make(mRootView, R.string.unknown_error, Snackbar.LENGTH_SHORT).show();
                     }
-                });
-            }
-            mEndOfListReached = true;
-            if (mAdapter != null) {
-                mAdapter.removeLoading();
-            }
-            setState(State.LOADED);
+                    setState(State.LOADED);
+                }
+            });
         }
     };
     private RecyclerView.OnScrollListener mScrollListener = new RecyclerView.OnScrollListener() {
         @Override
         public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
+            if (mMode == Mode.RECENT) {
+                return;
+            }
             int visibleItemCount = mLayoutManager.getChildCount();
             mTotalItemCount = mLayoutManager.getItemCount() - (mAdapter.isLoading() ? 1 : 0);
             int firstVisibleItem = mLayoutManager.findFirstVisibleItemPosition();
@@ -177,6 +191,18 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     private MediaGridAdapter.OnItemClickListener mOnItemClickListener = new MediaGridAdapter.OnItemClickListener() {
         @Override
         public void onItemClick(final View view, final Media item, final int position) {
+            if (mMode == Mode.RECENT) {
+                if (position >= 0 && position < mRecentEntries.size()) {
+                    butter.droid.base.torrent.StreamInfo info = mRecentEntries.get(position).getInfo();
+                    if (android.text.TextUtils.isEmpty(info.getTorrentUrl())
+                            && !android.text.TextUtils.isEmpty(info.getVideoLocation())) {
+                        VideoPlayerActivity.startActivity(getActivity(), info);
+                    } else {
+                        StreamLoadingActivity.startActivity(getActivity(), info);
+                    }
+                }
+                return;
+            }
             /**
              * We shouldn't really be doing the palette loading here without any ui feedback,
              * but it should be really quick
@@ -214,6 +240,14 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
 
     public static MediaListFragment newInstance(Mode mode, MediaProvider.Filters.Sort filter, MediaProvider.Filters.Order defOrder) {
         return newInstance(mode, filter, defOrder, null);
+    }
+
+    public static MediaListFragment newRecentInstance() {
+        MediaListFragment frag = new MediaListFragment();
+        Bundle args = new Bundle();
+        args.putSerializable(EXTRA_MODE, Mode.RECENT);
+        frag.setArguments(args);
+        return frag;
     }
 
     public static MediaListFragment newInstance(Mode mode, MediaProvider.Filters.Sort sort, MediaProvider.Filters.Order order, String genre) {
@@ -262,6 +296,9 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     }
 
     public void changeGenre(String genre) {
+        if (mMode != Mode.NORMAL) {
+            return;
+        }
         if (!(mFilters.getGenre() == null ? "" : mFilters.getGenre()).equals(genre == null ? "" : genre)) {
 
             mItems.clear();
@@ -295,8 +332,6 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     private void updateLoadingMessage() {
         mProgressTextView.setText(mLoadingMessage);
     }
-
-    @DebugLog
     private void setState(State state) {
         if (mState != state) {
             mState = state;
@@ -307,7 +342,9 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     @Override
     public void onActivityCreated(@Nullable Bundle savedInstanceState) {
         super.onActivityCreated(savedInstanceState);
-        if (mMode == Mode.SEARCH) {
+        if (mMode == Mode.RECENT) {
+            reloadRecentEntries();
+        } else if (mMode == Mode.SEARCH) {
             mEmptyView.setText(getString(R.string.no_search_results));
         } else if (mAdapter.getItemCount() == 0) { //don't load initial data in search mode
             setState(State.LOADING);
@@ -315,6 +352,33 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
         } else {
             updateUI();
         }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (mMode == Mode.RECENT && mAdapter != null) {
+            reloadRecentEntries();
+        }
+    }
+
+    /** Rebuild the familiar media grid from durable unfinished-playback records. */
+    private void reloadRecentEntries() {
+        mRecentEntries.clear();
+        mItems.clear();
+        int providerType = providerManager.getCurrentMediaProviderType();
+        for (PlaybackResumeStore.RecentEntry entry : PlaybackResumeStore.getRecentEntries(getActivity())) {
+            Media media = entry.getInfo().getMedia();
+            if (media != null && media.getProviderType() == providerType) {
+                mRecentEntries.add(entry);
+                mItems.add(media);
+            }
+        }
+        mEndOfListReached = true;
+        mPage = 1;
+        mAdapter.setItems(mItems);
+        mEmptyView.setText(R.string.continue_watching_empty);
+        setState(State.LOADED);
     }
 
     /**
@@ -373,7 +437,7 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     }
 
     public void triggerSearch(String searchQuery) {
-        if (!isAdded()) return;
+        if (mMode == Mode.RECENT || !isAdded()) return;
         if (null == mAdapter) return;
         if (!NetworkUtils.isNetworkConnected(getActivity())) {
             Toast.makeText(getActivity(), R.string.network_message, Toast.LENGTH_SHORT).show();
@@ -405,17 +469,31 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
      */
     @Override
     public void onDetailLoadFailure() {
-        Snackbar.make(mRootView, R.string.unknown_error, Snackbar.LENGTH_SHORT).show();
+        ThreadUtils.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isAdded() && mRootView != null) {
+                    Snackbar.make(mRootView, R.string.unknown_error, Snackbar.LENGTH_SHORT).show();
+                }
+            }
+        });
     }
 
     /**
-     * Called when media details have been loaded. This should be called on a background thread.
+     * Called when media details have been loaded on a provider worker thread.
      *
      * @param item The media item
      */
     @Override
     public void onDetailLoadSuccess(final Media item) {
-        MediaDetailActivity.startActivity(mContext, item);
+        ThreadUtils.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isAdded() && item != null) {
+                    MediaDetailActivity.startActivity(mContext, item);
+                }
+            }
+        });
     }
 
     /**
@@ -429,7 +507,7 @@ public class MediaListFragment extends Fragment implements LoadingDetailDialogFr
     }
 
     public enum Mode {
-        NORMAL, SEARCH
+        NORMAL, SEARCH, RECENT
     }
 
     private enum State {

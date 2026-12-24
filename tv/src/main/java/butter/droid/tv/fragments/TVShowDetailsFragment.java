@@ -44,6 +44,7 @@ import javax.inject.Inject;
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.manager.provider.ProviderManager;
 import butter.droid.base.providers.media.MediaProvider;
+import butter.droid.base.providers.media.TVProvider;
 import butter.droid.base.providers.media.models.Episode;
 import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.providers.media.models.Show;
@@ -63,6 +64,7 @@ public class TVShowDetailsFragment extends TVBaseDetailsFragment
 
     @Inject
     ProviderManager providerManager;
+    private boolean loadingEpisode;
 
     public static Fragment newInstance(Media media) {
         TVShowDetailsFragment fragment = new TVShowDetailsFragment();
@@ -88,7 +90,12 @@ public class TVShowDetailsFragment extends TVBaseDetailsFragment
         ArrayList<Media> mediaList = new ArrayList<>();
         mediaList.add(getShowItem());
 
-        providerManager.getCurrentMediaProvider().getDetail(mediaList, 0, this);
+        MediaProvider provider = providerManager.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW);
+        if (provider instanceof TVProvider) {
+            ((TVProvider) provider).getDetailMetadata(mediaList, 0, this);
+        } else if (provider != null) {
+            provider.getDetail(mediaList, 0, this);
+        }
     }
 
     @Override
@@ -98,6 +105,7 @@ public class TVShowDetailsFragment extends TVBaseDetailsFragment
 
     @Override
     void onDetailLoaded() {
+        addActions(getShowItem());
         updateShowsAdapterContent();
     }
 
@@ -108,7 +116,11 @@ public class TVShowDetailsFragment extends TVBaseDetailsFragment
     }
 
     @Override
-    void addActions(Media item) { }
+    void addActions(Media item) {
+        if (item instanceof Show && !((Show) item).episodes.isEmpty()) {
+            addAction(new Action(1, getString(R.string.tv_browse_episodes)));
+        }
+    }
 
     @Override
     protected ArrayObjectAdapter createAdapter(PresenterSelector selector) {
@@ -117,27 +129,52 @@ public class TVShowDetailsFragment extends TVBaseDetailsFragment
 
     @Override
     public void onActionClicked(Action action) {
-        //no actions yet
+        if (action.getId() == 1) setSelectedPosition(1, true);
     }
 
     @Override
     public void onEpisodeClicked(Episode episode) {
-        if (null == episode) {
+        if (episode == null || loadingEpisode || getActivity() == null) {
             return;
         }
+        if (episode.torrents.isEmpty()) {
+            MediaProvider provider = providerManager.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW);
+            if (!(provider instanceof TVProvider)) return;
+            loadingEpisode = true;
+            android.app.Activity activity = getActivity();
+            ((TVProvider) provider).getEpisodeStreams(getShowItem(), episode,
+                    new TVProvider.EpisodeStreamsCallback() {
+                        @Override public void onSuccess(Map<String, Media.Torrent> streams) {
+                            activity.runOnUiThread(() -> {
+                                loadingEpisode = false;
+                                if (isAdded() && !activity.isFinishing()) showEpisodeStreams(episode);
+                            });
+                        }
 
-        // start first torrent
+                        @Override public void onFailure(Exception error) {
+                            activity.runOnUiThread(() -> {
+                                loadingEpisode = false;
+                                if (isAdded()) android.widget.Toast.makeText(activity,
+                                        R.string.no_video_found, android.widget.Toast.LENGTH_LONG).show();
+                            });
+                        }
+                    });
+            return;
+        }
+        showEpisodeStreams(episode);
+    }
+
+    private void showEpisodeStreams(Episode episode) {
         if (episode.torrents.size() == 1) {
             List<Map.Entry<String, Media.Torrent>> torrents = new ArrayList<>(episode.torrents.entrySet());
             onTorrentSelected(episode, torrents.get(0));
-        }
-        // ask user which torrent
-        else {
+        } else if (!episode.torrents.isEmpty()) {
             showTorrentsDialog(episode, episode.torrents);
         }
     }
 
     private void updateShowsAdapterContent() {
+        timber.log.Timber.d("Loaded %d show episodes", getShowItem().episodes.size());
         final TreeMap<Integer, List<Episode>> seasons = new TreeMap<>(new Comparator<Integer>() {
             @Override
             public int compare(Integer me, Integer other) {

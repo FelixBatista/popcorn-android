@@ -55,6 +55,11 @@
 
     <dimen name="detail_horizontal_offset">24dp</dimen>
     <dimen name="detail_vertical_offset">24dp</dimen>
+    <!-- Base fallbacks for tablet detail dimensions. -->
+    <dimen name="detail_card_margin">24dp</dimen>
+    <dimen name="detail_title_header_offset">24dp</dimen>
+    <dimen name="detail_small_offset">16dp</dimen>
+    <dimen name="detail_infobutton_offset">16dp</dimen>
     <dimen name="detail_title_text_size">21sp</dimen>
     <dimen name="detail_meta_text_size">14sp</dimen>
     <dimen name="detail_meta_margin_top">8dp</dimen>

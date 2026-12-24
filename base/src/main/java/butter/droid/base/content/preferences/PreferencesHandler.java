@@ -42,6 +42,7 @@ public interface PreferencesHandler {
 
     void showMessage(String message);
 
+
     interface OnSelectionListener {
         void onSelection(int position, Object value);
     }
@@ -95,6 +96,23 @@ public interface PreferencesHandler {
                         }
                     })
                     .build());
+
+            prefItems.add(PrefItem.newBuilder(context)
+                    .setIconResource(R.drawable.ic_prefs_dht)
+                    .setTitleResource(R.string.service_endpoints_title)
+                    .setPreferenceKey(Prefs.API_SOURCES)
+                    .hasNext(true)
+                    .setDefaultValue("")
+                    .setOnClickListener(item -> {
+                        Intent intent = new Intent(context, ServiceEndpointsActivity.class);
+                        if (!(context instanceof android.app.Activity)) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        }
+                        context.startActivity(intent);
+                    })
+                    .setSubtitleGenerator(item -> context.getString(R.string.service_endpoints_summary))
+                    .build());
+
 
             prefItems.add(PrefItem.newBuilder(context)
                     .setIconResource(R.drawable.ic_prefs_default_player)
@@ -466,9 +484,14 @@ public interface PreferencesHandler {
                     .setOnClickListener(new PrefItem.OnClickListener() {
                         @Override
                         public void onClick(final PrefItem item) {
-                            handler.openListSelection(item.getTitle(), items, SelectionMode.NUMBER, item.getValue(), 10, 60, new OnSelectionListener() {
+                            Object currentValue = item.getValue();
+                            if (PrefUtils.get(context, Prefs.SUBTITLE_SIZE_AUTO, false)) {
+                                currentValue = context.getResources().getInteger(R.integer.player_subtitles_default_text_size);
+                            }
+                            handler.openListSelection(item.getTitle(), items, SelectionMode.NUMBER, currentValue, 10, 60, new OnSelectionListener() {
                                 @Override
                                 public void onSelection(int position, Object value) {
+                                    PrefUtils.save(context, Prefs.SUBTITLE_SIZE_AUTO, false);
                                     item.saveValue(value);
                                 }
                             });
@@ -477,7 +500,31 @@ public interface PreferencesHandler {
                     .setSubtitleGenerator(new PrefItem.SubtitleGenerator() {
                         @Override
                         public String get(PrefItem item) {
+                            if (PrefUtils.get(context, Prefs.SUBTITLE_SIZE_AUTO, false)) {
+                                return context.getString(R.string.subtitle_size_auto_description);
+                            }
                             return Integer.toString((int) item.getValue());
+                        }
+                    })
+                    .build());
+
+            prefItems.add(PrefItem.newBuilder(context)
+                    .setIconResource(R.drawable.ic_prefs_subtitle_size)
+                    .setTitleResource(R.string.subtitle_size_auto)
+                    .setPreferenceKey(Prefs.SUBTITLE_SIZE_AUTO)
+                    .setDefaultValue(false)
+                    .setOnClickListener(new PrefItem.OnClickListener() {
+                        @Override
+                        public void onClick(final PrefItem item) {
+                            item.saveValue(!(boolean) item.getValue());
+                        }
+                    })
+                    .setSubtitleGenerator(new PrefItem.SubtitleGenerator() {
+                        @Override
+                        public String get(PrefItem item) {
+                            return (boolean) item.getValue()
+                                    ? context.getString(R.string.subtitle_size_auto_description)
+                                    : context.getString(R.string.disabled);
                         }
                     })
                     .build());
@@ -537,7 +584,7 @@ public interface PreferencesHandler {
                     .setTitleResource(R.string.default_subtitle_language)
                     .setPreferenceKey(Prefs.SUBTITLE_DEFAULT)
                     .hasNext(true)
-                    .setDefaultValue("")
+                    .setDefaultValue("en")
                     .setOnClickListener(new PrefItem.OnClickListener() {
                         @Override
                         public void onClick(final PrefItem item) {

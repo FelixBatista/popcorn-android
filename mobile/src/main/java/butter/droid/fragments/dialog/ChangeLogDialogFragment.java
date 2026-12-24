@@ -24,18 +24,16 @@ import android.os.Bundle;
 import androidx.fragment.app.DialogFragment;
 import android.view.View;
 
-import it.gmariotti.changelibs.library.view.ChangeLogRecyclerView;
 import butter.droid.R;
 
 public class ChangeLogDialogFragment extends DialogFragment {
 
     @Override
     public Dialog onCreateDialog(Bundle savedInstanceState) {
-        ChangeLogRecyclerView chgList = (ChangeLogRecyclerView) View.inflate(getActivity(), R.layout.fragment_dialog_changelog, null);
 
         return new AlertDialog.Builder(getActivity())
                 .setTitle(R.string.changelog)
-                .setView(chgList)
+                .setMessage(R.string.modernization_changelog)
                 .setPositiveButton(R.string.ok,
                         new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface dialog, int whichButton) {

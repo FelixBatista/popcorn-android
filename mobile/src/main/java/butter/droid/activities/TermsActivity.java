@@ -42,7 +42,8 @@ public class TermsActivity extends ButterBaseActivity {
         MobileButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_terms);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_terms);
         setSupportActionBar(toolbar);
 
         ToolbarUtils.updateToolbarHeight(this, toolbar);
@@ -51,6 +52,10 @@ public class TermsActivity extends ButterBaseActivity {
     public void acceptClick(View v) {
         PrefUtils.save(this, TERMS_ACCEPTED, true);
         Intent overviewIntent = new Intent(this, MainActivity.class);
+        if (getIntent().getData() != null) {
+            overviewIntent.setAction(Intent.ACTION_VIEW).setData(getIntent().getData())
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
         startActivity(overviewIntent);
         finish();
     }

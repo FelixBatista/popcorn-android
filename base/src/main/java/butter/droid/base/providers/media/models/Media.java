@@ -117,16 +117,29 @@ public abstract class Media implements Parcelable {
         private Integer seeds;
         private Integer peers;
         private String hash;
+        private String name;
+        private String quality;
+        private String source;
+        private long sizeBytes;
 
         public Torrent() {
         }
 
         public Torrent(String url, String file, Integer seeds, Integer peers, String hash) {
+            this(url, file, seeds, peers, hash, "", "", "", 0L);
+        }
+
+        public Torrent(String url, String file, Integer seeds, Integer peers, String hash,
+                       String name, String quality, String source, long sizeBytes) {
             this.url = url;
             this.file = file;
             this.seeds = seeds;
             this.peers = peers;
             this.hash = hash;
+            this.name = name;
+            this.quality = quality;
+            this.source = source;
+            this.sizeBytes = sizeBytes;
         }
 
         public Torrent(String url, String file, Integer seeds, Integer peers) {
@@ -144,6 +157,10 @@ public abstract class Media implements Parcelable {
             seeds = in.readInt();
             peers = in.readInt();
             hash = in.readString();
+            name = in.readString();
+            quality = in.readString();
+            source = in.readString();
+            sizeBytes = in.readLong();
         }
 
         public String getUrl() {
@@ -186,6 +203,38 @@ public abstract class Media implements Parcelable {
             this.hash = hash;
         }
 
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public String getQuality() {
+            return quality;
+        }
+
+        public void setQuality(String quality) {
+            this.quality = quality;
+        }
+
+        public String getSource() {
+            return source;
+        }
+
+        public void setSource(String source) {
+            this.source = source;
+        }
+
+        public long getSizeBytes() {
+            return sizeBytes;
+        }
+
+        public void setSizeBytes(long sizeBytes) {
+            this.sizeBytes = sizeBytes;
+        }
+
         @Override
         public int describeContents() {
             return 0;
@@ -198,6 +247,10 @@ public abstract class Media implements Parcelable {
             dest.writeInt(seeds);
             dest.writeInt(peers);
             dest.writeString(hash);
+            dest.writeString(name);
+            dest.writeString(quality);
+            dest.writeString(source);
+            dest.writeLong(sizeBytes);
         }
     }
 

@@ -53,6 +53,30 @@ public class Show extends Media implements Parcelable {
         super();
     }
 
+    /** Keeps episode navigation data small enough to pass between playback activities. */
+    public Show forPlayback() {
+        Show copy = new Show();
+        copy.videoId = videoId;
+        copy.imdbId = imdbId;
+        copy.title = title;
+        copy.image = image;
+        copy.fullImage = fullImage;
+        copy.headerImage = headerImage;
+        copy.color = color;
+        for (Episode source : episodes) {
+            if (source == null) continue;
+            Episode episode = new Episode();
+            episode.videoId = source.videoId;
+            episode.imdbId = source.imdbId;
+            episode.title = source.title;
+            episode.showName = title;
+            episode.season = source.season;
+            episode.episode = source.episode;
+            copy.episodes.add(episode);
+        }
+        return copy;
+    }
+
     @Override
     public int getProviderType() {
         return ProviderManager.PROVIDER_TYPE_SHOW;

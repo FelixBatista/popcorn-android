@@ -17,7 +17,6 @@
 
 package butter.droid.base.providers.media;
 
-import android.accounts.NetworkErrorException;
 import android.content.Context;
 
 import androidx.annotation.DrawableRes;
@@ -28,8 +27,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 import butter.droid.base.ButterApplication;
@@ -61,32 +58,25 @@ public abstract class MediaProvider extends BaseProvider {
     protected final Context context;
 
     private static final int DEFAULT_NAVIGATION_INDEX = 1;
-    private String[] apiUrls = new String[0];
+    private final String[] fallbackApiUrls;
     private String itemsPath = "";
     private String itemDetailsPath = "";
-    private Integer currentApi = 0;
 
     public MediaProvider(Context context, OkHttpClient client, ObjectMapper mapper, DhtManager dhtManager, @Nullable SubsProvider subsProvider, String[] apiUrls, String itemsPath, String itemDetailsPath, Integer currentApi) {
         super(client, mapper);
         this.subsProvider = subsProvider;
 
-        String[] servers;
-        try {
-            servers = dhtManager.servers();
-            Collections.shuffle(Arrays.asList(servers));
-        } catch (NullPointerException e) {
-            servers = apiUrls;
-        }
-        if (servers.length == 0) {
-            servers = apiUrls;
-        }
-        this.apiUrls = servers;
+        // Do not silently reintroduce stale DHT-published endpoints. The
+        // bundled catalog mirrors are retired; only explicitly configured
+        // compatible endpoints may be used as a legacy fallback.
+        this.fallbackApiUrls = apiUrls == null ? new String[0] : apiUrls;
 
         this.itemsPath = itemsPath;
         this.itemDetailsPath = itemDetailsPath;
-        this.currentApi = currentApi;
         this.context = context;
     }
+
+    protected String[] getApiUrls() { return fallbackApiUrls; }
 
     /**
      * Get a list of Media items from the provider
@@ -141,7 +131,6 @@ public abstract class MediaProvider extends BaseProvider {
         String content_locale = LocaleUtils.toLocale(content_language).getLanguage();
 
         boolean content_locale_only = PrefUtils.get(context, Prefs.CONTENT_LOCALE_ONLY, false);
-        content_locale_only = true; // TODO: add language selector
 
         params.add(new AbstractMap.SimpleEntry<>("locale", locale));
         if (!locale.equals(content_locale)) {
@@ -176,7 +165,13 @@ public abstract class MediaProvider extends BaseProvider {
 
         params.add(new AbstractMap.SimpleEntry<>("sort", sort));
 
-        String url = apiUrls[currentApi] + itemsPath;
+        final String[] apiUrls = getApiUrls();
+        if (apiUrls.length == 0) {
+            callback.onFailure(new IOException("No compatible catalog API source configured"));
+            return;
+        }
+        final int apiIndex = 0;
+        String url = apiUrls[apiIndex] + itemsPath;
         if (filters.page != null) {
             url += filters.page;
         } else {
@@ -190,7 +185,7 @@ public abstract class MediaProvider extends BaseProvider {
 
         Timber.d(this.getClass().getSimpleName(), "Making request to: " + url);
 
-        fetchList(currentList, requestBuilder, filters, callback);
+        fetchList(currentList, requestBuilder, filters, callback, apiUrls, apiIndex);
     }
 
     /**
@@ -200,45 +195,60 @@ public abstract class MediaProvider extends BaseProvider {
      * @param requestBuilder Request to be executed
      * @param callback       Network callback
      */
-    private void fetchList(final ArrayList<Media> currentList, final Request.Builder requestBuilder, final Filters filters, final Callback callback) {
+    private void fetchList(final ArrayList<Media> currentList, final Request.Builder requestBuilder,
+                           final Filters filters, final Callback callback, final String[] apiUrls,
+                           final int apiIndex) {
         enqueue(requestBuilder.build(), new okhttp3.Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                String url = requestBuilder.build().url().toString();
-                if (currentApi >= apiUrls.length - 1) {
+                if (apiIndex >= apiUrls.length - 1) {
                     callback.onFailure(e);
-                } else {
-                    if (url.contains(apiUrls[currentApi])) {
-                        url = url.replace(apiUrls[currentApi], apiUrls[currentApi + 1]);
-                        currentApi++;
-                    } else {
-                        url = url.replace(apiUrls[currentApi - 1], apiUrls[currentApi]);
-                    }
-                    requestBuilder.url(url);
-                    fetchList(currentList, requestBuilder, filters, callback);
+                    return;
                 }
+
+                String url = requestBuilder.build().url().toString();
+                String currentBase = apiUrls[apiIndex];
+                if (!url.startsWith(currentBase)) {
+                    callback.onFailure(e);
+                    return;
+                }
+
+                int nextIndex = apiIndex + 1;
+                requestBuilder.url(apiUrls[nextIndex] + url.substring(currentBase.length()));
+                fetchList(currentList, requestBuilder, filters, callback, apiUrls, nextIndex);
             }
 
             @Override
             public void onResponse(Call call, Response response) throws IOException {
-                if (response.isSuccessful()) {
-
+                try {
+                    if (!response.isSuccessful() || response.body() == null) {
+                        onFailure(call, new IOException("Couldn't connect to API"));
+                        return;
+                    }
                     String responseStr = response.body().string();
-
                     if (responseStr.isEmpty()) {
                         onFailure(call, new IOException("Empty response"));
+                        return;
                     }
-                    int actualSize = currentList.size();
-                    ArrayList<Media> responseItems = getResponseFormattedList(responseStr, currentList);
-                    callback.onSuccess(filters, responseItems);
-                    return;
+                    try {
+                        ArrayList<Media> responseItems = getResponseFormattedList(responseStr, currentList);
+                        callback.onSuccess(filters, responseItems);
+                    } catch (Exception e) {
+                        onFailure(call, e instanceof IOException ? (IOException) e : new IOException(e));
+                    }
+                } finally {
+                    response.close();
                 }
-                onFailure(call, new IOException("Couldn't connect to API"));
             }
         });
     }
 
     public void getDetail(ArrayList<Media> currentList, Integer index, final Callback callback) {
+        if (currentList == null || index == null || index < 0 || index >= currentList.size()
+                || currentList.get(index) == null || currentList.get(index).videoId == null) {
+            callback.onFailure(new IOException("Invalid media detail selection"));
+            return;
+        }
         Request.Builder requestBuilder = new Request.Builder();
 
         // Locale support
@@ -250,42 +260,71 @@ public abstract class MediaProvider extends BaseProvider {
         ArrayList<AbstractMap.SimpleEntry<String, String>> params = new ArrayList<>();
         params.add(new AbstractMap.SimpleEntry<>("locale", locale));
         params.add(new AbstractMap.SimpleEntry<>("contentLocale", content_locale));
+        boolean content_locale_only = PrefUtils.get(context, Prefs.CONTENT_LOCALE_ONLY, false);
+        if (!content_locale_only) {
+            params.add(new AbstractMap.SimpleEntry<>("showAll", "1"));
+        }
         String query = params.isEmpty() ? "" : ("?" + buildQuery(params));
 
-        String url = apiUrls[currentApi] + itemDetailsPath + currentList.get(index).videoId + query;
+        String[] apiUrls = getApiUrls();
+        if (apiUrls.length == 0) {
+            callback.onFailure(new IOException("No compatible catalog API source configured"));
+            return;
+        }
+        int apiIndex = 0;
+        String url = apiUrls[apiIndex] + itemDetailsPath + currentList.get(index).videoId + query;
         requestBuilder.url(url);
 
         Timber.d(this.getClass().getSimpleName(), "Making request to: " + url);
+        fetchDetail(requestBuilder, callback, apiUrls, apiIndex);
+    }
 
+    private void fetchDetail(final Request.Builder requestBuilder, final Callback callback,
+                             final String[] apiUrls, final int apiIndex) {
         enqueue(requestBuilder.build(), new okhttp3.Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                callback.onFailure(e);
+                if (apiIndex >= apiUrls.length - 1) {
+                    callback.onFailure(e);
+                    return;
+                }
+
+                String url = requestBuilder.build().url().toString();
+                String currentBase = apiUrls[apiIndex];
+                if (!url.startsWith(currentBase)) {
+                    callback.onFailure(e);
+                    return;
+                }
+
+                int nextIndex = apiIndex + 1;
+                requestBuilder.url(apiUrls[nextIndex] + url.substring(currentBase.length()));
+                fetchDetail(requestBuilder, callback, apiUrls, nextIndex);
             }
 
             @Override
             public void onResponse(Call call, Response response) throws IOException {
                 try {
-                    if (response.isSuccessful()) {
-
-                        String responseStr = response.body().string();
-
-                        if (responseStr.isEmpty()) {
-                            callback.onFailure(new NetworkErrorException("Empty response"));
-                        }
-
-                        ArrayList<Media> formattedData = getResponseDetailsFormattedList(responseStr);
-                        if (formattedData.size() > 0) {
-                            callback.onSuccess(null, formattedData);
-                            return;
-                        }
-                        callback.onFailure(new IllegalStateException("Empty list"));
+                    if (!response.isSuccessful() || response.body() == null) {
+                        onFailure(call, new IOException("Couldn't connect to API"));
                         return;
                     }
+                    String responseStr = response.body().string();
+                    if (responseStr.isEmpty()) {
+                        onFailure(call, new IOException("Empty response"));
+                        return;
+                    }
+
+                    ArrayList<Media> formattedData = getResponseDetailsFormattedList(responseStr);
+                    if (formattedData.isEmpty()) {
+                        onFailure(call, new IOException("Empty list"));
+                        return;
+                    }
+                    enrichDetails(formattedData, callback);
                 } catch (Exception e) {
-                    callback.onFailure(e);
+                    onFailure(call, e instanceof IOException ? (IOException) e : new IOException(e));
+                } finally {
+                    response.close();
                 }
-                callback.onFailure(new NetworkErrorException("Couldn't connect to API"));
             }
         });
     }
@@ -300,6 +339,14 @@ public abstract class MediaProvider extends BaseProvider {
 
     public ArrayList<Media> getResponseDetailsFormattedList(String responseStr) throws IOException {
         return new ArrayList<>();
+    }
+
+    /**
+     * Allows a provider to enrich catalog details asynchronously without
+     * changing the existing catalog API contract.
+     */
+    protected void enrichDetails(ArrayList<Media> formattedData, Callback callback) {
+        callback.onSuccess(null, formattedData);
     }
 
     public List<NavInfo> getNavigation() {
@@ -320,7 +367,7 @@ public abstract class MediaProvider extends BaseProvider {
     }
 
     public boolean hasSubsProvider() {
-        return subsProvider != null;
+        return subsProvider != null && subsProvider.isAvailable();
     }
 
 

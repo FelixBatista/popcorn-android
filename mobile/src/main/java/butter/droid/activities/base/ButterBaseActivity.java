@@ -52,8 +52,8 @@ public class ButterBaseActivity extends TorrentBaseActivity implements BeamManag
     protected VPNManager mVPNManager;
 
     @Override
-    protected void onCreate(Bundle savedInstanceState, int layoutId) {
-        super.onCreate(savedInstanceState, layoutId);
+    protected void initializeLayout(int layoutId) {
+        super.initializeLayout(layoutId);
 
         if(!VersionUtils.isUsingCorrectBuild()) {
             new AlertDialog.Builder(this)

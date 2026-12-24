@@ -1,0 +1,8 @@
+<resources>
+    <string name="tv_browse_episodes">Browse episodes</string>
+    <string name="tv_recommendations_title">TV recommendations</string>
+    <string name="tv_recommendations_summary">Show catalog recommendations in notifications when supported by the TV.</string>
+    <string name="tv_recommendations_enable">Enable recommendations</string>
+    <string name="tv_recommendations_disable">Disable recommendations</string>
+    <string name="tv_recommendations_permission">Notifications must be enabled in Android settings.</string>
+</resources>

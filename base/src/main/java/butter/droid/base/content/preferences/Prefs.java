@@ -20,9 +20,12 @@ package butter.droid.base.content.preferences;
 public class Prefs {
     public static final String SUBTITLE_COLOR = "subtitle_color";
     public static final String SUBTITLE_SIZE = "subtitle_size";
+    public static final String SUBTITLE_SIZE_AUTO = "subtitle_size_auto";
+    public static final String SUBTITLE_SIZE_DEFAULT_MIGRATED = "subtitle_size_default_migrated";
     public static final String SUBTITLE_STROKE_WIDTH = "subtitle_stroke_width";
     public static final String SUBTITLE_STROKE_COLOR = "subtitle_stroke_color";
     public static final String SUBTITLE_DEFAULT = "subtitle_default_language";
+    public static final String LANGUAGE_DEFAULTS_MIGRATED = "language_defaults_migrated";
     public static final String STORAGE_LOCATION = "storage_location";
     public static final String REMOVE_CACHE = "remove_cache";
     public static final String HW_ACCELERATION = "hw_acceleration";
@@ -51,4 +54,7 @@ public class Prefs {
     public static final String SHOW_VPN = "show_vpn";
     public static final String PIXEL_FORMAT = "pixel_format";
     public static final String QUALITY_DEFAULT = "quality_default";
+    public static final String STREAM_QUALITY_FILTER = "stream_quality_filter";
+    public static final String STREAM_MAX_SIZE_GB = "stream_max_size_gb";
+    public static final String API_SOURCES = "api_sources";
 }

@@ -1,0 +1,14 @@
+<resources>
+    <string name="youtube_open_failed">Não foi possível abrir este vídeo do YouTube no aparelho.</string>
+    <string name="service_endpoints_save">Salvar</string>
+    <string name="service_endpoints_title">Serviços online</string>
+    <string name="service_endpoints_summary">Configurar os serviços de catálogo e reprodução</string>
+    <string name="service_endpoints_description">Estes serviços recebem termos de busca ou identificadores de títulos quando usados. Use serviços de confiança. Deixe um campo vazio para desativá-lo.</string>
+    <string name="service_catalog_label">URL do catálogo compatível com Cinemeta</string>
+    <string name="service_streams_label">URL de streams compatível com Torrentio</string>
+    <string name="service_anime_label">URL do catálogo antigo de anime (opcional)</string>
+    <string name="service_subtitle_key_label">Chave da API OpenSubtitles (opcional)</string>
+    <string name="service_endpoints_reset">Restaurar padrões</string>
+    <string name="service_endpoints_invalid">Informe uma URL HTTPS sem credenciais, consulta ou fragmento.</string>
+    <string name="torrent_open_failed">Não foi possível abrir o arquivo torrent.</string>
+</resources>

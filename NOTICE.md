@@ -39,3 +39,9 @@ This product includes the following libraries:
 * [TorrentStream-Android](https://github.com/sv244/TorrentStream-Android) - Torrent streaming on Android
 
 * [aXMLRPC](https://github.com/timroes/aXMLRPC) - XML-RPC on Android
+## Componentes da modernização
+
+* [TorrentStreamServer-Android](https://github.com/julyworlds/TorrentStreamServer-Android) e [TorrentStream-Android](https://github.com/julyworlds/TorrentStream-Android) fornecem o código adaptado em `stream-server` e `stream-torrent`. A licença Apache 2.0 está em `third_party/Apache-2.0.txt`. Os submódulos registram as revisões de origem.
+* [NanoHTTPD](https://github.com/NanoHttpd/nanohttpd) está incluído no servidor de streaming. Os avisos e as condições de redistribuição constam em `third_party/NanoHTTPD-LICENSE.txt`.
+* [libtorrent4j](https://github.com/aldenml/libtorrent4j) e [libtorrent](https://github.com/arvidn/libtorrent) fornecem o mecanismo de transferência.
+* [LibVLC para Android](https://code.videolan.org/videolan/libvlc-android) fornece a reprodução. Consulte os termos e os arquivos de licença das versões distribuídas.

@@ -97,7 +97,8 @@ public class PreferencesActivity extends ButterBaseActivity
                 .getComponent()
                 .inject(this);
 
-        super.onCreate(savedInstanceState, R.layout.activity_preferences);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_preferences);
         setSupportActionBar(toolbar);
 
         getSupportActionBar().setDisplayHomeAsUpEnabled(true);

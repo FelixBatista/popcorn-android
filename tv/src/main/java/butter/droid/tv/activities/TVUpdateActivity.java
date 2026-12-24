@@ -39,7 +39,8 @@ public class TVUpdateActivity extends TVBaseActivity {
 		TVButterApplication.getAppContext()
 				.getComponent()
 				.inject(this);
-		super.onCreate(savedInstanceState, R.layout.activity_update);
+		super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_update);
 	}
 
 }

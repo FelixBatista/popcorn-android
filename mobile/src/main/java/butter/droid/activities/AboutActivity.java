@@ -46,7 +46,8 @@ public class AboutActivity extends ButterBaseActivity implements AboutFragment.O
                 .getComponent()
                 .inject(this);
 
-        super.onCreate(savedInstanceState, R.layout.activity_about);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_about);
         setSupportActionBar(toolbar);
         getSupportActionBar().setDisplayHomeAsUpEnabled(true);
 

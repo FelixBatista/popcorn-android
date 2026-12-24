@@ -42,8 +42,10 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
 
     public final static String EXTRA_STREAM_INFO = "stream_info";
     public final static String EXTRA_SHOW_INFO = "episode_info";
+    private static final String EXTRA_RESUME_POSITION = "resume_position";
 
     private StreamInfo mStreamInfo;
+    private long mResumePosition;
     private boolean mIsBackPressed = false;
     private boolean mCurrentStreamStopped = false;
 
@@ -51,13 +53,10 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
         return startActivity(context, info, 0);
     }
 
-    public static Intent startActivity(
-        Context context,
-        StreamInfo info,
-        @SuppressWarnings("UnusedParameters") long resumePosition) {
+    public static Intent startActivity(Context context, StreamInfo info, long resumePosition) {
         Intent i = new Intent(context, TVVideoPlayerActivity.class);
         i.putExtra(EXTRA_STREAM_INFO, info);
-        // todo: resume position
+        i.putExtra(EXTRA_RESUME_POSITION, Math.max(0L, resumePosition));
         context.startActivity(i);
         return i;
     }
@@ -65,7 +64,7 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
     public static Intent startActivity(Context context, StreamInfo info, Show show) {
         Intent i = new Intent(context, TVVideoPlayerActivity.class);
         i.putExtra(EXTRA_STREAM_INFO, info);
-        i.putExtra(EXTRA_SHOW_INFO, show);
+        i.putExtra(EXTRA_SHOW_INFO, show == null ? null : show.forPlayback());
         // todo: resume position
         context.startActivity(i);
         return i;
@@ -84,10 +83,15 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
         TVButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_videoplayer);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_videoplayer);
         ButterKnife.bind(this);
 
         createStreamInfo();
+        if (mStreamInfo == null) {
+            return;
+        }
+        mResumePosition = getIntent().getLongExtra(EXTRA_RESUME_POSITION, 0L);
 
         mPlayerFragment = (TVVideoPlayerFragment) getSupportFragmentManager().findFragmentById(R.id.fragment);
         mPlaybackOverlayFragment = (TVPlaybackOverlayFragment) getSupportFragmentManager().findFragmentById(R.id.playback_overlay_fragment);
@@ -103,7 +107,17 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
 
     @Override
     protected void onPause() {
+        // TVTorrentBaseActivity unbinds during super.onPause(); release an
+        // ordinary stream before that reference disappears when this player is
+        // actually finishing, but keep it alive for transient backgrounding.
+        if (isFinishing() && !mCurrentStreamStopped && mService != null) {
+            mService.stopStreaming();
+            mCurrentStreamStopped = true;
+        }
         super.onPause();
+        if (mPlayerFragment == null || mPlaybackOverlayFragment == null) {
+            return;
+        }
 
         if (mIsBackPressed) {
             mPlayerFragment.deactivateMediaSession();
@@ -120,10 +134,6 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
 
     @Override
     protected void onDestroy() {
-        if (!mCurrentStreamStopped) {
-            mService.stopStreaming();
-            mCurrentStreamStopped = true;
-        }
         super.onDestroy();
     }
 
@@ -157,22 +167,29 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
 
     @Override
     public void onTorrentServiceConnected() {
-        mService.addListener(mPlayerFragment);
+        if (mService != null && mPlayerFragment != null) {
+            mService.addListener(mPlayerFragment);
+        }
     }
 
     @Override
     public void onTorrentServiceDisconnected() {
-        mService.removeListener(mPlayerFragment);
+        if (mService != null && mPlayerFragment != null) {
+            mService.removeListener(mPlayerFragment);
+        }
     }
 
     @Override
     public Long getResumePosition() {
-        //todo: Implement ResumePosition on Android TV
-        return 0L;
+        return mResumePosition;
     }
 
     private void createStreamInfo() {
         mStreamInfo = getIntent().getParcelableExtra(EXTRA_STREAM_INFO);
+        if (mStreamInfo == null || mStreamInfo.getVideoLocation() == null) {
+            finish();
+            return;
+        }
         String location = mStreamInfo.getVideoLocation();
 
         if (!location.startsWith("file://") && !location.startsWith("http://") && !location.startsWith("https://")) {
@@ -183,7 +200,9 @@ public class TVVideoPlayerActivity extends TVBaseActivity implements TVVideoPlay
     }
 
     public void skipTo(StreamInfo info, Show show) {
-        mService.stopStreaming();
+        if (mService != null) {
+            mService.stopStreaming();
+        }
         mCurrentStreamStopped = true;
 
         mPlayerFragment.pause();

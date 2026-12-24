@@ -82,7 +82,8 @@ public class MediaDetailActivity extends ButterBaseActivity implements BaseDetai
         MobileButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_mediadetail);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_mediadetail);
         setSupportActionBar(mToolbar);
         setShowCasting(true);
 
@@ -171,7 +172,7 @@ public class MediaDetailActivity extends ButterBaseActivity implements BaseDetai
         supportInvalidateOptionsMenu();
 
         if (null != mService) {
-            mService.stopStreaming();
+            mService.stopEphemeralStreaming();
         }
         BeamPlayerNotificationService.cancelNotification();
     }
@@ -186,7 +187,7 @@ public class MediaDetailActivity extends ButterBaseActivity implements BaseDetai
             MessageDialogFragment.show(getFragmentManager(), R.string.wifi_only, R.string.wifi_only_message);
         } else {
             if(mService != null) {
-                mService.startForeground();
+                mService.showDownloadNotification();
             }
 
             if (VersionUtils.isLollipop()) {

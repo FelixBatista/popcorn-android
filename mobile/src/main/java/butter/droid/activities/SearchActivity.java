@@ -60,7 +60,8 @@ public class SearchActivity extends ButterBaseActivity {
     @SuppressLint("MissingSuperCall")
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState, R.layout.activity_search);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_search);
         setSupportActionBar(toolbar);
         getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         setShowCasting(true);

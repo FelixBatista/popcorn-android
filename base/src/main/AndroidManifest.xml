@@ -1,16 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-	xmlns:tools="http://schemas.android.com/tools"
-	package="butter.droid.base">
+	xmlns:tools="http://schemas.android.com/tools">
 
 	<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
 	<application
-		android:usesCleartextTraffic="true"
+		android:networkSecurityConfig="@xml/network_security_config"
 		tools:targetApi="M">
 
-		<service android:name="butter.droid.base.torrent.TorrentService" />
+        <activity android:name="butter.droid.base.content.preferences.ServiceEndpointsActivity"
+            android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar" />
 
+		<service android:name="butter.droid.base.torrent.TorrentService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback" />
+
+		<!-- App-owned verified update APKs only. -->
 		<provider
 			android:name="androidx.core.content.FileProvider"
 			android:authorities="${applicationId}.provider"
@@ -21,7 +27,13 @@
 				android:resource="@xml/provider_paths" />
 		</provider>
 
-		<meta-data android:name="io.sentry.dsn" android:value="@string/sentry_dsn" />
+		<!-- Completed media is validated against the configured Popcorntime root. -->
+		<provider
+			android:name="butter.droid.base.torrent.DownloadFileProvider"
+			android:authorities="${applicationId}.downloads"
+			android:exported="false"
+			android:grantUriPermissions="true" />
+
         <uses-library android:name="org.apache.http.legacy" android:required="false" />
 	</application>
 

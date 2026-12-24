@@ -29,7 +29,6 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.FileProvider;
 
 import com.sjl.foreground.Foreground;
-import com.squareup.leakcanary.LeakCanary;
 import com.squareup.picasso.Picasso;
 
 import java.io.File;
@@ -39,7 +38,6 @@ import javax.inject.Inject;
 import butter.droid.base.beaming.BeamManager;
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.manager.updater.ButterUpdateManager;
-import butter.droid.base.manager.updater.DhtManager;
 import butter.droid.base.torrent.TorrentService;
 import butter.droid.base.utils.FileUtils;
 import butter.droid.base.utils.LocaleUtils;
@@ -57,8 +55,6 @@ public class ButterApplication extends Application implements ButterUpdateManage
     Picasso picasso;
     @Inject
     ButterUpdateManager updateManager;
-    @Inject
-    DhtManager dhtManager;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -100,10 +96,23 @@ public class ButterApplication extends Application implements ButterUpdateManage
 
         sDefSystemLanguage = LocaleUtils.getCurrentAsString();
 
-        if (LeakCanary.isInAnalyzerProcess(this)) {
-            return;
+        // Replace the old implicit subtitle choice (which could leave the
+        // player stuck on Russian) once, while preserving later user changes.
+        if (!PrefUtils.get(this, Prefs.LANGUAGE_DEFAULTS_MIGRATED, false)) {
+            // Migrate only untouched installs; a pre-existing language is an
+            // explicit user choice and must not be replaced with English.
+            if (!PrefUtils.contains(this, Prefs.SUBTITLE_DEFAULT)) {
+                PrefUtils.save(this, Prefs.SUBTITLE_DEFAULT, "en");
+            }
+            PrefUtils.save(this, Prefs.LANGUAGE_DEFAULTS_MIGRATED, true);
         }
-        LeakCanary.install(this);
+        if (!PrefUtils.get(this, Prefs.SUBTITLE_SIZE_DEFAULT_MIGRATED, false)) {
+            if (!PrefUtils.contains(this, Prefs.SUBTITLE_SIZE)) {
+                PrefUtils.save(this, Prefs.SUBTITLE_SIZE_AUTO, true);
+            }
+            PrefUtils.save(this, Prefs.SUBTITLE_SIZE_DEFAULT_MIGRATED, true);
+        }
+
         Foreground.init(this);
 
         //initialise logging
@@ -111,20 +120,17 @@ public class ButterApplication extends Application implements ButterUpdateManage
             Timber.plant(new Timber.DebugTree());
         }
 
-        dhtManager.updateSettings();
-
         updateManager.setListener(this);
         updateManager.checkUpdates(false);
 
-        if(VersionUtils.isUsingCorrectBuild()) {
-            TorrentService.start(this);
-        }
 
         File path = new File(PrefUtils.get(this, Prefs.STORAGE_LOCATION, StorageUtils.getIdealCacheDirectory(this).toString()));
         File directory = new File(path, "/torrents/");
         if (PrefUtils.get(this, Prefs.REMOVE_CACHE, true)) {
+            // Persistent Downloads may reference subtitle files under subs/.
+            // Clear only the explicitly transient torrent cache; never erase
+            // user-selected offline subtitles during ordinary app startup.
             FileUtils.recursiveDelete(directory);
-            FileUtils.recursiveDelete(new File(path + "/subs"));
         } else {
             File statusFile = new File(directory, "status.json");
             if(!statusFile.delete()){
@@ -143,7 +149,7 @@ public class ButterApplication extends Application implements ButterUpdateManage
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
 
         if (updateFile.length() > 0) {
-            Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".provider", new File(updateFile));
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".provider", new File(updateFile));
             NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(this)
                     .setSmallIcon(R.drawable.ic_notif_logo)
                     .setContentTitle(getString(R.string.update_available))
@@ -155,7 +161,7 @@ public class ButterApplication extends Application implements ButterUpdateManage
             notificationIntent.setDataAndType(uri, ButterUpdateManager.ANDROID_PACKAGE);
             notificationIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-            notificationBuilder.setContentIntent(PendingIntent.getActivity(this, 0, notificationIntent, 0));
+            notificationBuilder.setContentIntent(PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE));
 
             nm.notify(ButterUpdateManager.NOTIFICATION_ID, notificationBuilder.build());
         }

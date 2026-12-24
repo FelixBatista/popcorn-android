@@ -1,0 +1,5 @@
+<resources>
+    <declare-styleable name="ParallaxScrollView">
+        <attr name="parallax_factor" format="float" />
+    </declare-styleable>
+</resources>

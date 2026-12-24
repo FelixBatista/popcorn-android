@@ -77,13 +77,17 @@ public abstract class BaseProvider {
     @CallSuper
     public void cancel() {
         final Dispatcher dispatcher = client.dispatcher();
+        // Capture the concrete provider before entering the anonymous Runnable;
+        // getClass() inside it refers to Runnable, so prior cancellation never
+        // matched requests tagged by enqueue().
+        final Class<?> providerClass = getClass();
 
         dispatcher.executorService().execute(new Runnable() {
             @Override
             public void run() {
                 if (dispatcher.queuedCallsCount() > 0) {
                     for (Call call : dispatcher.queuedCalls()) {
-                        if (getClass().equals(call.request().tag())) {
+                        if (providerClass.equals(call.request().tag())) {
                             call.cancel();
                         }
                     }
@@ -91,7 +95,7 @@ public abstract class BaseProvider {
 
                 if (dispatcher.runningCallsCount() > 0) {
                     for (Call call : dispatcher.runningCalls()) {
-                        if (getClass().equals(call.request().tag())) {
+                        if (providerClass.equals(call.request().tag())) {
                             call.cancel();
                         }
                     }

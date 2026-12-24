@@ -46,11 +46,13 @@ import javax.inject.Inject;
 
 import butter.droid.MobileButterApplication;
 import butter.droid.R;
+import butter.droid.activities.DownloadsActivity;
 import butter.droid.activities.PreferencesActivity;
 import butter.droid.adapters.NavigationAdapter;
 import butter.droid.adapters.decorators.OneShotDividerDecorator;
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.manager.provider.ProviderManager;
+import butter.droid.base.providers.media.AnimeProvider;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.base.utils.ProviderUtils;
 import butter.droid.base.vpn.VPNHTChecker;
@@ -145,9 +147,13 @@ public class NavigationDrawerFragment extends Fragment implements NavigationAdap
         navItems.add(new AbsNavDrawerItem.ProviderNavDrawerItem(ProviderUtils.getProviderTitle(ProviderManager.PROVIDER_TYPE_SHOW),
                 ProviderUtils.getProviderIcon(ProviderManager.PROVIDER_TYPE_SHOW),
                 ProviderManager.PROVIDER_TYPE_SHOW));
-        navItems.add(new AbsNavDrawerItem.ProviderNavDrawerItem(ProviderUtils.getProviderTitle(ProviderManager.PROVIDER_TYPE_ANIME),
-                ProviderUtils.getProviderIcon(ProviderManager.PROVIDER_TYPE_ANIME),
-                ProviderManager.PROVIDER_TYPE_ANIME));
+        if (AnimeProvider.hasConfiguredCatalog(getActivity())) {
+            navItems.add(new AbsNavDrawerItem.ProviderNavDrawerItem(ProviderUtils.getProviderTitle(ProviderManager.PROVIDER_TYPE_ANIME),
+                    ProviderUtils.getProviderIcon(ProviderManager.PROVIDER_TYPE_ANIME),
+                    ProviderManager.PROVIDER_TYPE_ANIME));
+        }
+        navItems.add(new AbsNavDrawerItem.ScreenNavDrawerItem(R.string.downloads, android.R.drawable.stat_sys_download,
+                DownloadsActivity.getIntent(getActivity())));
         navItems.add(new AbsNavDrawerItem.ScreenNavDrawerItem(R.string.preferences, R.drawable.ic_nav_settings,
                 PreferencesActivity.getIntent(getContext())));
         if (PrefUtils.get(getActivity(), Prefs.SHOW_VPN, true) && vpnhtChecker.isDownloadAvailable()) {

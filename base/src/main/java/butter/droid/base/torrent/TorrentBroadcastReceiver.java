@@ -27,7 +27,7 @@ public class TorrentBroadcastReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if(intent.getAction().equals(STOP)) {
+        if (intent != null && STOP.equals(intent.getAction())) {
             TorrentService.stop();
         }
     }

@@ -34,7 +34,9 @@ import butter.droid.MobileButterApplication;
 import butter.droid.R;
 import butter.droid.base.manager.provider.ProviderManager;
 import butter.droid.base.providers.media.MediaProvider;
+import butter.droid.base.providers.media.TVProvider;
 import butter.droid.base.providers.media.models.Media;
+import butter.droid.base.providers.media.models.Show;
 import butter.droid.base.utils.ThreadUtils;
 
 public class LoadingDetailDialogFragment extends DialogFragment {
@@ -97,40 +99,45 @@ public class LoadingDetailDialogFragment extends DialogFragment {
         ArrayList<Media> currentList = mCallback.getCurrentList();
         int position = getArguments().getInt(EXTRA_MEDIA);
         final Media media = currentList.get(position);
-        providerManager.getCurrentMediaProvider().getDetail(currentList, position, new MediaProvider.Callback() {
+        MediaProvider mediaProvider = providerManager.getCurrentMediaProvider();
+        MediaProvider.Callback detailCallback = new MediaProvider.Callback() {
+            @Override
+            public void onSuccess(MediaProvider.Filters filters, ArrayList<Media> items) {
+                if (!isAdded() || items == null || items.isEmpty()) return;
+
+                final Media item = items.get(0);
+                item.color = media.color;
+                ThreadUtils.runOnUiThread(new Runnable() {
                     @Override
-                    public void onSuccess(MediaProvider.Filters filters, ArrayList<Media> items) {
-                        if (!isAdded()) return;
-                        if (items.size() <= 0) return;
-
-                        final Media item = items.get(0);
-                        item.color = media.color;
-                        ThreadUtils.runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                mCallback.onDetailLoadSuccess(item);
-                                if (!mSavedInstanceState) dismiss();
-                            }
-                        });
-
+                    public void run() {
+                        mCallback.onDetailLoadSuccess(item);
+                        if (!mSavedInstanceState) dismiss();
                     }
+                });
+            }
 
-                    @Override
-                    public void onFailure(Exception e) {
-                        if (!e.getMessage().equals("Canceled")) {
-                            e.printStackTrace();
-                            ThreadUtils.runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    mCallback.onDetailLoadFailure();
-                                    if (!mSavedInstanceState) dismiss();
-                                }
-                            });
-                        }
-                    }
+            @Override
+            public void onFailure(Exception e) {
+                if (e != null && "Canceled".equals(e.getMessage())) {
+                    return;
                 }
-
-        );
+                if (e != null) {
+                    e.printStackTrace();
+                }
+                ThreadUtils.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        mCallback.onDetailLoadFailure();
+                        if (!mSavedInstanceState) dismiss();
+                    }
+                });
+            }
+        };
+        if (media instanceof Show && mediaProvider instanceof TVProvider) {
+            ((TVProvider) mediaProvider).getDetailMetadata(currentList, position, detailCallback);
+        } else {
+            mediaProvider.getDetail(currentList, position, detailCallback);
+        }
     }
 
     @Override

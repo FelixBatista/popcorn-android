@@ -16,6 +16,7 @@ import butter.droid.activities.MainActivity;
 import butter.droid.adapters.MediaPagerAdapter;
 import butter.droid.base.manager.provider.ProviderManager;
 import butter.droid.base.providers.media.MediaProvider;
+import butter.droid.base.utils.PlaybackResumeStore;
 import butterknife.BindView;
 import butterknife.ButterKnife;
 
@@ -67,7 +68,20 @@ public class MediaContainerFragment extends Fragment {
             public void onPageScrollStateChanged(int state) {
             }
         });
-        mSelection = mProvider.getDefaultNavigationIndex();
+        // Show the catalog on first use when there is nothing to resume.
+        mSelection = 0;
+        if (savedInstanceState == null) {
+            boolean hasRecent = false;
+            int type = providerManager.getCurrentMediaProviderType();
+            for (PlaybackResumeStore.RecentEntry entry : PlaybackResumeStore.getRecentEntries(getActivity())) {
+                if (entry.getInfo().getMedia() != null && entry.getInfo().getMedia().getProviderType() == type) {
+                    hasRecent = true;
+                    break;
+                }
+            }
+            if (!hasRecent && mAdapter.getCount() > 2) mViewPager.setCurrentItem(2, false);
+        }
+        mSelection = mViewPager.getCurrentItem();
     }
 
     @Override

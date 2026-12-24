@@ -30,7 +30,6 @@ import butter.droid.base.providers.media.TVProvider;
 import butter.droid.base.providers.subs.open.OpenSubsProvider;
 import dagger.Module;
 import dagger.Provides;
-import de.timroes.axmlrpc.XMLRPCClient;
 import okhttp3.OkHttpClient;
 
 @Module
@@ -38,8 +37,8 @@ public class ProviderModule {
 
     @Provides
     @Singleton
-    public OpenSubsProvider provideOpenSubsProvider(Context context, OkHttpClient client, ObjectMapper mapper, XMLRPCClient xmlrpcClient) {
-        return new OpenSubsProvider(context, client, mapper, xmlrpcClient);
+    public OpenSubsProvider provideOpenSubsProvider(Context context, OkHttpClient client, ObjectMapper mapper) {
+        return new OpenSubsProvider(context, client, mapper);
     }
 
     @Provides

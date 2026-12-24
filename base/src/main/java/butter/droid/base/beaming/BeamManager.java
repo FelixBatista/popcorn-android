@@ -17,6 +17,7 @@
 
 package butter.droid.base.beaming;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -34,7 +35,6 @@ import com.connectsdk.discovery.CapabilityFilter;
 import com.connectsdk.discovery.DiscoveryManager;
 import com.connectsdk.discovery.DiscoveryManagerListener;
 import com.connectsdk.discovery.provider.CastDiscoveryProvider;
-import com.connectsdk.discovery.provider.FireTVDiscoveryProvider;
 import com.connectsdk.discovery.provider.SSDPDiscoveryProvider;
 import com.connectsdk.discovery.provider.ZeroconfDiscoveryProvider;
 import com.connectsdk.service.AirPlayService;
@@ -42,7 +42,6 @@ import com.connectsdk.service.CastService;
 import com.connectsdk.service.DIALService;
 import com.connectsdk.service.DLNAService;
 import com.connectsdk.service.DeviceService;
-import com.connectsdk.service.FireTVService;
 import com.connectsdk.service.NetcastTVService;
 import com.connectsdk.service.RokuService;
 import com.connectsdk.service.WebOSTVService;
@@ -54,11 +53,14 @@ import com.connectsdk.service.sessions.LaunchSession;
 import com.github.se_bastiaan.torrentstreamserver.TorrentStreamServer;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLConnection;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -69,6 +71,7 @@ import butter.droid.base.subs.FormatSRT;
 import butter.droid.base.subs.TimedTextObject;
 import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.utils.FileUtils;
+import butter.droid.base.utils.NetworkUtils;
 import timber.log.Timber;
 
 /**
@@ -80,7 +83,8 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
 
     private static BeamManager sInstance;
 
-    private Context mContext;
+    private final Context mContext;
+    private WeakReference<Context> mUiContext = new WeakReference<>(null);
     private DiscoveryManager mDiscoveryManager;
     private ConnectableDevice mCurrentDevice;
     private LaunchSession mLaunchSession;
@@ -94,47 +98,9 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
     private StreamInfo mStreamInfo;
 
     private BeamManager(Context context) {
-        mContext = context;
-
-        mInput = new EditText(context);
-        mInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        mInputManager = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-
-        mPairingAlertDialog =
-                new AlertDialog.Builder(context)
-                        .setTitle(R.string.pairing_tv)
-                        .setMessage(R.string.confirm_tv)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                dialog.dismiss();
-                            }
-                        })
-                        .create();
-
-        mPairingCodeDialog =
-                new AlertDialog.Builder(context)
-                        .setTitle(R.string.enter_pairing_code)
-                        .setView(mInput)
-                        .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface arg0, int arg1) {
-                                if (mCurrentDevice != null) {
-                                    String value = mInput.getText().toString().trim();
-                                    mCurrentDevice.sendPairingKey(value);
-                                    mInputManager.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
-                                }
-                            }
-                        })
-                        .setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int whichButton) {
-                                dialog.dismiss();
-                                mInputManager.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
-                            }
-                        })
-                        .create();
+        mContext = context.getApplicationContext();
+        updateUiContext(context);
+        mInputManager = (InputMethodManager) mContext.getSystemService(Context.INPUT_METHOD_SERVICE);
 
         // CastService.setApplicationID(Constants.CAST_ID); Do not use since suspended by Google
         DiscoveryManager.init(ButterApplication.getAppContext());
@@ -146,7 +112,9 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
         mDiscoveryManager.registerDeviceService(NetcastTVService.class, SSDPDiscoveryProvider.class);
         mDiscoveryManager.registerDeviceService(WebOSTVService.class, SSDPDiscoveryProvider.class);
         mDiscoveryManager.registerDeviceService(AirPlayService.class, ZeroconfDiscoveryProvider.class);
-        mDiscoveryManager.registerDeviceService(FireTVService.class, FireTVDiscoveryProvider.class);
+        // Fire TV discovery's WhisperLink transport repeatedly allocates and
+        // reconnects in the background on current Android builds. Keep the
+        // stable Cast/DLNA/Roku/WebOS paths without that idle CPU/memory cost.
         mDiscoveryManager.unregisterDeviceService(DIALService.class, SSDPDiscoveryProvider.class);
 
         mDiscoveryManager.setPairingLevel(DiscoveryManager.PairingLevel.ON);
@@ -158,28 +126,48 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
         mDiscoveryManager.addListener(this);
     }
 
-    public static BeamManager getInstance(Context context) {
+    public static synchronized BeamManager getInstance(Context context) {
         if (sInstance == null) {
             sInstance = new BeamManager(context);
+        } else {
+            sInstance.updateUiContext(context);
         }
-
         return sInstance;
     }
 
+    private void updateUiContext(Context context) {
+        if (context instanceof Activity && !((Activity) context).isFinishing()) {
+            mUiContext = new WeakReference<>(context);
+        }
+    }
+
+    private Context getUiContext() {
+        Context context = mUiContext.get();
+        return context instanceof Activity && !((Activity) context).isFinishing() ? context : null;
+    }
+
     public void onDestroy() {
+        if (mPairingAlertDialog != null) {
+            mPairingAlertDialog.dismiss();
+        }
+        if (mPairingCodeDialog != null) {
+            mPairingCodeDialog.dismiss();
+        }
         mDiscoveryManager.removeListener(this);
         mDiscoveryManager.stop();
         mDiscoveryManager.onDestroy();
+        mUiContext = new WeakReference<>(null);
+        sInstance = null;
     }
 
     public Map<String, ConnectableDevice> getDevices() {
-        Map<String, ConnectableDevice> devices = mDiscoveryManager.getCompatibleDevices();
-        for (Map.Entry<String, ConnectableDevice> entry : devices.entrySet()){
-            if (entry.getValue().getServices().isEmpty()) {
-                devices.remove(entry.getKey());
+        Map<String, ConnectableDevice> visible = new LinkedHashMap<>();
+        for (Map.Entry<String, ConnectableDevice> entry : mDiscoveryManager.getCompatibleDevices().entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().getServices().isEmpty()) {
+                visible.put(entry.getKey(), entry.getValue());
             }
         }
-        return devices;
+        return visible;
     }
 
     public ConnectableDevice getConnectedDevice() {
@@ -195,7 +183,7 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
     }
 
     public MediaControl getMediaControl() {
-        return mCurrentDevice.getCapability(MediaControl.class);
+        return mCurrentDevice == null ? null : mCurrentDevice.getCapability(MediaControl.class);
     }
 
     public VolumeControl getVolumeControl() {
@@ -221,14 +209,40 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
     }
 
     public void playVideo(StreamInfo info, final MediaPlayer.LaunchListener listener) {
-        if (!mConnected) listener.onError(ServiceCommandError.getError(503));
+        if (!mConnected || mCurrentDevice == null || info == null
+                || info.getVideoLocation() == null || info.getVideoLocation().isEmpty()) {
+            if (listener != null) {
+                listener.onError(ServiceCommandError.getError(503));
+            }
+            return;
+        }
 
         mStreamInfo = info;
-
         String location = info.getVideoLocation();
 
+        // Local playback uses loopback. A remote player needs the device's
+        // network address to reach the same streaming server.
+        String localStream = TorrentStreamServer.getInstance().getCurrentStreamUrl();
+        if (location.equals(localStream)) {
+            String address = NetworkUtils.getLocalIPAddress();
+            if ("127.0.0.1".equals(address)) {
+                if (listener != null) listener.onError(ServiceCommandError.getError(503));
+                return;
+            }
+            try {
+                URI local = new URI(location);
+                location = new URI(local.getScheme(), local.getUserInfo(), address,
+                        local.getPort(), local.getPath(), local.getQuery(), local.getFragment()).toString();
+            } catch (URISyntaxException e) {
+                Timber.e(e, "Could not create the network stream URL");
+                if (listener != null) listener.onError(ServiceCommandError.getError(503));
+                return;
+            }
+        }
+
         String subsLocation = null;
-        if(info.getSubtitleLanguage() != null && !info.getSubtitleLanguage().isEmpty() && !info.getSubtitleLanguage().equals("no-subs")) {
+        if(info.getSubtitleLanguage() != null && !info.getSubtitleLanguage().isEmpty()
+                && !info.getSubtitleLanguage().equals("no-subs") && mStreamInfo.getMedia() != null) {
             File srtFile = new File(SubsProvider.getStorageLocation(mContext), mStreamInfo.getMedia().videoId + "-" + mStreamInfo.getSubtitleLanguage() + ".srt");
             File vttFile = new File(SubsProvider.getStorageLocation(mContext), mStreamInfo.getMedia().videoId + "-" + mStreamInfo.getSubtitleLanguage() + ".vtt");
 
@@ -246,10 +260,11 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
             TorrentStreamServer.getInstance().setStreamSrtSubtitle(srtFile);
             TorrentStreamServer.getInstance().setStreamVttSubtitle(vttFile);
 
-            if(mCurrentDevice.hasCapability(MediaPlayer.Subtitle_WebVTT)) {
-                subsLocation = location.substring(0, location.lastIndexOf('.')) + ".vtt";
-            } else if (mCurrentDevice.hasCapability(MediaPlayer.Subtitle_WebVTT)) {
-                subsLocation = location.substring(0, location.lastIndexOf('.')) + ".srt";
+            int extension = location.lastIndexOf('.');
+            if (extension > 0 && mCurrentDevice.hasCapability(MediaPlayer.Subtitle_WebVTT)) {
+                subsLocation = location.substring(0, extension) + ".vtt";
+            } else if (extension > 0 && mCurrentDevice.hasCapability(MediaPlayer.Subtitle_SRT)) {
+                subsLocation = location.substring(0, extension) + ".srt";
             }
         } else {
             TorrentStreamServer.getInstance().setStreamSrtSubtitle(null);
@@ -275,7 +290,9 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
 
         //String url, String mimeType, String title, String description, String iconSrc, boolean shouldLoop, LaunchListener listener
         if (mCurrentDevice != null) {
-            MediaInfo.Builder builder = new MediaInfo.Builder(location, "video/mp4");
+            String mimeType = URLConnection.guessContentTypeFromName(location);
+            MediaInfo.Builder builder = new MediaInfo.Builder(location,
+                    mimeType == null ? "video/*" : mimeType);
             builder.setTitle(title);
             builder.setIcon(new ImageInfo(imageUrl));
             if (subsLocation != null) {
@@ -283,7 +300,7 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
                 sBuilder.setLanguage(info.getSubtitleLanguage());
                 if(mCurrentDevice.hasCapability(MediaPlayer.Subtitle_WebVTT)) {
                     sBuilder.setMimeType(MediaPlayer.Subtitle_WebVTT);
-                } else if (mCurrentDevice.hasCapability(MediaPlayer.Subtitle_WebVTT)) {
+                } else if (mCurrentDevice.hasCapability(MediaPlayer.Subtitle_SRT)) {
                     sBuilder.setMimeType(MediaPlayer.Subtitle_SRT);
                 }
                 builder.setSubtitleInfo(sBuilder.build());
@@ -349,7 +366,9 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
     }
 
     public void addListener(BeamListener listener) {
-        mListeners.add(listener);
+        if (listener != null && !mListeners.contains(listener)) {
+            mListeners.add(listener);
+        }
     }
 
     public void removeListener(BeamListener listener) {
@@ -357,7 +376,9 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
     }
 
     public void addDeviceListener(ConnectableDeviceListener listener) {
-        mDeviceListeners.add(listener);
+        if (listener != null && !mDeviceListeners.contains(listener)) {
+            mDeviceListeners.add(listener);
+        }
     }
 
     public void removeDeviceListener(ConnectableDeviceListener listener) {
@@ -370,8 +391,11 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
 
     @Override
     public void onDeviceReady(ConnectableDevice device) {
-        if (mPairingAlertDialog.isShowing()) {
+        if (mPairingAlertDialog != null && mPairingAlertDialog.isShowing()) {
             mPairingAlertDialog.dismiss();
+        }
+        if (mPairingCodeDialog != null && mPairingCodeDialog.isShowing()) {
+            mPairingCodeDialog.dismiss();
         }
 
         mConnected = true;
@@ -394,20 +418,73 @@ public class BeamManager implements ConnectableDeviceListener, DiscoveryManagerL
 
     @Override
     public void onPairingRequired(ConnectableDevice device, DeviceService service, DeviceService.PairingType pairingType) {
-        switch (pairingType) {
-            case FIRST_SCREEN:
-                mPairingAlertDialog.show();
-                break;
-            case PIN_CODE:
-                mPairingCodeDialog.show();
-                break;
-            case NONE:
-            default:
-                break;
+        Context context = getUiContext();
+        if (context != null) {
+            switch (pairingType) {
+                case FIRST_SCREEN:
+                    showPairingConfirmation(context);
+                    break;
+                case PIN_CODE:
+                    showPairingCodeInput(context);
+                    break;
+                case NONE:
+                default:
+                    break;
+            }
         }
 
-        for(ConnectableDeviceListener listener : mDeviceListeners)
+        for (ConnectableDeviceListener listener : new ArrayList<>(mDeviceListeners)) {
             listener.onPairingRequired(device, service, pairingType);
+        }
+    }
+
+    private void showPairingConfirmation(Context context) {
+        if (mPairingAlertDialog != null && mPairingAlertDialog.isShowing()) {
+            return;
+        }
+        mPairingAlertDialog = new AlertDialog.Builder(context)
+                .setTitle(R.string.pairing_tv)
+                .setMessage(R.string.confirm_tv)
+                .setPositiveButton(android.R.string.ok, null)
+                .setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                    }
+                }).create();
+        mPairingAlertDialog.show();
+    }
+
+    private void showPairingCodeInput(Context context) {
+        if (mPairingCodeDialog != null && mPairingCodeDialog.isShowing()) {
+            return;
+        }
+        mInput = new EditText(context);
+        mInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        mPairingCodeDialog = new AlertDialog.Builder(context)
+                .setTitle(R.string.enter_pairing_code)
+                .setView(mInput)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (mCurrentDevice != null && mInput != null) {
+                            mCurrentDevice.sendPairingKey(mInput.getText().toString().trim());
+                            if (mInputManager != null) {
+                                mInputManager.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
+                            }
+                        }
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (mInputManager != null && mInput != null) {
+                            mInputManager.hideSoftInputFromWindow(mInput.getWindowToken(), 0);
+                        }
+                    }
+                }).create();
+        mPairingCodeDialog.show();
     }
 
     @Override

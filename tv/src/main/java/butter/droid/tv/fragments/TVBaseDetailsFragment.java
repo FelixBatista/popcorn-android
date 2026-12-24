@@ -46,6 +46,8 @@ import butter.droid.base.providers.media.models.Media;
 import butter.droid.base.utils.ThreadUtils;
 import butter.droid.base.utils.VersionUtils;
 import butter.droid.tv.activities.TVMediaDetailActivity;
+import android.widget.Toast;
+import timber.log.Timber;
 
 public abstract class TVBaseDetailsFragment extends DetailsSupportFragment
         implements MediaProvider.Callback,
@@ -162,6 +164,7 @@ public abstract class TVBaseDetailsFragment extends DetailsSupportFragment
         if (!isAdded()) return;
 
         if (null == items || items.size() == 0) return;
+        Timber.d("Loaded %d detail items", items.size());
 
         Media itemDetail = items.get(0);
 
@@ -178,7 +181,11 @@ public abstract class TVBaseDetailsFragment extends DetailsSupportFragment
 
     @Override
     public void onFailure(Exception e) {
-        //todo: on load failure
+        Timber.w(e, "Could not load TV details");
+        ThreadUtils.runOnUiThread(() -> {
+            if (isAdded()) Toast.makeText(getActivity(), butter.droid.tv.R.string.no_video_found,
+                    Toast.LENGTH_LONG).show();
+        });
     }
 
     public interface Callback { }

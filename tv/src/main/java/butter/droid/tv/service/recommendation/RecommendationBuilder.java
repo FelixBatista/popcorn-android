@@ -20,6 +20,7 @@ package butter.droid.tv.service.recommendation;
 import android.annotation.TargetApi;
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.app.NotificationChannel;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -40,6 +41,15 @@ import butter.droid.tv.R;
  */
 public class RecommendationBuilder {
     private static final String TAG = "RecommendationBuilder";
+    private static final String CHANNEL_ID = "tv_recommendations";
+
+    public static void ensureChannel(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID,
+                    context.getString(R.string.tv_recommendations_title), NotificationManager.IMPORTANCE_LOW));
+        }
+    }
 
     private Context mContext;
     private NotificationManager mNotificationManager;
@@ -112,23 +122,25 @@ public class RecommendationBuilder {
                         .getSystemService(Context.NOTIFICATION_SERVICE);
             }
 
+            ensureChannel(mContext);
+            if (!androidx.core.app.NotificationManagerCompat.from(mContext).areNotificationsEnabled()) return null;
             Bundle extras = new Bundle();
             if (mBackgroundUri != null) {
                 extras.putString(Notification.EXTRA_BACKGROUND_IMAGE_URI, mBackgroundUri);
             }
 
-            Bitmap image = Picasso.get()
+            Bitmap image = mImageUri == null || mImageUri.isEmpty() ? null : Picasso.get()
                     .load(mImageUri)
                     .resize((int) mContext.getResources().getDimension(R.dimen.card_width), (int) mContext.getResources().getDimension(R.dimen.card_height))
                     .get();
 
             Notification notification = new NotificationCompat.BigPictureStyle(
-                    new NotificationCompat.Builder(mContext)
+                    new NotificationCompat.Builder(mContext, CHANNEL_ID)
                             .setContentTitle(mTitle)
                             .setContentText(mDescription)
                             .setPriority(mPriority)
                             .setLocalOnly(true)
-                            .setOngoing(true)
+                            .setAutoCancel(true)
                             .setColor(mContext.getResources().getColor(R.color.primary))
                             .setCategory(Notification.CATEGORY_RECOMMENDATION)
                             .setLargeIcon(image)
@@ -137,7 +149,11 @@ public class RecommendationBuilder {
                             .setExtras(extras))
                     .build();
 
-            mNotificationManager.notify(mId, notification);
+            try {
+                mNotificationManager.notify(mId, notification);
+            } catch (SecurityException ignored) {
+                // Notification permission can be revoked while the worker is running.
+            }
             mNotificationManager = null;
             return notification;
         }

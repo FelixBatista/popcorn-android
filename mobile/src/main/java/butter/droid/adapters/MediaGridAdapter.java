@@ -47,9 +47,6 @@ import butter.droid.base.utils.LocaleUtils;
 import butter.droid.base.utils.PixelUtils;
 import butterknife.BindView;
 import butterknife.ButterKnife;
-import hugo.weaving.DebugLog;
-
-
 public class MediaGridAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     private final int NORMAL = 0, LOADING = 1;
@@ -144,8 +141,6 @@ public class MediaGridAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     public void setOnItemClickListener(MediaGridAdapter.OnItemClickListener listener) {
         mItemClickListener = listener;
     }
-
-    @DebugLog
     public void removeLoading() {
         if (getItemCount() <= 0) return;
         OverviewItem item = mItems.get(getItemCount() - 1);
@@ -154,8 +149,6 @@ public class MediaGridAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             notifyDataSetChanged();
         }
     }
-
-    @DebugLog
     public void addLoading() {
         OverviewItem item = null;
         if (getItemCount() != 0) {
@@ -167,13 +160,9 @@ public class MediaGridAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             notifyDataSetChanged();
         }
     }
-
-    @DebugLog
     public boolean isLoading() {
         return getItemCount() > 0 && getItemViewType(getItemCount() - 1) == LOADING;
     }
-
-    @DebugLog
     public void setItems(ArrayList<Media> items) {
         // Clear items
         mItems.clear();

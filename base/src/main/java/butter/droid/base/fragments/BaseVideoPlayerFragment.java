@@ -17,14 +17,16 @@
 
 package butter.droid.base.fragments;
 
-import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import android.text.TextUtils;
@@ -44,15 +46,19 @@ import com.github.se_bastiaan.torrentstream.Torrent;
 import com.github.se_bastiaan.torrentstreamserver.TorrentServerListener;
 import com.google.android.material.snackbar.Snackbar;
 
-import org.videolan.libvlc.IVLCVout;
+import org.videolan.libvlc.interfaces.IVLCVout;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.MediaPlayer;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import javax.inject.Inject;
 
@@ -73,7 +79,9 @@ import butter.droid.base.subs.TimedTextObject;
 import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.torrent.TorrentService;
 import butter.droid.base.utils.FragmentUtil;
+import butter.droid.base.vlc.PlaybackMediaPlayer;
 import butter.droid.base.utils.LocaleUtils;
+import butter.droid.base.utils.PlaybackResumeStore;
 import butter.droid.base.utils.PrefUtils;
 import butter.droid.base.vlc.VLCInstance;
 import butter.droid.base.vlc.VLCOptions;
@@ -82,9 +90,9 @@ import timber.log.Timber;
 public abstract class BaseVideoPlayerFragment
     extends Fragment
     implements IVLCVout.Callback,
+        IVLCVout.OnNewVideoLayoutListener,
         TorrentServerListener,
         MediaPlayer.EventListener,
-        LibVLC.HardwareAccelerationError,
         SubtitleDownloader.ISubtitleDownloaderListener {
 
     @Inject
@@ -92,11 +100,15 @@ public abstract class BaseVideoPlayerFragment
 
     public static final String RESUME_POSITION = "resume_position";
     private static final int SUBTITLE_MINIMUM_SIZE = 10;
+    private static final ExecutorService PLAYBACK_STORAGE = Executors.newSingleThreadExecutor();
+    private boolean mResumeCleared;
 
     private LibVLC mLibVLC;
     private MediaPlayer mMediaPlayer;
+    private android.os.ParcelFileDescriptor mContentDescriptor;
+    private SurfaceView mAttachedVideoSurface;
     private Long mResumePosition = 1L;
-    private Long mDuration = 1L;
+    private long mDuration = 0L;
 
     private static final int SURFACE_BEST_FIT = 0;
     private static final int SURFACE_FIT_HORIZONTAL = 1;
@@ -110,7 +122,9 @@ public abstract class BaseVideoPlayerFragment
     protected boolean mShowReload = false;
 
     private int mCurrentSize = SURFACE_BEST_FIT;
-    private int mStreamerProgress = 0;
+    private long mBufferedBytes;
+    private long mBufferedFileSize;
+    private boolean mFullMediaAvailable = false;
 
     private String mCurrentSubsLang = SubsProvider.SUBTITLE_LANGUAGE_NONE;
     private TimedTextObject mSubs;
@@ -120,6 +134,55 @@ public abstract class BaseVideoPlayerFragment
     private boolean mEnded = false;
     private boolean mSeeking = false;
     private boolean mMediaReady = false;
+    private boolean mMediaLoaded = false;
+    private long mPublishedSecond = -1;
+    private long mPublishedDuration = -1;
+    private long mLastDurationCheck = -1;
+    private boolean mSubtitleRefreshNeeded = true;
+    private final Handler mPlaybackHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mPlaybackUpdate = new Runnable() {
+        @Override public void run() {
+            if (mVlcReleased || mMediaPlayer == null || !isResumed()) return;
+            if (mMediaLoaded) {
+                try {
+                    long now = SystemClock.elapsedRealtime();
+                    if (mDuration <= 0 || mLastDurationCheck < 0 || now - mLastDurationCheck >= 5000) {
+                        long duration = mMediaPlayer.getLength();
+                        if (duration > 0) mDuration = duration;
+                        mLastDurationCheck = now;
+                    }
+                    if (isPlaying() && !mPlaybackActive) {
+                        mPlaybackActive = true;
+                        updatePlayPauseState();
+                    }
+                    resumeVideo();
+                    long position = getCurrentTime();
+                    long second = position / 1000;
+                    if (second != mPublishedSecond || mDuration != mPublishedDuration) {
+                        mPublishedSecond = second;
+                        mPublishedDuration = mDuration;
+                        onProgressChanged(position, mDuration);
+                        persistPlaybackPosition(false, position, mDuration);
+                    }
+                    if (mSubs != null && mPlaybackActive) progressSubtitleCaption(position);
+                } catch (IllegalStateException ignored) {
+                    // The native player can be released during a surface transition.
+                }
+            }
+            mPlaybackHandler.postDelayed(this, mSubs == null ? 1000 : 500);
+        }
+    };
+    private boolean mVlcReleased = false;
+    private boolean mAudioTrackConfigured = false;
+    private int mUserSelectedAudioTrack = Integer.MIN_VALUE;
+    private boolean mResumeApplied = false;
+    private boolean mPlaybackActive = false;
+    private long mPendingRouteResumePosition = -1L;
+    private boolean mPendingRoutePauseAfterSeek;
+    private Runnable mPendingRouteReady;
+    private TorrentService mTorrentService;
+    private long mLastResumeSavePosition = -1L;
+    private long mLastResumeSaveTime = 0L;
 
     private int mVideoHeight;
     private int mVideoWidth;
@@ -174,6 +237,18 @@ public abstract class BaseVideoPlayerFragment
             mCallback = (Callback) getActivity();
         }
 
+        mVlcReleased = false;
+        mMediaLoaded = false;
+        mResumeCleared = false;
+        mDuration = 0L;
+        mBufferedBytes = 0;
+        mBufferedFileSize = 0;
+        mPublishedSecond = -1;
+        mPublishedDuration = -1;
+        mLastDurationCheck = -1;
+        mResumeApplied = false;
+        mLastResumeSavePosition = -1L;
+        mLastResumeSaveTime = 0L;
         mResumePosition = mCallback.getResumePosition();
         PrefUtils.save(getActivity(), RESUME_POSITION, mResumePosition);
 
@@ -190,15 +265,18 @@ public abstract class BaseVideoPlayerFragment
         }
 
         mMedia = streamInfo.getMedia();
+        String location = streamInfo.getVideoLocation();
+        mFullMediaAvailable = !TextUtils.isEmpty(location)
+                && (location.startsWith("file://") || location.startsWith("/"));
 
         mLibVLC = LibVLC();
-        mLibVLC.setOnHardwareAccelerationError(this);
 
-        mMediaPlayer = new MediaPlayer(mLibVLC);
+        mMediaPlayer = new PlaybackMediaPlayer(mLibVLC);
         mMediaPlayer.setEventListener(this);
 
-        if (mCallback.getService() != null) {
-            mCallback.getService().addListener(this);
+        mTorrentService = mCallback.getService();
+        if (mTorrentService != null) {
+            mTorrentService.addListener(this);
         }
 
         setProgressVisible(true);
@@ -214,13 +292,24 @@ public abstract class BaseVideoPlayerFragment
             Timber.d("Using default subtitle: " + mCurrentSubsLang);
         }
 
+        if (mMedia == null || (!providerManager.hasCurrentSubsProvider()
+                && (mMedia.subtitles == null || mMedia.subtitles.isEmpty()))) {
+            streamInfo.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE);
+            mCurrentSubsLang = SubsProvider.SUBTITLE_LANGUAGE_NONE;
+        }
+
         if (!streamInfo.getSubtitleLanguage().equals(SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
             Timber.d("Download default subtitle");
             mCurrentSubsLang = streamInfo.getSubtitleLanguage();
             loadOrDownloadSubtitle();
         }
 
-        updateSubtitleSize(PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE, getResources().getInteger(R.integer.player_subtitles_default_text_size)));
+        int subtitleSize = PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE,
+                getResources().getInteger(R.integer.player_subtitles_default_text_size));
+        if (PrefUtils.get(getActivity(), Prefs.SUBTITLE_SIZE_AUTO, false)) {
+            subtitleSize = -1;
+        }
+        updateSubtitleSize(subtitleSize);
 
         prepareVlcVout();
         if(mMediaReady)
@@ -231,36 +320,53 @@ public abstract class BaseVideoPlayerFragment
     public void onResume() {
         super.onResume();
 
-        prepareVlcVout();
+        if (shouldAttachVideoSurfaceOnResume()) {
+            prepareVlcVout();
+        }
         BeamManager.getInstance(getActivity()).addDeviceListener(mDeviceListener);
-        onProgressChanged(PrefUtils.get(getActivity(), RESUME_POSITION, mResumePosition), mDuration);
+        mPlaybackHandler.removeCallbacks(mPlaybackUpdate);
+        mPlaybackHandler.post(mPlaybackUpdate);
     }
 
     @Override
     public void onPause() {
+        mPlaybackHandler.removeCallbacks(mPlaybackUpdate);
         super.onPause();
 
-        saveVideoCurrentTime();
-        mMediaPlayer.stop();
-
-        final IVLCVout vlcout = mMediaPlayer.getVLCVout();
-        vlcout.removeCallback(this);
-        vlcout.detachViews();
+        // Keep the embedded player alive when Android sends the activity to
+        // the background (for example, when Home is pressed). The foreground
+        // TorrentService keeps the process important; onResume rebinds the
+        // primary surface if Android recreated it.
+        if (mMediaPlayer != null && !mVlcReleased) {
+            saveVideoCurrentTime();
+        }
 
         BeamManager.getInstance(getActivity()).removeDeviceListener(mDeviceListener);
     }
 
     @Override
     public void onDestroy() {
+        mPlaybackHandler.removeCallbacks(mPlaybackUpdate);
+        if (mMediaPlayer != null && !mVlcReleased) {
+            saveVideoCurrentTime();
+        }
         super.onDestroy();
 
         PrefUtils.save(getActivity(), RESUME_POSITION, 0);
+        mVlcReleased = true;
 
-        mMediaPlayer.release();
-        mLibVLC.release();
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setEventListener(null);
+            mMediaPlayer.release();
+        }
+        closeContentDescriptor();
+        if (mLibVLC != null) {
+            mLibVLC.release();
+        }
 
-        if (mCallback.getService() != null) {
-            mCallback.getService().removeListener(this);
+        if (mTorrentService != null) {
+            mTorrentService.removeListener(this);
+            mTorrentService = null;
         }
     }
 
@@ -268,7 +374,7 @@ public abstract class BaseVideoPlayerFragment
         if(!mMediaReady) {
             mMediaReady = true;
         }
-        if(mLibVLC != null) {
+        if(mLibVLC != null && !mMediaLoaded) {
             loadMedia();
         }
     }
@@ -284,36 +390,127 @@ public abstract class BaseVideoPlayerFragment
     @SuppressWarnings({"unchecked"})
     protected void loadMedia() {
         StreamInfo streamInfo = mCallback.getInfo();
-
-        String videoLocation;
-        if (TextUtils.isEmpty(streamInfo.getVideoLocation())) {
-            Toast.makeText(getActivity(), "Error loading media", Toast.LENGTH_LONG).show();
-            getActivity().finish();
+        if (!setMediaForOutputRoute(streamInfo == null ? null : streamInfo.getVideoLocation(),
+                shouldUseNoDirectRender())) {
             return;
         }
-        else {
-            videoLocation = streamInfo.getVideoLocation();
-            if (!videoLocation.startsWith("file://") && !videoLocation.startsWith("http://") && !videoLocation.startsWith("https://")) {
-                videoLocation = "file://" + videoLocation;
-            }
-        }
 
-        int flags = mDisabledHardwareAcceleration ? VLCOptions.MEDIA_NO_HWACCEL : 0;
-        flags = flags | VLCOptions.MEDIA_VIDEO;
-
-        org.videolan.libvlc.Media media = new org.videolan.libvlc.Media(mLibVLC, Uri.parse(videoLocation));
-        VLCOptions.setMediaOptions(media, getActivity(), flags);
-
-        mMediaPlayer.setMedia(media);
-
+        mMediaLoaded = true;
         long resumeFrom = PrefUtils.get(getActivity(), RESUME_POSITION, mResumePosition);
         if (resumeFrom > 0) {
             mMediaPlayer.setTime(resumeFrom);
         }
-
-        mDuration = mMediaPlayer.getLength();
+        long duration = mMediaPlayer.getLength();
+        if (duration > 0) mDuration = duration;
         mMediaPlayer.play();
         mEnded = false;
+    }
+
+    /** True only when LibVLC is currently attached to a Presentation surface. */
+    protected boolean shouldUseNoDirectRender() {
+        SurfaceView primarySurface = getVideoSurface();
+        return mAttachedVideoSurface != null && mAttachedVideoSurface != primarySurface;
+    }
+
+    private boolean setMediaForOutputRoute(String location, boolean externalOutput) {
+        if (mMediaPlayer == null || mLibVLC == null || TextUtils.isEmpty(location)) {
+            if (getActivity() != null) {
+                Toast.makeText(getActivity(), "Error loading media", Toast.LENGTH_LONG).show();
+                getActivity().finish();
+            }
+            return false;
+        }
+        String videoLocation = location;
+        if (Uri.parse(videoLocation).getScheme() == null) {
+            videoLocation = "file://" + videoLocation;
+        }
+        int flags = (mDisabledHardwareAcceleration ? VLCOptions.MEDIA_NO_HWACCEL : 0)
+                | VLCOptions.MEDIA_VIDEO;
+        if (externalOutput) {
+            flags |= VLCOptions.MEDIA_NO_DIRECT_RENDER;
+        }
+        Uri uri = Uri.parse(videoLocation);
+        org.videolan.libvlc.Media media;
+        if ("content".equalsIgnoreCase(uri.getScheme())) {
+            closeContentDescriptor();
+            try {
+                mContentDescriptor = getActivity().getContentResolver().openFileDescriptor(uri, "r");
+                if (mContentDescriptor == null) return false;
+                media = new org.videolan.libvlc.Media(mLibVLC, mContentDescriptor.getFileDescriptor());
+            } catch (java.io.IOException | SecurityException e) {
+                Timber.e(e, "Unable to open content URI");
+                return false;
+            }
+        } else {
+            media = new org.videolan.libvlc.Media(mLibVLC, uri);
+        }
+        VLCOptions.setMediaOptions(media, getActivity(), flags);
+        mAudioTrackConfigured = false;
+        mMediaPlayer.setMedia(media);
+        media.release();
+        return true;
+    }
+
+    private void closeContentDescriptor() {
+        if (mContentDescriptor != null) {
+            try {
+                mContentDescriptor.close();
+            } catch (java.io.IOException e) {
+                Timber.w(e, "Unable to close content descriptor");
+            }
+            mContentDescriptor = null;
+        }
+    }
+
+    /**
+     * Reopen the current media after an output-route change. LibVLC applies
+     * MediaCodec direct-render options at media creation, so merely swapping a
+     * SurfaceView is not enough when HDMI appears or disappears.
+     */
+    protected void reloadMediaForOutputRoute(long preservePosition, boolean resumePlayback,
+                                             boolean externalOutput, Runnable onReady) {
+        StreamInfo streamInfo = mCallback == null ? null : mCallback.getInfo();
+        if (!setMediaForOutputRoute(streamInfo == null ? null : streamInfo.getVideoLocation(),
+                externalOutput)) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+        mResumeApplied = true;
+        mPendingRouteResumePosition = Math.max(0L, preservePosition);
+        mPendingRoutePauseAfterSeek = !resumePlayback;
+        mPendingRouteReady = onReady;
+        mEnded = false;
+        // Opening is required for LibVLC to create a new decoder/vout. A
+        // paused handoff pauses again in the Playing event after its position
+        // has been restored.
+        mMediaPlayer.play();
+    }
+
+    private void applyPendingRouteResume() {
+        if (mPendingRouteResumePosition < 0L) {
+            return;
+        }
+        long position = mPendingRouteResumePosition;
+        boolean pauseAfterSeek = mPendingRoutePauseAfterSeek;
+        Runnable ready = mPendingRouteReady;
+        mPendingRouteResumePosition = -1L;
+        mPendingRouteReady = null;
+        mPendingRoutePauseAfterSeek = false;
+        if (position > 0L) {
+            try {
+                mMediaPlayer.setTime(position);
+            } catch (IllegalStateException ignored) {
+                // Surface teardown won the race; the next route attach will retry.
+            }
+        }
+        if (pauseAfterSeek) {
+            mMediaPlayer.pause();
+        }
+        if (ready != null) {
+            ready.run();
+        }
     }
 
     protected abstract void setProgressVisible(boolean visible);
@@ -330,6 +527,14 @@ public abstract class BaseVideoPlayerFragment
 
     protected abstract void onHardwareAccelerationError();
 
+    /**
+     * Secondary-display players can own the LibVLC output while the activity
+     * remains resumed. Do not steal that output back for the primary surface.
+     */
+    protected boolean shouldAttachVideoSurfaceOnResume() {
+        return true;
+    }
+
     protected abstract void showTimedCaptionText(Caption text);
 
     protected abstract SurfaceView getVideoSurface();
@@ -343,28 +548,216 @@ public abstract class BaseVideoPlayerFragment
     }
 
     private void prepareVlcVout() {
-        final IVLCVout vlcVout = mMediaPlayer.getVLCVout();
+        attachVideoSurface(getVideoSurface());
+    }
 
-        if (!vlcVout.areViewsAttached()) {
-            vlcVout.setVideoView(getVideoSurface());
-            vlcVout.addCallback(this);
-            vlcVout.attachViews();
+    /** Attach LibVLC to a surface, including a surface owned by an external-display Presentation. */
+    protected void attachVideoSurface(final SurfaceView surface) {
+        attachVideoSurface(surface, getCurrentTime());
+    }
+
+    /** Attach a new output surface without losing the current playback position. */
+    protected void attachVideoSurface(final SurfaceView surface, final long preservePosition) {
+        attachVideoSurface(surface, preservePosition, false);
+    }
+
+    /** Attach a surface and optionally resume playback after the surface is ready. */
+    protected void attachVideoSurface(final SurfaceView surface, final long preservePosition,
+                                      final boolean resumeAfterAttach) {
+        attachVideoSurface(surface, preservePosition, resumeAfterAttach, null);
+    }
+
+    /** Attach a surface and notify once its first layout/restore pass is complete. */
+    protected void attachVideoSurface(final SurfaceView surface, final long preservePosition,
+                                      final boolean resumeAfterAttach, final Runnable onReady) {
+        if (mMediaPlayer == null || mVlcReleased || surface == null) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+        final IVLCVout vlcVout = mMediaPlayer.getVLCVout();
+        if (vlcVout.areViewsAttached()) {
+            vlcVout.detachViews();
+        }
+        vlcVout.removeCallback(this);
+        vlcVout.setVideoView(surface);
+        vlcVout.addCallback(this);
+        vlcVout.attachViews(this);
+        mAttachedVideoSurface = surface;
+
+        // A Presentation surface may finish layout after attachViews(). Reapply
+        // the native output geometry once Android has assigned its real size.
+        surface.post(new Runnable() {
+            @Override
+            public void run() {
+                if (mAttachedVideoSurface == surface && mMediaPlayer != null && !mVlcReleased) {
+                    try {
+                        changeSurfaceSize(false);
+                        long target = 0;
+                        if (preservePosition > 0) {
+                            long duration = mMediaPlayer.getLength();
+                            target = duration > 0 ? Math.min(preservePosition, duration) : preservePosition;
+                        }
+                        if (resumeAfterAttach) {
+                            mMediaPlayer.play();
+                            if (target > 0) {
+                                // A stopped Media accepts the seek reliably
+                                // after play has reopened the stream.
+                                mMediaPlayer.setTime(target);
+                            }
+                        } else if (target > 0) {
+                            mMediaPlayer.setTime(target);
+                        }
+                        if (onReady != null) {
+                            onReady.run();
+                        }
+                    } catch (IllegalStateException ignored) {
+                        // LibVLC may finish releasing while Android is tearing
+                        // down a Presentation surface. Release the controller
+                        // transition lock instead of leaving display switching
+                        // permanently disabled.
+                        if (onReady != null) {
+                            onReady.run();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    protected void detachVideoSurface() {
+        if (mMediaPlayer == null) {
+            return;
+        }
+        final IVLCVout vlcVout = mMediaPlayer.getVLCVout();
+        if (vlcVout.areViewsAttached()) {
+            vlcVout.detachViews();
+        }
+        vlcVout.removeCallback(this);
+        mAttachedVideoSurface = null;
+    }
+
+    /** Paint a detached SurfaceView black so its previous buffer is not retained. */
+    protected void clearVideoSurface(SurfaceView surface) {
+        if (surface == null || !surface.getHolder().getSurface().isValid()) {
+            return;
+        }
+        Canvas canvas = null;
+        try {
+            SurfaceHolder holder = surface.getHolder();
+            canvas = holder.lockCanvas();
+            if (canvas != null) {
+                canvas.drawColor(Color.BLACK);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // The display can disappear between validity and lockCanvas().
+        } finally {
+            if (canvas != null) {
+                try {
+                    surface.getHolder().unlockCanvasAndPost(canvas);
+                } catch (IllegalArgumentException ignored) {
+                    // Surface teardown won the race.
+                }
+            }
         }
     }
 
+    private SurfaceView getAttachedVideoSurface() {
+        return mAttachedVideoSurface == null ? getVideoSurface() : mAttachedVideoSurface;
+    }
+
+    /** Height of the display currently receiving LibVLC video output. */
+    protected int getActiveVideoDisplayHeight() {
+        SurfaceView activeSurface = getAttachedVideoSurface();
+        int height = activeSurface == null ? 0 : activeSurface.getHeight();
+        if (height <= 1) {
+            height = getResources().getDisplayMetrics().heightPixels;
+        }
+        return height;
+    }
+
     private void saveVideoCurrentTime() {
-        long currentTime = mMediaPlayer.getTime();
-        PrefUtils.save(getActivity(), RESUME_POSITION, currentTime);
+        if (mMediaPlayer == null || mVlcReleased || getActivity() == null) {
+            return;
+        }
+        try {
+            long currentTime = mMediaPlayer.getTime();
+            PrefUtils.save(getActivity(), RESUME_POSITION, currentTime);
+            persistPlaybackPosition(true);
+        } catch (IllegalStateException ignored) {
+            // LibVLC may already be tearing down while the activity exits.
+        }
+    }
+
+    /** Save a position often enough to survive Home, process death, or a link transition. */
+    private void persistPlaybackPosition(boolean force) {
+        persistPlaybackPosition(force, getCurrentTime(), getDuration());
+    }
+
+    private void persistPlaybackPosition(boolean force, long position, long duration) {
+        if (mCallback == null || getActivity() == null || mMediaPlayer == null || mVlcReleased) {
+            return;
+        }
+        if (duration > 1L && position >= duration - 3000L) {
+            clearResumePosition();
+            mLastResumeSavePosition = -1L;
+            return;
+        }
+        // Avoid repeated preference writes while the first seconds are loading.
+        if (position <= 5000L) return;
+
+        long now = System.currentTimeMillis();
+        if (!force && mLastResumeSavePosition >= 0
+                && Math.abs(position - mLastResumeSavePosition) < 5000L
+                && now - mLastResumeSaveTime < 5000L) {
+            return;
+        }
+
+        mResumeCleared = false;
+        Context app = getActivity().getApplicationContext();
+        StreamInfo info = mCallback.getInfo();
+        PLAYBACK_STORAGE.execute(() -> PlaybackResumeStore.save(app, info, position));
+        mLastResumeSavePosition = position;
+        mLastResumeSaveTime = now;
+    }
+
+    private void clearResumePosition() {
+        if (mResumeCleared || getActivity() == null || mCallback == null) return;
+        mResumeCleared = true;
+        Context app = getActivity().getApplicationContext();
+        StreamInfo info = mCallback.getInfo();
+        PLAYBACK_STORAGE.execute(() -> PlaybackResumeStore.clear(app, info));
     }
 
     private void resumeVideo() {
-        if (getActivity() != null) {
-            long resumePosition = PrefUtils.get(getActivity(), RESUME_POSITION, 0);
-            mDuration = mMediaPlayer.getLength();
-            if (mDuration > resumePosition && resumePosition > 0) {
-                setCurrentTime(resumePosition);
-                PrefUtils.save(getActivity(), RESUME_POSITION, 0);
-            }
+        if (getActivity() == null || mResumeApplied || mMediaPlayer == null) {
+            return;
+        }
+
+        mDuration = mMediaPlayer.getLength();
+        long resumePosition = mResumePosition == null ? 0L : mResumePosition;
+        if (resumePosition <= 0L) {
+            resumePosition = PlaybackResumeStore.get(getActivity(), mCallback.getInfo());
+        }
+        // Keep compatibility with an in-flight handoff from the old
+        // process-global position, but never let it override a per-media one.
+        if (resumePosition <= 0L) {
+            resumePosition = PrefUtils.get(getActivity(), RESUME_POSITION, 0L);
+        }
+
+        if (mDuration <= 1L && resumePosition > 0L) {
+            // Wait for LibVLC to publish the stream duration before marking
+            // the resume request as consumed.
+            return;
+        }
+        mResumeApplied = true;
+        if (mDuration > 1L && resumePosition >= mDuration - 3000L) {
+            clearResumePosition();
+            return;
+        }
+        if (resumePosition > 0L) {
+            setCurrentTime(resumePosition);
         }
     }
 
@@ -374,6 +767,23 @@ public abstract class BaseVideoPlayerFragment
 
     public void pause() {
         mMediaPlayer.pause();
+    }
+
+    /** Stop decoding before rebinding LibVLC to another display surface. */
+    protected void stopVideoForSurfaceTransition() {
+        if (mMediaPlayer != null && !mVlcReleased) {
+            persistPlaybackPosition(true);
+            mMediaPlayer.stop();
+        }
+    }
+
+    /** Includes Opening and Buffering before LibVLC reports isPlaying(). */
+    protected boolean wasPlaybackActive() {
+        return mPlaybackActive || isPlaying();
+    }
+
+    protected boolean isPlaybackActive() {
+        return mPlaybackActive;
     }
 
     public void togglePlayPause() {
@@ -407,13 +817,36 @@ public abstract class BaseVideoPlayerFragment
     }
 
     protected void setCurrentTime(long time) {
-        if (time / getDuration() * 100 <= getStreamerProgress()) {
-            mMediaPlayer.setTime(time);
+        long duration = getDuration();
+        if (duration <= 0 || mMediaPlayer == null || mVlcReleased) {
+            return;
+        }
+        long clamped = Math.max(0L, Math.min(time, duration));
+        try {
+            // The torrent HTTP server supports range requests and will fetch
+            // the pieces around the requested position. Do not reject seeks
+            // merely because that position has not buffered yet.
+            mMediaPlayer.setTime(clamped);
+        } catch (IllegalStateException ignored) {
+            // A surface/player transition may finish while the seek gesture
+            // is being delivered.
         }
     }
 
+    /** Seek entry point for Android media-session transport controls. */
+    public void seekTo(long time) {
+        setCurrentTime(time);
+    }
+
     protected long getCurrentTime() {
-        return mMediaPlayer.getTime();
+        if (mMediaPlayer == null || mVlcReleased) {
+            return 0;
+        }
+        try {
+            return Math.max(0L, mMediaPlayer.getTime());
+        } catch (IllegalStateException ignored) {
+            return 0;
+        }
     }
 
     protected long getDuration() {
@@ -421,7 +854,71 @@ public abstract class BaseVideoPlayerFragment
     }
 
     public int getStreamerProgress() {
-        return mStreamerProgress;
+        if (mFullMediaAvailable && mDuration > 0) {
+            return (int) Math.min(Integer.MAX_VALUE, mDuration);
+        }
+        if (mDuration <= 0 || mBufferedFileSize <= 0) return 0;
+        return (int) Math.min(Integer.MAX_VALUE,
+                Math.round(mDuration * (mBufferedBytes / (double) mBufferedFileSize)));
+    }
+
+    /**
+     * Return the audio tracks exposed by LibVLC for the current media.
+     */
+    protected MediaPlayer.TrackDescription[] getAudioTracks() {
+        return mMediaPlayer == null ? null : mMediaPlayer.getAudioTracks();
+    }
+
+    protected int getSelectedAudioTrack() {
+        return mMediaPlayer == null ? -1 : mMediaPlayer.getAudioTrack();
+    }
+
+    protected boolean selectAudioTrack(int trackId) {
+        if (mMediaPlayer == null || trackId < 0 || !mMediaPlayer.setAudioTrack(trackId)) {
+            return false;
+        }
+        mUserSelectedAudioTrack = trackId;
+        return true;
+    }
+
+    /**
+     * Return the embedded subtitle tracks exposed by LibVLC for the current media.
+     */
+    protected MediaPlayer.TrackDescription[] getSubtitleTracks() {
+        return mMediaPlayer == null ? null : mMediaPlayer.getSpuTracks();
+    }
+
+    protected int getSelectedSubtitleTrack() {
+        return mMediaPlayer == null ? -1 : mMediaPlayer.getSpuTrack();
+    }
+
+    protected boolean selectSubtitleTrack(int trackId) {
+        return mMediaPlayer != null && mMediaPlayer.setSpuTrack(trackId);
+    }
+
+    /** Current LibVLC playback rate; normal speed is {@code 1.0f}. */
+    protected float getPlaybackRate() {
+        if (mMediaPlayer == null || mVlcReleased) {
+            return 1.0f;
+        }
+        try {
+            return mMediaPlayer.getRate();
+        } catch (IllegalStateException ignored) {
+            return 1.0f;
+        }
+    }
+
+    /** Set a supported LibVLC playback rate without resetting the stream. */
+    protected boolean setPlaybackRate(float rate) {
+        if (mMediaPlayer == null || mVlcReleased || rate <= 0f) {
+            return false;
+        }
+        try {
+            mMediaPlayer.setRate(rate);
+            return true;
+        } catch (IllegalStateException ignored) {
+            return false;
+        }
     }
 
     /**
@@ -430,11 +927,21 @@ public abstract class BaseVideoPlayerFragment
      * @return true if video is played using VLC
      */
     protected boolean isPlaying() {
-        return mMediaPlayer.isPlaying();
+        if (mMediaPlayer == null || mVlcReleased) {
+            return false;
+        }
+        try {
+            return mMediaPlayer.isPlaying();
+        } catch (IllegalStateException ignored) {
+            return false;
+        }
     }
 
     private void endReached() {
         mEnded = true;
+        if (getActivity() != null && mCallback != null) {
+            clearResumePosition();
+        }
         onPlaybackEndReached();
     }
 
@@ -446,134 +953,101 @@ public abstract class BaseVideoPlayerFragment
         onHardwareAccelerationError();
     }
 
-    @SuppressWarnings("SuspiciousNameCombination")
-    @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
-    private void changeSurfaceSize(boolean message) {
-        int screenWidth = getActivity().getWindow().getDecorView().getWidth();
-        int screenHeight = getActivity().getWindow().getDecorView().getHeight();
-
-        if (mMediaPlayer != null) {
-            final IVLCVout vlcVout = mMediaPlayer.getVLCVout();
-            vlcVout.setWindowSize(screenWidth, screenHeight);
+    protected void changeSurfaceSize(boolean message) {
+        SurfaceView activeSurface = getAttachedVideoSurface();
+        int screenWidth = activeSurface.getWidth();
+        int screenHeight = activeSurface.getHeight();
+        if (screenWidth <= 1 || screenHeight <= 1) {
+            // Never size an external Presentation from the tablet window. A
+            // wrong fallback size recreates its SurfaceView and causes a black
+            // frame on the first display transition.
+            if (activeSurface != getVideoSurface()) {
+                return;
+            }
+            screenWidth = getActivity().getWindow().getDecorView().getWidth();
+            screenHeight = getActivity().getWindow().getDecorView().getHeight();
         }
 
-        double displayWidth = screenWidth, displayHeight = screenHeight;
-
-        if (screenWidth < screenHeight) {
-            displayWidth = screenHeight;
-            displayHeight = screenWidth;
-        }
-
-        // sanity check
-        if (displayWidth * displayHeight <= 1 || mVideoWidth * mVideoHeight <= 1) {
-            Timber.e("Invalid surface size");
-            onErrorEncountered();
+        if (mMediaPlayer == null || screenWidth <= 1 || screenHeight <= 1) {
             return;
         }
 
-        // compute the aspect ratio
-        double aspectRatio, visibleWidth;
-        if (mSarDen == mSarNum) {
-			/* No indication about the density, assuming 1:1 */
-            visibleWidth = mVideoVisibleWidth;
-            aspectRatio = (double) mVideoVisibleWidth / (double) mVideoVisibleHeight;
-        } else {
-			/* Use the specified aspect ratio */
-            visibleWidth = mVideoVisibleWidth * (double) mSarNum / mSarDen;
-            aspectRatio = visibleWidth / mVideoVisibleHeight;
-        }
+        final IVLCVout vlcVout = mMediaPlayer.getVLCVout();
+        vlcVout.setWindowSize(screenWidth, screenHeight);
 
-        // compute the display aspect ratio
-        double displayAspectRatio = displayWidth / displayHeight;
-
+        String aspectRatio = null;
+        float scale = 0f;
         switch (mCurrentSize) {
-            case SURFACE_BEST_FIT:
-                if (message) showPlayerInfo(getString(R.string.best_fit));
-                if (displayAspectRatio < aspectRatio)
-                    displayHeight = displayWidth / aspectRatio;
-                else
-                    displayWidth = displayHeight * aspectRatio;
-                break;
-            case SURFACE_FIT_HORIZONTAL:
-                displayHeight = displayWidth / aspectRatio;
-                if (message) showPlayerInfo(getString(R.string.fit_horizontal));
-                break;
-            case SURFACE_FIT_VERTICAL:
-                displayWidth = displayHeight * aspectRatio;
-                if (message) showPlayerInfo(getString(R.string.fit_vertical));
-                break;
             case SURFACE_FILL:
+                aspectRatio = screenWidth + ":" + screenHeight;
                 if (message) showPlayerInfo(getString(R.string.fill));
                 break;
             case SURFACE_16_9:
+                aspectRatio = "16:9";
                 if (message) showPlayerInfo("16:9");
-                aspectRatio = 16.0 / 9.0;
-                if (displayAspectRatio < aspectRatio)
-                    displayHeight = displayWidth / aspectRatio;
-                else
-                    displayWidth = displayHeight * aspectRatio;
                 break;
             case SURFACE_4_3:
+                aspectRatio = "4:3";
                 if (message) showPlayerInfo("4:3");
-                aspectRatio = 4.0 / 3.0;
-                if (displayAspectRatio < aspectRatio)
-                    displayHeight = displayWidth / aspectRatio;
-                else
-                    displayWidth = displayHeight * aspectRatio;
                 break;
             case SURFACE_ORIGINAL:
+                scale = 1f;
                 if (message) showPlayerInfo(getString(R.string.original_size));
-                displayHeight = mVideoVisibleHeight;
-                displayWidth = visibleWidth;
+                break;
+            case SURFACE_FIT_HORIZONTAL:
+                if (message) showPlayerInfo(getString(R.string.fit_horizontal));
+                break;
+            case SURFACE_FIT_VERTICAL:
+                if (message) showPlayerInfo(getString(R.string.fit_vertical));
+                break;
+            case SURFACE_BEST_FIT:
+            default:
+                if (message) showPlayerInfo(getString(R.string.best_fit));
                 break;
         }
 
-        // set display size
-        int finalWidth = (int) Math.ceil(displayWidth * mVideoWidth / mVideoVisibleWidth);
-        int finalHeight = (int) Math.ceil(displayHeight * mVideoHeight / mVideoVisibleHeight);
+        // Modern LibVLC performs scaling itself. Do not call
+        // SurfaceHolder.setFixedSize here: it destroys and recreates the
+        // SurfaceView, which breaks the first tablet/HDMI handoff.
 
-        SurfaceHolder holder = getVideoSurface().getHolder();
-        holder.setFixedSize(finalWidth, finalHeight);
-
-        ViewGroup.LayoutParams lp = getVideoSurface().getLayoutParams();
-        lp.width = finalWidth;
-        lp.height = finalHeight;
-        getVideoSurface().setLayoutParams(lp);
-        getVideoSurface().invalidate();
+        // The direct IVLCVout path used by this legacy UI does not create
+        // LibVLC's VideoHelper, so setVideoScale() would be a no-op. Drive the
+        // native scaler directly instead.
+        mMediaPlayer.setAspectRatio(aspectRatio);
+        mMediaPlayer.setScale(scale);
     }
 
     protected void seek(int delta) {
-        if (mMediaPlayer.getLength() <= 0 && !mSeeking) return;
+        if (mMediaPlayer == null || mVlcReleased || getDuration() <= 0) return;
 
-        long position = mMediaPlayer.getTime() + delta;
+        long position = getCurrentTime() + delta;
         if (position < 0) position = 0;
         setCurrentTime(position);
         showOverlay();
         onProgressChanged(getCurrentTime(), getDuration());
-        mLastSub = null;
+        mSubtitleRefreshNeeded = true;
     }
 
     protected void setLastSubtitleCaption(Caption sub) {
         mLastSub = sub;
+        mSubtitleRefreshNeeded = true;
     }
 
     protected void progressSubtitleCaption() {
-        if (mLibVLC != null && mMediaPlayer != null && mMediaPlayer.isPlaying() && mSubs != null) {
-            Collection<Caption> subtitles = mSubs.captions.values();
-            double currentTime = getCurrentTime() - mSubtitleOffset;
-            if (mLastSub != null && currentTime >= mLastSub.start.getMilliseconds() && currentTime <= mLastSub.end.getMilliseconds()) {
-                showTimedCaptionText(mLastSub);
-            } else {
-                for (Caption caption : subtitles) {
-                    if (currentTime >= caption.start.getMilliseconds() && currentTime <= caption.end.getMilliseconds()) {
-                        mLastSub = caption;
-                        showTimedCaptionText(caption);
-                        break;
-                    } else if (currentTime > caption.end.getMilliseconds()) {
-                        showTimedCaptionText(null);
-                    }
-                }
-            }
+        progressSubtitleCaption(getCurrentTime());
+    }
+
+    protected void progressSubtitleCaption(long position) {
+        if (mSubs == null) return;
+        long time = position - mSubtitleOffset;
+        int key = (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, time));
+        Map.Entry<Integer, Caption> entry = mSubs.captions.floorEntry(key);
+        Caption caption = entry != null && time <= entry.getValue().end.getMilliseconds()
+                ? entry.getValue() : null;
+        if (caption != mLastSub || mSubtitleRefreshNeeded) {
+            mLastSub = caption;
+            mSubtitleRefreshNeeded = false;
+            showTimedCaptionText(caption);
         }
     }
 
@@ -584,6 +1058,9 @@ public abstract class BaseVideoPlayerFragment
 
         mCurrentSubsLang = language;
         mCallback.getInfo().setSubtitleLanguage(mCurrentSubsLang);
+        // Do not render an embedded track underneath Popcorn's downloaded
+        // subtitle overlay.
+        selectSubtitleTrack(-1);
 
         if (mCurrentSubsLang.equals(SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
             mSubs = null;
@@ -608,8 +1085,9 @@ public abstract class BaseVideoPlayerFragment
     }
 
     private void loadOrDownloadSubtitle() {
-        if (mMedia == null) throw new NullPointerException("Media is not available");
-        if (mCurrentSubsLang.equals(SubsProvider.SUBTITLE_LANGUAGE_NONE)) return;
+        if (mMedia == null || mCurrentSubsLang == null
+                || mCurrentSubsLang.equals(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+                || providerManager.getCurrentSubsProvider() == null) return;
 
         SubtitleDownloader subtitleDownloader = new SubtitleDownloader(
                 providerManager.getCurrentSubsProvider(),
@@ -639,7 +1117,7 @@ public abstract class BaseVideoPlayerFragment
      * @param sarDen Surface aspect ratio denominator
      */
     @Override
-    public void onNewLayout(
+    public void onNewVideoLayout(
         IVLCVout vlcVout, int width, int height, int visibleWidth, int visibleHeight, int sarNum, int sarDen) {
         if (width * height <= 0) {
             return;
@@ -653,7 +1131,15 @@ public abstract class BaseVideoPlayerFragment
         mSarNum = sarNum;
         mSarDen = sarDen;
 
-        changeSurfaceLayout();
+        // LibVLC can report the video dimensions before Android has completed
+        // the first layout pass. Resize on the UI queue once the view has real
+        // window dimensions.
+        getAttachedVideoSurface().post(new Runnable() {
+            @Override
+            public void run() {
+                changeSurfaceLayout();
+            }
+        });
     }
 
     /**
@@ -668,50 +1154,148 @@ public abstract class BaseVideoPlayerFragment
     @Override
     public void onSurfacesDestroyed(IVLCVout ivlcVout) { }
 
+    /**
+     * Prefer the media's original/native audio track. Torrent files often
+     * expose an English and a Russian dub; the old LibVLC default selected the
+     * first track, which made Russian start automatically.
+     */
+    private void configurePreferredAudioTrack() {
+        if (mAudioTrackConfigured || mMediaPlayer == null || mVlcReleased) {
+            return;
+        }
+
+        MediaPlayer.TrackDescription[] tracks = mMediaPlayer.getAudioTracks();
+        if (tracks == null || tracks.length == 0) {
+            return;
+        }
+
+        int selected = findAudioTrack(tracks, "original");
+        if (mUserSelectedAudioTrack != Integer.MIN_VALUE) {
+            for (MediaPlayer.TrackDescription track : tracks) {
+                if (track.id == mUserSelectedAudioTrack) {
+                    selected = track.id;
+                    break;
+                }
+            }
+        }
+        if (selected < 0) {
+            selected = findAudioTrack(tracks, "english");
+        }
+        if (selected < 0) {
+            // Keep a non-Russian track if the file has another native-language
+            // track without an explicit Original label.
+            for (MediaPlayer.TrackDescription track : tracks) {
+                if (track.id >= 0 && track.name != null && !isRussianTrack(track.name)) {
+                    selected = track.id;
+                    break;
+                }
+            }
+        }
+        if (selected < 0) {
+            for (MediaPlayer.TrackDescription track : tracks) {
+                if (track.id >= 0) {
+                    selected = track.id;
+                    break;
+                }
+            }
+        }
+        if (selected < 0) {
+            return;
+        }
+
+        mAudioTrackConfigured = true;
+        try {
+            mMediaPlayer.setAudioTrack(selected);
+            Timber.d("Selected preferred audio track: " + selected);
+        } catch (IllegalStateException ignored) {
+            mAudioTrackConfigured = false;
+        }
+    }
+
+    private int findAudioTrack(MediaPlayer.TrackDescription[] tracks, String language) {
+        for (MediaPlayer.TrackDescription track : tracks) {
+            if (track.id < 0 || track.name == null) {
+                continue;
+            }
+            String name = track.name.toLowerCase(Locale.ENGLISH);
+            if ("original".equals(language)
+                    && (name.contains("original") || name.contains("native")
+                    || name.contains("default") || name.matches(".*\\b(und|unknown)\\b.*"))) {
+                return track.id;
+            }
+            if ("english".equals(language)
+                    && (name.contains("english") || name.matches(".*\\b(en|eng)\\b.*"))) {
+                return track.id;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isRussianTrack(String name) {
+        String normalized = name.toLowerCase(Locale.ENGLISH);
+        return normalized.contains("russian") || normalized.matches(".*\\b(rus|ru)\\b.*")
+                || normalized.contains("рус");
+    }
+
     @Override
     public void onEvent(MediaPlayer.Event event) {
+        if (mVlcReleased || mMediaPlayer == null) {
+            return;
+        }
         switch (event.type) {
             case MediaPlayer.Event.Playing:
-                getVideoSurface().getHolder().setKeepScreenOn(true);
+                Timber.d("Video playback started");
+                mPlaybackActive = true;
+                getAttachedVideoSurface().getHolder().setKeepScreenOn(true);
+                configurePreferredAudioTrack();
                 mDuration = mMediaPlayer.getLength();
+                applyPendingRouteResume();
                 resumeVideo();
                 setProgressVisible(false);
+                changeSurfaceSize(false);
                 showOverlay();
                 updatePlayPauseState();
                 break;
             case MediaPlayer.Event.Paused:
-                getVideoSurface().getHolder().setKeepScreenOn(false);
+                mPlaybackActive = false;
+                getAttachedVideoSurface().getHolder().setKeepScreenOn(false);
                 saveVideoCurrentTime();
                 updatePlayPauseState();
                 break;
             case MediaPlayer.Event.Stopped:
-                getVideoSurface().getHolder().setKeepScreenOn(false);
+                mPlaybackActive = false;
+                getAttachedVideoSurface().getHolder().setKeepScreenOn(false);
                 updatePlayPauseState();
                 break;
             case MediaPlayer.Event.EndReached:
+                mPlaybackActive = false;
                 endReached();
                 updatePlayPauseState();
                 break;
             case MediaPlayer.Event.EncounteredError:
+                Timber.e("Video playback failed");
+                mPlaybackActive = false;
+                mPendingRouteResumePosition = -1L;
+                Runnable routeReady = mPendingRouteReady;
+                mPendingRouteReady = null;
+                mPendingRoutePauseAfterSeek = false;
+                getAttachedVideoSurface().getHolder().setKeepScreenOn(false);
+                if (routeReady != null) {
+                    routeReady.run();
+                }
                 onErrorEncountered();
                 updatePlayPauseState();
                 break;
             case MediaPlayer.Event.Opening:
+                mPlaybackActive = true;
                 setProgressVisible(true);
-                mDuration = mMediaPlayer.getLength();
-                mMediaPlayer.play();
                 break;
             case MediaPlayer.Event.TimeChanged:
             case MediaPlayer.Event.PositionChanged:
-                onProgressChanged(getCurrentTime(), getDuration());
-                progressSubtitleCaption();
+                // The periodic update reads the native clock at a bounded rate.
+                // Per-event UI and preference writes can overwhelm Android TV.
                 break;
         }
-    }
-
-    @Override
-    public void eventHardwareAccelerationError() {
-        handleHardwareAccelerationError();
     }
 
     private void changeSurfaceLayout() {
@@ -738,10 +1322,9 @@ public abstract class BaseVideoPlayerFragment
 
     @Override
     public void onStreamProgress(Torrent torrent, StreamStatus streamStatus) {
-        int newProgress = (int) ((getDuration() / 100) * streamStatus.progress);
-        if (mStreamerProgress < newProgress) {
-            mStreamerProgress = newProgress;
-        }
+        if (streamStatus == null) return;
+        mBufferedBytes = streamStatus.contiguousBytes;
+        mBufferedFileSize = streamStatus.fileSize;
     }
 
     public interface Callback {
@@ -772,33 +1355,88 @@ public abstract class BaseVideoPlayerFragment
     }
 
     protected void subsClick() {
-        if (mMedia != null && mMedia.subtitles != null) {
-            if (getChildFragmentManager().findFragmentByTag("overlay_fragment") != null) return;
-
-            String[] subsOptions = {
-                    getString(R.string.subtitle_language),
-                    getString(R.string.subtitle_size),
-                    getString(R.string.subtitle_timing)
-            };
-
-            StringArraySelectorDialogFragment.show(getChildFragmentManager(), R.string.subtitle_settings, subsOptions, -1,
-                    new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialog, int position) {
-                            switch (position) {
-                                case 0:
-                                    subsLanguageSettings();
-                                    break;
-                                case 1:
-                                    subsSizeSettings();
-                                    break;
-                                case 2:
-                                    subsTimingSettings();
-                                    break;
-                            }
-                        }
-                    });
+        boolean hasExternalSubtitles = mMedia != null && mMedia.subtitles != null
+                && mMedia.subtitles.size() > 0;
+        MediaPlayer.TrackDescription[] embeddedTracks = getSubtitleTracks();
+        boolean hasEmbeddedSubtitles = embeddedTracks != null && embeddedTracks.length > 0;
+        if (!hasExternalSubtitles && !hasEmbeddedSubtitles) {
+            return;
         }
+        if (getChildFragmentManager().findFragmentByTag("overlay_fragment") != null) return;
+
+        final List<String> subsOptions = new ArrayList<>();
+        final int embeddedOption = hasEmbeddedSubtitles ? subsOptions.size() : -1;
+        if (hasEmbeddedSubtitles) {
+            subsOptions.add(getString(R.string.embedded_subtitle_track));
+        }
+        final int languageOption = hasExternalSubtitles ? subsOptions.size() : -1;
+        if (hasExternalSubtitles) {
+            subsOptions.add(getString(R.string.subtitle_language));
+        }
+        final int sizeOption = subsOptions.size();
+        subsOptions.add(getString(R.string.subtitle_size));
+        final int timingOption = subsOptions.size();
+        subsOptions.add(getString(R.string.subtitle_timing));
+
+        StringArraySelectorDialogFragment.show(
+                getChildFragmentManager(), R.string.subtitle_settings,
+                subsOptions.toArray(new String[subsOptions.size()]), -1,
+                new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int position) {
+                        if (position == embeddedOption) {
+                            showEmbeddedSubtitleTracks();
+                        } else if (position == languageOption) {
+                            subsLanguageSettings();
+                        } else if (position == sizeOption) {
+                            subsSizeSettings();
+                        } else if (position == timingOption) {
+                            subsTimingSettings();
+                        }
+                    }
+                });
+    }
+
+    private void showEmbeddedSubtitleTracks() {
+        final MediaPlayer.TrackDescription[] tracks = getSubtitleTracks();
+        if (tracks == null || tracks.length == 0) {
+            return;
+        }
+
+        String[] names = new String[tracks.length];
+        int selected = 0;
+        int selectedTrack = getSelectedSubtitleTrack();
+        for (int i = 0; i < tracks.length; i++) {
+            if (tracks[i].id == -1) {
+                names[i] = getString(R.string.no_subs);
+            } else {
+                names[i] = tracks[i].name == null || tracks[i].name.length() == 0
+                        ? getString(R.string.subtitle_track_number, i + 1)
+                        : tracks[i].name;
+            }
+            if (tracks[i].id == selectedTrack) {
+                selected = i;
+            }
+        }
+
+        StringArraySelectorDialogFragment.showSingleChoice(
+                getChildFragmentManager(), R.string.embedded_subtitle_track, names, selected,
+                new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int position) {
+                        if (position >= 0 && position < tracks.length
+                                && selectSubtitleTrack(tracks[position].id)) {
+                            mSubs = null;
+                            mCurrentSubsLang = SubsProvider.SUBTITLE_LANGUAGE_NONE;
+                            if (mCallback.getInfo() != null) {
+                                mCallback.getInfo().setSubtitleLanguage(mCurrentSubsLang);
+                            }
+                            showTimedCaptionText(null);
+                            onSubtitleEnabledStateChanged(tracks[position].id != -1);
+                        }
+                        dialog.dismiss();
+                    }
+                });
     }
 
     private void subsLanguageSettings() {
@@ -885,6 +1523,7 @@ public abstract class BaseVideoPlayerFragment
             public void onNewValue(int value) {
                 mSubtitleOffset = value * 60;
                 showTimedCaptionText(null);
+                mSubtitleRefreshNeeded = true;
             }
         });
         dialogFragment.show(getChildFragmentManager(), "overlay_fragment");
@@ -896,6 +1535,8 @@ public abstract class BaseVideoPlayerFragment
     public void onSubtitleDownloadCompleted(boolean isSuccessful, TimedTextObject subtitleFile) {
         onSubtitleEnabledStateChanged(isSuccessful);
         mSubs = subtitleFile;
+        mLastSub = null;
+        mSubtitleRefreshNeeded = true;
     }
 
     private BeamDeviceListener mDeviceListener = new BeamDeviceListener() {

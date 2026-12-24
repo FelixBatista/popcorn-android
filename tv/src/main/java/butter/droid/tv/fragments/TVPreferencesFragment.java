@@ -50,10 +50,10 @@ public class TVPreferencesFragment extends GuidedStepFragment implements Prefere
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
         TVButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
+        super.onCreate(savedInstanceState);
     }
 
     @Override
@@ -90,6 +90,9 @@ public class TVPreferencesFragment extends GuidedStepFragment implements Prefere
             index++;
         }
 
+        actions.add(new GuidedAction.Builder().id(99999L)
+                .title(getString(R.string.tv_recommendations_title))
+                .description(getString(R.string.tv_recommendations_summary)).hasNext(true).build());
         mActions = actions;
 
         super.onCreateActions(actions, savedInstanceState);
@@ -98,6 +101,11 @@ public class TVPreferencesFragment extends GuidedStepFragment implements Prefere
     @Override
     public void onGuidedActionClicked(GuidedAction action) {
         super.onGuidedActionClicked(action);
+        if (action.getId() == 99999L) {
+            startActivity(new android.content.Intent(getActivity(),
+                    butter.droid.tv.activities.TVRecommendationSettingsActivity.class));
+            return;
+        }
         mLastSelectedActionIndex = getSelectedActionPosition();
         mPrefs.get(mLastSelectedActionIndex).onClick();
         setSelectedActionPosition(mLastSelectedActionIndex);

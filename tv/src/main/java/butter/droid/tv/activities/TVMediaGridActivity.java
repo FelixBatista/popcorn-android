@@ -61,7 +61,8 @@ public class TVMediaGridActivity extends TVBaseActivity implements TVMediaGridFr
         TVButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_movie_media_grid);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_movie_media_grid);
 
         mSort = (MediaProvider.Filters.Sort) getIntent().getExtras().getSerializable(EXTRA_SORT);
         mDefOrder = (MediaProvider.Filters.Order) getIntent().getExtras().getSerializable(EXTRA_ORDER);

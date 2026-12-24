@@ -1,0 +1,32 @@
+plugins { id 'com.android.library' }
+
+android {
+    namespace = 'com.github.se_bastiaan.torrentstream'
+    compileSdk = rootProject.ext.compileSdk
+    defaultConfig { minSdk = rootProject.ext.minSdk; targetSdk = rootProject.ext.targetSdk }
+    sourceSets {
+        main {
+            jniLibs.srcDir layout.buildDirectory.dir('generated/torrent-jni')
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+configurations { torrentNatives }
+dependencies {
+    api "org.libtorrent4j:libtorrent4j:${rootProject.ext.torrentVersion}"
+    testImplementation 'junit:junit:4.13.2'
+    ['arm', 'arm64', 'x86', 'x86_64'].each { abi ->
+        torrentNatives("org.libtorrent4j:libtorrent4j-android-${abi}:${rootProject.ext.torrentVersion}") { transitive = false }
+    }
+}
+tasks.register('extractTorrentNatives', Sync) {
+    from { configurations.torrentNatives.collect { zipTree(it) } }
+    include 'lib/**/*.so'
+    eachFile { details -> details.path = details.path.substring('lib/'.length()) }
+    includeEmptyDirs = false
+    into layout.buildDirectory.dir('generated/torrent-jni')
+}
+tasks.named('preBuild').configure { dependsOn 'extractTorrentNatives' }

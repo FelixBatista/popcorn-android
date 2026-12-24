@@ -1,0 +1,13 @@
+<resources>
+    <string name="service_endpoints_save">Save</string>
+    <string name="service_endpoints_title">Online services</string>
+    <string name="service_endpoints_summary">Configure catalog and stream services</string>
+    <string name="service_endpoints_description">These services receive search terms or title identifiers when used. Use services you trust. Leave a field empty to disable it.</string>
+    <string name="service_catalog_label">Cinemeta-compatible catalog URL</string>
+    <string name="service_streams_label">Torrentio-compatible stream URL</string>
+    <string name="service_anime_label">Legacy anime catalog URL (optional)</string>
+    <string name="service_subtitle_key_label">OpenSubtitles API key (optional)</string>
+    <string name="service_endpoints_reset">Restore defaults</string>
+    <string name="service_endpoints_invalid">Enter an HTTPS URL without credentials, query or fragment.</string>
+    <string name="torrent_open_failed">Could not open the torrent file.</string>
+</resources>

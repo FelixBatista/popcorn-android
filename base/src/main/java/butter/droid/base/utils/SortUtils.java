@@ -19,32 +19,55 @@ package butter.droid.base.utils;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class SortUtils {
+
+    private static final Pattern RESOLUTION = Pattern.compile("(?i)(\\d{3,4})p");
 
     public static String[] sortQualities(String[] qualities) {
         Arrays.sort(qualities, new Comparator<String>() {
             @Override
             public int compare(String lhs, String rhs) {
-                if (lhs.contains("p") && rhs.contains("p")) {
-                    int q1 = Integer.parseInt(lhs.substring(lhs.contains("-") ? lhs.indexOf("- ") + 2 : 0, lhs.indexOf('p')));
-                    int q2 = Integer.parseInt(rhs.substring(rhs.contains("-") ? rhs.indexOf("- ") + 2 : 0, rhs.indexOf('p')));
-                    if (q1 < q2) {
-                        return 1;
-                    } else if (q1 < q2) {
-                        return -1;
-                    } else {
-                        return 0;
-                    }
+                if (lhs == rhs) {
+                    return 0;
                 }
-
-                if(lhs.equals("3D"))
+                if (lhs == null) {
                     return 1;
-
-                return 0;
+                }
+                if (rhs == null) {
+                    return -1;
+                }
+                Integer q1 = resolution(lhs);
+                Integer q2 = resolution(rhs);
+                if (q1 != null && q2 != null) {
+                    return q2.compareTo(q1);
+                }
+                if (q1 != null) {
+                    return -1;
+                }
+                if (q2 != null) {
+                    return 1;
+                }
+                if (lhs.equals("3D") && !rhs.equals("3D")) {
+                    return 1;
+                }
+                if (rhs.equals("3D") && !lhs.equals("3D")) {
+                    return -1;
+                }
+                return lhs.compareToIgnoreCase(rhs);
             }
         });
         return qualities;
+    }
+
+    private static Integer resolution(String quality) {
+        if (quality == null) {
+            return null;
+        }
+        Matcher matcher = RESOLUTION.matcher(quality);
+        return matcher.find() ? Integer.valueOf(matcher.group(1)) : null;
     }
 
 }

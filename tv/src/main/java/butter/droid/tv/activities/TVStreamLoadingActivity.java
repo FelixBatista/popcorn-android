@@ -54,7 +54,7 @@ public class TVStreamLoadingActivity extends TVBaseActivity implements BaseStrea
 	public static Intent startActivity(Activity activity, StreamInfo info, Show show) {
 		Intent i = new Intent(activity, TVStreamLoadingActivity.class);
 		i.putExtra(EXTRA_STREAM_INFO, info);
-		i.putExtra(EXTRA_SHOW_INFO, show);
+		i.putExtra(EXTRA_SHOW_INFO, show == null ? null : show.forPlayback());
 		activity.startActivity(i);
 		return i;
 	}
@@ -78,7 +78,8 @@ public class TVStreamLoadingActivity extends TVBaseActivity implements BaseStrea
 				.getComponent()
 				.inject(this);
 
-		super.onCreate(savedInstanceState, R.layout.activity_streamloading);
+		super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_streamloading);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
 		if (!getIntent().hasExtra(EXTRA_STREAM_INFO)) finish();

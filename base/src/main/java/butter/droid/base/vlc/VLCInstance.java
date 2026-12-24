@@ -32,32 +32,17 @@ import timber.log.Timber;
 
 public class VLCInstance {
 
-    private static LibVLC sLibVLC = null;
-
-    /** A set of utility functions for the VLC application */
-    public synchronized static LibVLC get(Context context) throws IllegalStateException {
-        if (sLibVLC == null) {
-            if(!VLCUtil.hasCompatibleCPU(context)) {
-                Timber.e(VLCUtil.getErrorMsg());
-                throw new IllegalStateException("LibVLC initialisation failed: " + VLCUtil.getErrorMsg());
-            }
-
-            String chroma = PrefUtils.get(context, Prefs.PIXEL_FORMAT, "");
-            sLibVLC = new LibVLC(VLCOptions.getLibOptions(context, true, "UTF-8", true, chroma, BuildConfig.DEBUG));
+    /** Creates a player-owned instance. The caller releases it with its MediaPlayer. */
+    public static LibVLC get(Context context) throws IllegalStateException {
+        Context app = context.getApplicationContext();
+        if (!VLCUtil.hasCompatibleCPU(app)) {
+            throw new IllegalStateException("LibVLC initialization failed: " + VLCUtil.getErrorMsg());
         }
-        return sLibVLC;
+        String chroma = PrefUtils.get(app, Prefs.PIXEL_FORMAT, "");
+        return new LibVLC(app, VLCOptions.getLibOptions(app, true, "UTF-8", true, chroma, false));
     }
 
-    public static synchronized void restart(Context context) throws IllegalStateException {
-        if (sLibVLC != null) {
-            sLibVLC.release();
-            String chroma = PrefUtils.get(context, Prefs.PIXEL_FORMAT, "");
-            sLibVLC = new LibVLC(VLCOptions.getLibOptions(context, true, "UTF-8", true, chroma, BuildConfig.DEBUG));
-        }
+    public static boolean hasCompatibleCPU(Context context) {
+        return VLCUtil.hasCompatibleCPU(context.getApplicationContext());
     }
-
-    public static synchronized boolean hasCompatibleCPU(Context context) {
-        return !(sLibVLC == null && !VLCUtil.hasCompatibleCPU(context));
-    }
-
 }

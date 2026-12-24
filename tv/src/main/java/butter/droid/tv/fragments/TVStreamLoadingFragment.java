@@ -65,7 +65,6 @@ import butter.droid.tv.utils.BackgroundUpdater;
 import butterknife.BindView;
 import butterknife.ButterKnife;
 import butterknife.OnClick;
-import timber.log.Timber;
 
 public class TVStreamLoadingFragment extends BaseStreamLoadingFragment {
 
@@ -120,10 +119,9 @@ public class TVStreamLoadingFragment extends BaseStreamLoadingFragment {
 		ThreadUtils.runOnUiThread(new Runnable() {
 			@Override
 			public void run() {
-                Timber.d("DEBXX: " + status.toString());
 				progressIndicator.setIndeterminate(false);
-				progressIndicator.setProgress(Math.round(status.progress));
-                mPrimaryTextView.setText(getString(R.string.buffer_progress_percent, Math.round(status.progress)));
+				progressIndicator.setProgress(Math.round(status.bufferProgress));
+                mPrimaryTextView.setText(getString(R.string.buffer_progress_percent, Math.round(status.bufferProgress)));
 
 				if (status.downloadSpeed / 1024 < 1000) {
                     mSecondaryTextView.setText(getString(R.string.download_speed_kb, df.format(status.downloadSpeed / 1024)));

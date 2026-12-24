@@ -25,14 +25,20 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import butter.droid.base.BuildConfig;
 import butter.droid.base.ButterApplication;
 import butter.droid.base.R;
 import butter.droid.base.manager.updater.DhtManager;
+import butter.droid.base.providers.media.models.Episode;
 import butter.droid.base.providers.media.models.Genre;
 import butter.droid.base.providers.media.models.Media;
+import butter.droid.base.providers.media.models.Show;
 import butter.droid.base.providers.media.response.TVDetailsReponse;
 import butter.droid.base.providers.media.response.TVResponse;
 import butter.droid.base.providers.media.response.models.shows.ShowDetails;
@@ -41,8 +47,190 @@ import okhttp3.OkHttpClient;
 
 public class TVProvider extends MediaProvider {
 
+    private final CinemetaProvider cinemetaProvider;
+    private final TorrentioProvider torrentioProvider;
+
     public TVProvider(Context context, OkHttpClient client, ObjectMapper mapper, DhtManager dhtManager, @Nullable SubsProvider subsProvider) {
         super(context, client, mapper, dhtManager, subsProvider, BuildConfig.TV_URLS, "shows/", "show/", 0);
+        cinemetaProvider = new CinemetaProvider(context, client, mapper);
+        torrentioProvider = new TorrentioProvider(context, client, mapper);
+    }
+
+    @Override
+    public void getList(final ArrayList<Media> existingList, final Filters filters, final Callback callback) {
+        cinemetaProvider.getCatalog(false, filters, new CinemetaProvider.Callback() {
+            @Override
+            public void onSuccess(ArrayList<Media> items) {
+                ArrayList<Media> result = existingList == null ? new ArrayList<Media>() : new ArrayList<>(existingList);
+                result.addAll(items);
+                callback.onSuccess(filters, result);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                callback.onFailure(e);
+            }
+        });
+    }
+
+    @Override
+    public void getDetail(final ArrayList<Media> currentList, final Integer index, final Callback callback) {
+        getDetail(currentList, index, callback, true);
+    }
+
+    /**
+     * Loads mobile show metadata without resolving every episode through
+     * Torrentio. The selected episode is enriched only when its dialog opens.
+     */
+    public void getDetailMetadata(final ArrayList<Media> currentList, final Integer index,
+                                  final Callback callback) {
+        getDetail(currentList, index, callback, false);
+    }
+
+    private void getDetail(final ArrayList<Media> currentList, final Integer index,
+                           final Callback callback, final boolean enrichAllEpisodes) {
+        if (currentList == null || index == null || index < 0 || index >= currentList.size()) {
+            callback.onFailure(new IOException("Invalid show detail selection"));
+            return;
+        }
+        cinemetaProvider.getShow(currentList.get(index).videoId, new CinemetaProvider.Callback() {
+            @Override
+            public void onSuccess(ArrayList<Media> items) {
+                if (enrichAllEpisodes) {
+                    enrichDetails(items, callback);
+                } else {
+                    callback.onSuccess(null, items);
+                }
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                callback.onFailure(e);
+            }
+        });
+    }
+
+    public void getEpisodeStreams(final Show show, final Episode episode,
+                                  final EpisodeStreamsCallback callback) {
+        if (show == null || episode == null || show.imdbId == null || show.imdbId.isEmpty()
+                || episode.season <= 0 || episode.episode <= 0) {
+            callback.onFailure(new IOException("Missing episode stream identity"));
+            return;
+        }
+        torrentioProvider.getEpisodeStreams(show.imdbId, episode.season, episode.episode,
+                new TorrentioProvider.Callback() {
+                    @Override
+                    public void onSuccess(List<TorrentioProvider.Stream> streams) {
+                        Map<String, Media.Torrent> torrents = new LinkedHashMap<>();
+                        for (TorrentioProvider.Stream stream : streams) {
+                            torrents.put(stream.getQuality(), stream.getTorrent());
+                        }
+                        if (torrents.isEmpty()) {
+                            callback.onFailure(new IOException("Torrentio returned no episode streams"));
+                            return;
+                        }
+                        episode.torrents.clear();
+                        episode.torrents.putAll(torrents);
+                        callback.onSuccess(torrents);
+                    }
+
+                    @Override
+                    public void onFailure(Exception e) {
+                        callback.onFailure(e);
+                    }
+                });
+    }
+
+    public interface EpisodeStreamsCallback {
+        void onSuccess(Map<String, Media.Torrent> streams);
+
+        void onFailure(Exception e);
+    }
+
+    @Override
+    public void cancel() {
+        super.cancel();
+        cinemetaProvider.cancel();
+        torrentioProvider.cancel();
+    }
+
+    @Override
+    protected void enrichDetails(final ArrayList<Media> formattedData, final Callback callback) {
+        if (formattedData.isEmpty() || !(formattedData.get(0) instanceof Show)) {
+            super.enrichDetails(formattedData, callback);
+            return;
+        }
+
+        final Show show = (Show) formattedData.get(0);
+        final List<Episode> episodes = new ArrayList<>();
+        for (Episode episode : show.episodes) {
+            if (episode.season > 0 && episode.episode > 0) {
+                episodes.add(episode);
+            }
+        }
+        if (show.imdbId == null || show.imdbId.isEmpty() || episodes.isEmpty()) {
+            super.enrichDetails(formattedData, callback);
+            return;
+        }
+
+        final AtomicInteger remaining = new AtomicInteger(episodes.size());
+        final AtomicInteger nextEpisode = new AtomicInteger(0);
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        // Large shows can have hundreds of episodes. Limit requests so one
+        // detail view cannot overwhelm Torrentio or OkHttp's dispatcher.
+        int workers = Math.min(4, episodes.size());
+        for (int i = 0; i < workers; i++) {
+            enrichNextEpisode(show, episodes, formattedData, callback, remaining, nextEpisode, completed);
+        }
+    }
+
+    private void enrichNextEpisode(final Show show, final List<Episode> episodes,
+                                   final ArrayList<Media> formattedData, final Callback callback,
+                                   final AtomicInteger remaining, final AtomicInteger nextEpisode,
+                                   final AtomicBoolean completed) {
+        int index = nextEpisode.getAndIncrement();
+        if (index >= episodes.size()) {
+            return;
+        }
+        final Episode episode = episodes.get(index);
+        torrentioProvider.getEpisodeStreams(show.imdbId, episode.season, episode.episode,
+                new TorrentioProvider.Callback() {
+                    @Override
+                    public void onSuccess(List<TorrentioProvider.Stream> streams) {
+                        try {
+                            Map<String, Media.Torrent> torrents = new LinkedHashMap<>();
+                            for (TorrentioProvider.Stream stream : streams) {
+                                torrents.put(stream.getQuality(), stream.getTorrent());
+                            }
+                            if (!torrents.isEmpty()) {
+                                episode.torrents.clear();
+                                episode.torrents.putAll(torrents);
+                            }
+                        } finally {
+                            finishEpisodeEnrichment(show, episodes, formattedData, callback,
+                                    remaining, nextEpisode, completed);
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(Exception e) {
+                        finishEpisodeEnrichment(show, episodes, formattedData, callback,
+                                remaining, nextEpisode, completed);
+                    }
+                });
+    }
+
+    private void finishEpisodeEnrichment(Show show, List<Episode> episodes,
+                                         ArrayList<Media> formattedData, Callback callback,
+                                         AtomicInteger remaining, AtomicInteger nextEpisode,
+                                         AtomicBoolean completed) {
+        if (remaining.decrementAndGet() == 0) {
+            if (completed.compareAndSet(false, true)) {
+                callback.onSuccess(null, formattedData);
+            }
+            return;
+        }
+        enrichNextEpisode(show, episodes, formattedData, callback, remaining, nextEpisode, completed);
     }
 
     @Override
@@ -76,37 +264,6 @@ public class TVProvider extends MediaProvider {
 
     @Override
     public List<Genre> getGenres() {
-        List<Genre> returnList = new ArrayList<>();
-        returnList.add(new Genre("all", R.string.genre_all));
-        returnList.add(new Genre("action", R.string.genre_action));
-        returnList.add(new Genre("adventure", R.string.genre_adventure));
-        returnList.add(new Genre("animation", R.string.genre_animation));
-        returnList.add(new Genre("comedy", R.string.genre_comedy));
-        returnList.add(new Genre("crime", R.string.genre_crime));
-        returnList.add(new Genre("disaster", R.string.genre_disaster));
-        returnList.add(new Genre("documentary", R.string.genre_documentary));
-        returnList.add(new Genre("drama", R.string.genre_drama));
-        returnList.add(new Genre("eastern", R.string.genre_eastern));
-        returnList.add(new Genre("family", R.string.genre_family));
-        returnList.add(new Genre("fantasy", R.string.genre_fantasy));
-        returnList.add(new Genre("fan-film", R.string.genre_fan_film));
-        returnList.add(new Genre("film-noir", R.string.genre_film_noir));
-        returnList.add(new Genre("history", R.string.genre_history));
-        returnList.add(new Genre("holiday", R.string.genre_holiday));
-        returnList.add(new Genre("horror", R.string.genre_horror));
-        returnList.add(new Genre("indie", R.string.genre_indie));
-        returnList.add(new Genre("music", R.string.genre_music));
-        returnList.add(new Genre("mystery", R.string.genre_mystery));
-        returnList.add(new Genre("road", R.string.genre_road));
-        returnList.add(new Genre("romance", R.string.genre_romance));
-        returnList.add(new Genre("science-fiction", R.string.genre_sci_fi));
-        returnList.add(new Genre("short", R.string.genre_short));
-        returnList.add(new Genre("sports", R.string.genre_sport));
-        returnList.add(new Genre("suspense", R.string.genre_suspense));
-        returnList.add(new Genre("thriller", R.string.genre_thriller));
-        returnList.add(new Genre("tv-movie", R.string.genre_tv_movie));
-        returnList.add(new Genre("war", R.string.genre_war));
-        returnList.add(new Genre("western", R.string.genre_western));
-        return returnList;
+        return CinemetaProvider.genres(false);
     }
 }

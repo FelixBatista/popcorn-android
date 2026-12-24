@@ -17,8 +17,6 @@
 
 package butter.droid.tv.fragments;
 
-import android.content.Intent;
-import android.net.Uri;
 import android.os.Bundle;
 
 import androidx.fragment.app.Fragment;
@@ -108,9 +106,14 @@ public class TVMovieDetailsFragment extends TVBaseDetailsFragment implements Med
 			String content_language = PrefUtils.get(getActivity(), Prefs.CONTENT_LOCALE, language);
 			String locale = LocaleUtils.toLocale(content_language).getLanguage();
 
-			List<String> qualities = new ArrayList<>(movie.torrents.get(locale).keySet());
+			List<String> qualities;
+			if (movie.torrents != null && movie.torrents.size() > 0) {
+				qualities = new ArrayList<>(movie.torrents.get(locale).keySet());
+			} else {
+				qualities = new ArrayList<>(1);
+			}
 
-			if (movie.trailer != null) {
+			if (movie.trailer != null && !movie.trailer.isEmpty()) {
 				addAction(new TrailerAction(qualities.size() + 1, getResources().getString(R.string.watch),
 						getResources().getString(R.string.trailer)));
 			}
@@ -152,11 +155,9 @@ public class TVMovieDetailsFragment extends TVBaseDetailsFragment implements Med
         } else if(a instanceof TrailerAction) {
             Movie movie = getMovieItem();
 			if (!youTubeManager.isYouTubeUrl(movie.trailer)) {
-				TVVideoPlayerActivity.startActivity(getActivity(), new StreamInfo(movie, null, null, null, null, movie.trailer));
+				TVVideoPlayerActivity.startActivity(getActivity(), StreamInfo.forVideo(movie, movie.trailer));
             } else {
-				Intent trailerIntent = new Intent(Intent.ACTION_VIEW);
-				trailerIntent.setData(Uri.parse(movie.trailer));
-				startActivity(trailerIntent);
+				youTubeManager.openVideo(getActivity(), movie.trailer);
             }
         }
 	}

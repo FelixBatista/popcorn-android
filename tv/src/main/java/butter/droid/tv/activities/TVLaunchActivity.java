@@ -17,39 +17,22 @@
 
 package butter.droid.tv.activities;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import androidx.annotation.NonNull;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
 
 import butter.droid.base.content.preferences.Prefs;
 import butter.droid.base.torrent.StreamInfo;
+import butter.droid.base.torrent.TorrentSourceResolver;
 import butter.droid.base.utils.PrefUtils;
-import butter.droid.tv.service.RecommendationService;
+import butter.droid.tv.service.RecommendationScheduler;
 
 public class TVLaunchActivity extends Activity {
-
-	private static final int PERMISSIONS_REQUEST = 1232;
 
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
-
-		Intent recommendationIntent = new Intent(this, RecommendationService.class);
-		startService(recommendationIntent);
-
-		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-			ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.WRITE_EXTERNAL_STORAGE}, PERMISSIONS_REQUEST);
-			return;
-		}
 
 		proceedCreate();
 	}
@@ -60,34 +43,20 @@ public class TVLaunchActivity extends Activity {
 		if (firstRun) {
 			//run the welcome wizard
 			TVWelcomeActivity.startActivity(this);
+            finish();
 		} else {
+            RecommendationScheduler.scheduleIfEnabled(this);
 			String action = getIntent().getAction();
 			Uri data = getIntent().getData();
 			if (action != null && action.equals(Intent.ACTION_VIEW) && data != null) {
-				String streamUrl = data.toString();
-				try {
-					streamUrl = URLDecoder.decode(streamUrl, "utf-8");
-					TVStreamLoadingActivity.startActivity(this, new StreamInfo(streamUrl));
-					finish();
-					return;
-				} catch (UnsupportedEncodingException e) {
-					e.printStackTrace();
-				}
+            TorrentSourceResolver.resolve(this, data, location -> {
+                TVStreamLoadingActivity.startActivity(this, new StreamInfo(location));
+                finish();
+            });
+				return;
 			}
 			TVMainActivity.startActivity(this);
-		}
-	}
-
-	@Override
-	public void onRequestPermissionsResult(int requestCode, @NonNull String permissions[], @NonNull int[] grantResults) {
-		switch (requestCode) {
-			case PERMISSIONS_REQUEST: {
-				if (grantResults.length == 2 && grantResults[0] == PackageManager.PERMISSION_GRANTED && grantResults[1] == PackageManager.PERMISSION_GRANTED) {
-					proceedCreate();
-				} else {
-					finish();
-				}
-			}
+            finish();
 		}
 	}
 

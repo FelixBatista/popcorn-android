@@ -36,9 +36,7 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.Toast;
 
-import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -64,11 +62,6 @@ import butter.droid.tv.activities.TVVideoPlayerActivity;
 import butter.droid.tv.presenters.MediaCardPresenter;
 import butter.droid.tv.presenters.MorePresenter;
 import butter.droid.tv.utils.BackgroundUpdater;
-import hugo.weaving.DebugLog;
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.Response;
-
 /*
  * Main class to show BrowseFragment with header and rows of videos
  */
@@ -133,7 +126,11 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
     @Override
     public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item, RowPresenter.ViewHolder rowViewHolder, Row row) {
         mSelectedRow = mRowsAdapter.indexOf(row);
-
+        if (mSelectedRow == 0 || mSelectedRow == 2) {
+            providerManager.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_MOVIE);
+        } else if (mSelectedRow == 1 || mSelectedRow == 3) {
+            providerManager.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_SHOW);
+        }
         if (item instanceof MediaCardPresenter.MediaCardItem) {
             MediaCardPresenter.MediaCardItem overviewItem = (MediaCardPresenter.MediaCardItem) item;
             if (overviewItem.isLoading()) return;
@@ -159,7 +156,6 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
 
         providerManager.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW)
                 .getList(null, showsFilter, new MediaProvider.Callback() {
-            @DebugLog
             @Override
             public void onSuccess(MediaProvider.Filters filters, ArrayList<Media> items) {
                 final List<MediaCardPresenter.MediaCardItem> list = MediaCardPresenter.convertMediaToOverview(items);
@@ -174,8 +170,6 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
                 if(mSelectedRow == 1)
                     mBackgroundUpdater.updateBackgroundAsync(items.get(0).headerImage);
             }
-
-            @DebugLog
             @Override
             public void onFailure(Exception e) {
                 e.printStackTrace();
@@ -194,7 +188,6 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
 
         providerManager.getMediaProvider(ProviderManager.PROVIDER_TYPE_MOVIE)
                 .getList(null, movieFilters, new MediaProvider.Callback() {
-            @DebugLog
             @Override
             public void onSuccess(MediaProvider.Filters filters, ArrayList<Media> items) {
                 final List<MediaCardPresenter.MediaCardItem> list = MediaCardPresenter.convertMediaToOverview(items);
@@ -209,8 +202,6 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
                 if(mSelectedRow == 0)
                     mBackgroundUpdater.updateBackgroundAsync(items.get(0).headerImage);
             }
-
-            @DebugLog
             @Override
             public void onFailure(Exception e) {
                 e.printStackTrace();
@@ -388,29 +379,19 @@ public class TVOverviewFragment extends BrowseFragment implements OnItemViewClic
                                     media.videoId = "dialogtestvideo";
                                     media.title = "User input test video";
 
-                                    TVVideoPlayerActivity.startActivity(getActivity(), new StreamInfo(media, null, null, null, null, location), 0);
+                                    TVVideoPlayerActivity.startActivity(getActivity(),
+                                            StreamInfo.forVideo(media, dialogInput.getText().toString().trim()), 0);
                                 }
                             });
                     builder.show();
+                    return;
                 }
 
                 final Movie media = new Movie();
                 media.videoId = "bigbucksbunny";
                 media.title = file_types[index];
-                media.subtitles = new HashMap<>();
-                media.subtitles.put("en", "http://sv244.cf/bbb-subs.srt");
-
-                providerManager.getCurrentSubsProvider().download(media, "en", new Callback() {
-                    @Override
-                    public void onFailure(Call call, IOException e) {
-                        TVVideoPlayerActivity.startActivity(getActivity(), new StreamInfo(media, null, null, null, null, location));
-                    }
-
-                    @Override
-                    public void onResponse(Call call, Response response) throws IOException {
-                        TVVideoPlayerActivity.startActivity(getActivity(), new StreamInfo(media, null, null, null, null, location));
-                    }
-                });
+                // The former hard-coded subtitle mirror is retired.
+                TVVideoPlayerActivity.startActivity(getActivity(), StreamInfo.forVideo(media, location));
             }
         });
 

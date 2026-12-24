@@ -57,8 +57,9 @@ public class StorageUtils extends Compatibility {
 
         File[] fs = ContextCompat.getExternalFilesDirs(context, null);
         for (int i=0;i< fs.length;i++) {
-            String element = fs[i].getParent();
-            mMounts.add(element);
+            if (fs[i] != null) {
+                mMounts.add(fs[i].getAbsolutePath());
+            }
         }
 
         List<String> mountHash = new ArrayList<>(10);
@@ -90,7 +91,7 @@ public class StorageUtils extends Compatibility {
         mMounts.clear();
 
         if (map.isEmpty()) {
-            map.put(SD_CARD, Environment.getExternalStorageDirectory());
+            map.put(SD_CARD, context.getFilesDir());
         }
         return map;
     }
@@ -159,11 +160,17 @@ public class StorageUtils extends Compatibility {
      * @return Ideal file location for caching
      */
     public static File getIdealCacheDirectory(Context context) {
-        Map<String, File> dirs = getAllStorageLocations(context);
-        if (dirs.containsKey(EXTERNAL_SD_CARD)) {
-            return dirs.get(EXTERNAL_SD_CARD);
-        }
-        return dirs.get(SD_CARD);
+        File external = context.getExternalCacheDir();
+        return external != null ? external : context.getCacheDir();
+    }
+
+    /** App-specific storage remains writable under Android scoped storage. */
+    public static File getDownloadDirectory(Context context) {
+        File base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (base == null) base = context.getFilesDir();
+        File directory = new File(base, "Popcorntime");
+        if (!directory.isDirectory()) directory.mkdirs();
+        return directory;
     }
 
     public static String getInternalSdCardPath(){

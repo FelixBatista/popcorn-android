@@ -50,13 +50,12 @@ import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment;
 import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.utils.FragmentUtil;
 import butter.droid.base.utils.PixelUtils;
+import butter.droid.base.utils.PlaybackResumeStore;
 import butter.droid.base.utils.ThreadUtils;
 import butter.droid.base.utils.VersionUtils;
 import butterknife.BindView;
 import butterknife.ButterKnife;
 import butterknife.OnClick;
-import hugo.weaving.DebugLog;
-
 public class StreamLoadingFragment extends BaseStreamLoadingFragment {
 
     private Context mContext;
@@ -229,16 +228,35 @@ public class StreamLoadingFragment extends BaseStreamLoadingFragment {
     }
 
     @Override
-    @DebugLog
     protected void startPlayerActivity(String location, int resumePosition) {
         if (!FragmentUtil.isNotAdded(this) && !mPlayerStarted) {
             mStreamInfo.setVideoLocation(location);
+            // BaseStreamLoadingFragment historically passed zero here, which
+            // discarded a valid per-item resume offset before VideoPlayerActivity
+            // could apply it. Prefer the durable item-specific position.
+            long playerResumePosition = PlaybackResumeStore.get(mContext, mStreamInfo);
+            if (playerResumePosition <= 0L) {
+                playerResumePosition = resumePosition;
+            }
             if (BeamManager.getInstance(mContext).isConnected()) {
-                BeamPlayerActivity.startActivity(mContext, mStreamInfo, resumePosition);
+                BeamPlayerActivity.startActivity(mContext, mStreamInfo, playerResumePosition);
+            } else if (DefaultPlayer.hasExternalDisplay(mContext)) {
+                // The internal LibVLC player owns a real Presentation surface
+                // on HDMI. Sending VLC to the tablet instead only mirrors its
+                // 16:10 window onto the TV and causes the visible edge offset.
+                VideoPlayerActivity.startActivity(mContext, mStreamInfo, playerResumePosition);
             } else {
-                mPlayingExternal = DefaultPlayer.start(mStreamInfo.getMedia(), mStreamInfo.getSubtitleLanguage(), location);
-                if (!mPlayingExternal) {
-                    VideoPlayerActivity.startActivity(mContext, mStreamInfo, resumePosition);
+                // Respect the player chosen in Preferences. The embedded
+                // player is the fallback when no external player is selected
+                // or the chosen app cannot handle this stream.
+                android.content.Intent externalIntent = DefaultPlayer.createIntent(mStreamInfo, location);
+                mPlayingExternal = DefaultPlayer.start(externalIntent);
+                if (mPlayingExternal) {
+                    // The torrent notification becomes the reliable resume
+                    // entry point when the selected external player is hidden.
+                    setExternalPlayerIntent(externalIntent);
+                } else {
+                    VideoPlayerActivity.startActivity(mContext, mStreamInfo, playerResumePosition);
                 }
             }
 
@@ -252,6 +270,10 @@ public class StreamLoadingFragment extends BaseStreamLoadingFragment {
 
     @OnClick(R.id.startexternal_button)
     public void externalClick(View v) {
-        DefaultPlayer.start(mStreamInfo.getMedia(), mStreamInfo.getSubtitleLanguage(), mStreamInfo.getVideoLocation());
+        android.content.Intent externalIntent = DefaultPlayer.createIntent(
+                mStreamInfo, mStreamInfo.getVideoLocation());
+        if (DefaultPlayer.start(externalIntent)) {
+            setExternalPlayerIntent(externalIntent);
+        }
     }
 }

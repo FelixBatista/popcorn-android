@@ -1,126 +1,70 @@
-<h1 align="center">
-  <br>
-  <a href="https://popcorntime.app"><img src="https://avatars2.githubusercontent.com/u/7267937?s=200" alt="Popcorn Time" width="200"></a>
-  <br>
-  Popcorn Time
-  <br>
-  <br>
-</h1>
+# Popcorn Time para Android e Android TV
 
-<h4 align="center">A multi-platform, free software BitTorrent client that includes an integrated media player.</h4>
+Projeto de modernização do cliente Android de código aberto [popcorn-time-ru/popcorn-android](https://github.com/popcorn-time-ru/popcorn-android), com partes aproveitadas do [fork de rajaiitp](https://github.com/rajaiitp/popcorntime). Esta versão é uma adaptação independente e ainda precisa de validação em aparelhos físicos antes de uma distribuição pública.
 
-<p align="center">
-  <a href="https://github.com/popcorn-official/popcorn-android/releases/latest"><img src="https://img.shields.io/github/v/release/popcorn-official/popcorn-android?color=brightgreen&label=latest%20release"></a>
-  <a href="https://github.com/popcorn-official/popcorn-android/releases/latest"><img src="https://img.shields.io/github/release-date/popcorn-official/popcorn-android?label="></a>
-  <a href="https://github.com/popcorn-official/popcorn-android/compare/master...development"><img src="https://img.shields.io/github/commits-since/popcorn-official/popcorn-android/latest?label=commits%20since"></a>
-  <a href="https://github.com/popcorn-official/popcorn-android/commit/development"><img src="https://img.shields.io/github/last-commit/popcorn-official/popcorn-android?label=latest%20commit"></a>
-  <a href="https://github.com/popcorn-official/popcorn-android/actions"><img src="https://img.shields.io/github/actions/workflow/status/popcorn-official/popcorn-android/build.yml?branch=development&label=latest%20build"></a>
-  <a href="https://david-dm.org/popcorn-official/popcorn-android"><img src="https://img.shields.io/david/popcorn-official/popcorn-android?label=deps"></a><br>
-  <a href="https://popcorntime.app"><img src="https://img.shields.io/website?down_color=red&down_message=offline&label=popcorntime.app&up_color=brightgreen&up_message=online&url=https%3A%2F%2Fpopcorntime.app"></a>
-  <a href="https://www.reddit.com/r/PopCornTimeApp"><img src="https://img.shields.io/reddit/subreddit-subscribers/PopCornTimeApp?color=e84722&label=reddit&style=flat"></a>
-  <a href="https://discuss.popcorntime.app"><img src="https://img.shields.io/website?down_color=red&down_message=offline&label=forum&up_color=brightgreen&up_message=online&url=https%3A%2F%2Fdiscuss.popcorntime.app"></a>
-  <a href="https://github.com/popcorn-official/popcorn-desktop/wiki/"><img src="https://img.shields.io/website?down_color=red&down_message=offline&label=wiki&up_color=brightgreen&up_message=online&url=https%3A%2F%2Fgithub.com%2Fpopcorn-official%2Fpopcorn-desktop%2Fwiki%2F"></a>
-  <a href="https://github.com/popcorn-official/popcorn-desktop/wiki/FAQ"><img src="https://img.shields.io/website?down_color=red&down_message=offline&label=faq&up_color=brightgreen&up_message=online&url=https%3A%2F%2Fgithub.com%2Fpopcorn-official%2Fpopcorn-desktop%2Fwiki%2FFAQ"></a>
+## Aplicativos
 
-<h4 align="center">Visit the project's website at <a href="https://popcorntime.app">popcorntime.app</a></h4>
+- `mobile` contém a interface para celulares e tablets.
+- `tv` contém a interface Android TV com navegação pelo controle remoto e entrada no launcher de TV. É destinada a Mi Box e Xiaomi TV Box com Android TV ou Google TV.
+- `base` reúne catálogo, busca, reprodução, legendas e downloads.
+- `stream-server` e `stream-torrent` contêm cópias adaptadas dos submódulos de streaming e integram o libtorrent4j.
 
-***
+Os APKs universais incluem bibliotecas para ARM de 32 e 64 bits, x86 e x86_64. O Android mínimo é 5.0 (API 21), com alvo de compilação 36 e alvo de execução 35.
 
-## Build Instructions ##
+## Preparar o ambiente
 
-The [gradle build system](http://tools.android.com/tech-docs/new-build-system/user-guide) will fetch all dependencies and generate
-files you need to build the project. You first need to generate the
-local.properties (replace YOUR_SDK_DIR by your actual android sdk dir)
-file:
+Instale Git, JDK 17 e o Android SDK com a plataforma `android-36` e as ferramentas de compilação `35.0.0`. Configure `ANDROID_HOME` para o diretório do SDK ou indique-o em `local.properties`.
 
-    $ echo "sdk.dir=YOUR_SDK_DIR" > local.properties
+O código necessário dos antigos submódulos está incluído nos módulos de streaming. Os submódulos originais são opcionais e servem para consultar as revisões de origem.
 
-You can now sync, build and install the project:
+```bash
+./gradlew :base:testDebugUnitTest :mobile:assembleDebug :tv:assembleDebug
+```
 
-    $ ./gradlew assembleDebug # assemble the debug .apk
-    $ ./gradlew installDebug  # install the debug .apk if you have an
-                              # emulator or an Android device connected
+No Windows, use `gradlew.bat` no lugar de `./gradlew`. O wrapper baixa a versão fixada do Gradle e verifica sua soma SHA-256.
 
-You can use [Android Studio](http://developer.android.com/sdk/installing/studio.html) by importing the project as a Gradle project.
+## Instalar
 
-## Directory structure ##
+Os builds de depuração são assinados automaticamente com a chave de depuração. Com um dispositivo autorizado no ADB, execute o comando correspondente.
 
-    `|-- base                            # base module (contains providers and streamer)
-     |    |-- build.gradle               # base build script
-     |    `-- src
-     |          |-- main
-     |                |-- assets         # base module assets
-     |                |-- java           # base module java code
-     |                `-- res            # base module resources
-    `|-- mobile                          # mobile module (smartphone/tablet application)
-     |    |-- build.gradle               # mobile build script
-     |    `-- src
-     |          |-- main
-     |                |-- java           # mobile module java code
-     |                `-- res            # mobile module resources
-    `|-- tv                              # tv module (Android TV application)
-     |    |-- build.gradle               # tv build script
-     |    `-- src
-     |          |-- main
-     |                |-- java           # tv module java code
-     |                `-- res            # tv module resources
-    `|-- vlc                             # vlc module (VLC mediaplayer library)
-     |    |-- build.gradle               # vlc module build script
-     |    `-- src
-     |          |-- main
-     |                |-- jniLibs        # native LibVLC libraries
-     |                |-- java           # LibVLC Java code
-    `|-- connectsdk                      # connectsdk module
-          |-- build.gradle               # connectsdk build script
-          `-- src
-          |     |-- java                 # connectsdk module java code
-          `-- core
-          |     |-- src                  # connectsdk module core java code
-          `-- modules
-                |-- google_cast
-                      |-- src            # connectsdk module google cast java code
-                |-- firetv
-                      |-- src            # connectsdk module google cast java code
+```bash
+adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
+adb install -r tv/build/outputs/apk/debug/tv-debug.apk
+```
 
+Para testar na Mi Box com Android de 32 bits, gere a versão otimizada.
 
-## Getting Involved
-Want to report a bug, request a feature, contribute to or translate Popcorn Time?  
-Check out our in-depth guide to [Contributing to Popcorn Time](CONTRIBUTING.md#contributing-to-popcorn-time). We need all the help we can get!  
-You can also join our [community](README.md#community) to keep up-to-date and meet other developers.  
+```bash
+./gradlew -PtvAbi=armeabi-v7a :tv:assembleOptimized
+adb install -r tv/build/outputs/apk/optimized/tv-optimized.apk
+```
 
+Essa variante usa a chave de depuração para atualizar a instalação de teste com o identificador `org.popcorntime.android.modern.tv.dev`. Ela desativa a depuração do aplicativo e mantém as otimizações do Android habilitadas. Omita `-PtvAbi` para incluir todas as arquiteturas.
 
-<a name="community"></a>
-## Community
-Keep track of Popcorn Time development and community activity.
-  * Read and contribute to the official [Popcorn Time Wiki](https://github.com/popcorn-official/popcorn-desktop/wiki/).
-  * Join in discussions on the [Popcorn Time Forum](https://discuss.popcorntime.app) and [r/PopCornTimeApp](https://www.reddit.com/r/PopcornTimeApp).
+Na TV, habilite as opções de desenvolvedor e a depuração ADB conforme o modelo. Conecte o dispositivo pelo ADB antes de instalar. Também é possível transferir o APK da TV e instalá-lo por um gerenciador de arquivos autorizado pelo aparelho.
 
+Para gerar as versões de distribuição, execute `./gradlew :mobile:assembleRelease :tv:assembleRelease`. Os arquivos em `mobile/build/outputs/apk/release/` e `tv/build/outputs/apk/release/` saem sem assinatura. Configure a chave de assinatura da sua organização antes de distribuir ou atualizar uma instalação de produção.
 
-## Versioning
-For transparency and insight into our release cycle, and for striving to maintain backward compatibility, Popcorn Time will be maintained according to the [Semantic Versioning](http://semver.org/) guidelines as much as possible.
+## Serviços online
 
-Releases will be numbered with the following format:
+Em **Configurações**, abra **Serviços online** para configurar o catálogo compatível com Stremio, o resolvedor de streams compatível com Torrentio e, opcionalmente, o catálogo de anime legado. Um campo de URL vazio desativa o respectivo serviço. O padrão usa Cinemeta para metadados e um serviço público compatível com Torrentio para localizar streams. A disponibilidade depende de serviços externos e pode mudar. A busca e os identificadores de títulos são enviados aos serviços configurados.
 
-`<major>.<minor>.<patch>-<build>`
+Os streams de episódios são consultados quando o episódio é selecionado. Trailers do YouTube são abertos no aplicativo ou navegador disponível no aparelho.
 
-Constructed with the following guidelines:
+As legendas usam a API REST do OpenSubtitles. Informe sua chave de consumidor nas configurações para habilitá-las. A chave fica nas preferências privadas do aplicativo sem criptografia adicional. A cópia de segurança automática do aplicativo está desativada.
 
-* A new *major* release indicates a large change where backward compatibility is broken.
-* A new *minor* release indicates a normal change that maintains backward compatibility.
-* A new *patch* release indicates a bugfix or small change which does not affect compatibility.
-* A new *build* release indicates this is a pre-release of the version.
+A transferência por torrent pode compartilhar dados com outros participantes e expor seu endereço IP. Use apenas conteúdo para o qual você tenha autorização e verifique as regras aplicáveis na sua região.
 
+## Validação e limites
 
-***
+As recomendações por notificação na TV podem ser ativadas nas configurações. A exibição depende do suporte do launcher e da permissão de notificações.
 
-If you distribute a copy or make a fork of the project, you have to credit this project as the source.
+Os testes unitários cobrem a validação de endpoints, a montagem de URLs do catálogo, a leitura das respostas de legendas e o cálculo do trecho contínuo disponível do vídeo. A interface de celular foi exercitada em emulador Android 35, e a de TV em emulador Android TV 36 com controle direcional. A versão otimizada foi testada em uma Xiaomi Mi Box física com torrents locais de vídeo H.264 1080p e HEVC de 10 bits em 4K. A disponibilidade de decodificadores e a velocidade da rede variam entre aparelhos. O fluxo de legendas com uma chave real ainda precisa ser validado.
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+A integração com libtorrent preserva os rastreadores e os dados de arquivos v2. O servidor usa o tamanho informado pelos metadados durante a reprodução.
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+Ainda existem avisos de APIs deprecadas em partes herdadas, sobretudo na interface e nas bibliotecas antigas. Eles podem ser examinados com `./gradlew :mobile:lintDebug :tv:lintDebug`. O projeto mantém as integrações antigas necessárias à compatibilidade enquanto essas partes são migradas gradualmente.
 
-You should have received a copy of the GNU General Public License along with this program.  If not, see http://www.gnu.org/licenses/.
+## Licenças
 
-***
-
-Copyright © 2022 Popcorn Time Project - Released under the [GPL v3 license](LICENSE.txt).
+O código principal é distribuído sob GPLv3, conforme `LICENSE.txt`. Os submódulos e bibliotecas têm suas próprias licenças. Consulte `NOTICE.md` e os avisos nos respectivos projetos antes de redistribuir.

@@ -73,7 +73,12 @@ public class BeamPlayerActivity extends ButterBaseActivity implements VideoPlaye
                 .getComponent()
                 .inject(this);
 
-        super.onCreate(savedInstanceState, R.layout.activity_beamplayer);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_beamplayer);
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() { showExitDialog(); }
+        });
 
         setShowCasting(true);
 
@@ -115,10 +120,6 @@ public class BeamPlayerActivity extends ButterBaseActivity implements VideoPlaye
         return super.onOptionsItemSelected(item);
     }
 
-    @Override
-    public void onBackPressed() {
-        showExitDialog();
-    }
 
     private void showExitDialog() {
         OptionDialogFragment.show(getSupportFragmentManager(), getString(R.string.leave_videoplayer_title), String.format(getString(R.string.leave_videoplayer_message), mTitle), getString(android.R.string.yes), getString(android.R.string.no), new OptionDialogFragment.Listener() {

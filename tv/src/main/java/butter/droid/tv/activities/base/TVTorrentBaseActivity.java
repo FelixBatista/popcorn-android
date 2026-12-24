@@ -42,11 +42,16 @@ public abstract class TVTorrentBaseActivity
 
     protected Handler mHandler;
     protected TorrentService mService;
+    private boolean mServiceBound;
 
-    protected void onCreate(Bundle savedInstanceState, int layoutId) {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
         String language = PrefUtils.get(this, Prefs.LOCALE, ButterApplication.getSystemLanguage());
         LocaleUtils.setCurrent(this, LocaleUtils.toLocale(language));
         super.onCreate(savedInstanceState);
+    }
+
+    protected void initializeLayout(int layoutId) {
         setContentView(layoutId);
         ButterKnife.bind(this);
         mHandler = new Handler(getMainLooper());
@@ -55,16 +60,23 @@ public abstract class TVTorrentBaseActivity
     @Override
     protected void onResume() {
         super.onResume();
-        TorrentService.bindHere(this, this);
+        if (!mServiceBound) {
+            TorrentService.bindHere(this, this);
+            mServiceBound = true;
+        }
     }
 
     @Override
     protected void onPause() {
-        super.onPause();
-        if (null != mService) {
+        if (mService != null) {
             mService.removeListener(this);
-            unbindService(this);
         }
+        if (mServiceBound) {
+            unbindService(this);
+            mServiceBound = false;
+        }
+        mService = null;
+        super.onPause();
     }
 
     @Override
@@ -92,9 +104,14 @@ public abstract class TVTorrentBaseActivity
 
     @Override
     public void onServiceDisconnected(ComponentName name) {
-        mService.removeListener(this);
-        mService = null;
+        if (mService != null) {
+            mService.removeListener(this);
+        }
+        // Give subclasses a valid reference for their own listener cleanup,
+        // then clear it once to avoid disconnect races.
         onTorrentServiceDisconnected();
+        mService = null;
+        mServiceBound = false;
     }
 
     public void onTorrentServiceConnected() {

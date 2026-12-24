@@ -1,82 +1,50 @@
-apply plugin: 'com.android.application'
-apply plugin: 'hugo'
-apply plugin: 'com.github.ben-manes.versions'
+plugins { id 'com.android.application' }
 
 android {
-    compileSdkVersion rootProject.ext.compileSdk
-    def buildNumber = (System.getenv("BUILD_NUMBER") ?: 1) as int
-
+    namespace = 'butter.droid.tv'
+    buildFeatures { buildConfig = true }
+    compileSdk = rootProject.ext.compileSdk
     defaultConfig {
-        applicationId "pct.droid.tv"
-        minSdkVersion 21
-        targetSdkVersion rootProject.ext.targetSdk
-        versionCode buildNumber
-        versionName "0.3.6"
-        multiDexEnabled true
-    }
-
-    signingConfigs {
-        mainConfig {
-            keyAlias System.getenv("S_ALIAS").toString() ?: ""
-            keyPassword System.getenv("S_KEYPASS").toString() ?: ""
-            storeFile System.getenv("S_KEYSTORE").toString() ? file(System.getenv("S_KEYSTORE").toString()) : file("")
-            storePassword System.getenv("S_KEYPASS").toString() ?: ""
+        applicationId = 'org.popcorntime.android.modern.tv'
+        minSdk = rootProject.ext.minSdk
+        targetSdk = rootProject.ext.targetSdk
+        versionCode = 1
+        versionName = '0.3.6-modern'
+        multiDexEnabled = true
+        def tvAbi = providers.gradleProperty('tvAbi').orNull
+        if (tvAbi != null) {
+            if (!(tvAbi in ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'])) {
+                throw new GradleException("Unsupported TV ABI: " + tvAbi)
+            }
+            ndk { abiFilters.add(tvAbi) }
         }
     }
-
     buildTypes {
-        release {
-            signingConfig signingConfigs.mainConfig
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-        }
-        debug {
-            versionNameSuffix ("#" + (buildNumber == 0 ? "local" : buildNumber).toString())
-            applicationIdSuffix ".dev"
-        }
-    }
-
-    flavorDimensions 'platform'
-    productFlavors {
-        arm {
-            dimension 'platform'
-            ndk {
-                abiFilters "arm64-v8a", "armeabi-v7a"
-            }
-        }
-        x86 {
-            dimension 'platform'
-            ndk {
-                abiFilters "x86", "x86_64"
-            }
+        debug { applicationIdSuffix = '.dev' }
+        release { minifyEnabled = false }
+        optimized {
+            initWith release
+            applicationIdSuffix = '.dev'
+            versionNameSuffix = '-optimized'
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+            debuggable false
         }
     }
-
-    lintOptions {
-        abortOnError false
-    }
-
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
-
-    project.ext.versionCodes = ["arm": 3, "x86": 5]
+    lint { abortOnError = true }
+    packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] } }
 }
 
-//./gradlew dependencyUpdates -Drevision=release
 dependencies {
     implementation project(':base')
-
-    implementation 'androidx.annotation:annotation:1.1.0'
-    implementation 'androidx.palette:palette:1.0.0'
     implementation 'androidx.leanback:leanback:1.0.0'
-    implementation "com.squareup.picasso:picasso:${rootProject.ext.picassoVersion}"
-    implementation "com.jakewharton:butterknife:${rootProject.ext.butterknifeVersion}"
+    implementation 'androidx.work:work-runtime:2.9.1'
     implementation 'de.greenrobot:eventbus:2.4.1'
-
     annotationProcessor "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
     annotationProcessor "com.jakewharton:butterknife-compiler:${rootProject.ext.butterknifeVersion}"
     compileOnly "javax.annotation:javax.annotation-api:${rootProject.ext.javaxAnnotationVersion}"
-    annotationProcessor "javax.annotation:javax.annotation-api:${rootProject.ext.javaxAnnotationVersion}"
 }

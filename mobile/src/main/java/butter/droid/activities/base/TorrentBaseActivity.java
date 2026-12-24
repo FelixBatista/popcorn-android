@@ -41,10 +41,14 @@ public abstract class TorrentBaseActivity extends AppCompatActivity implements T
     protected Handler mHandler;
     protected TorrentService mService;
 
-    protected void onCreate(Bundle savedInstanceState, int layoutId) {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
         String language = PrefUtils.get(this, Prefs.LOCALE, ButterApplication.getSystemLanguage());
         LocaleUtils.setCurrent(this, LocaleUtils.toLocale(language));
         super.onCreate(savedInstanceState);
+    }
+
+    protected void initializeLayout(int layoutId) {
         setContentView(layoutId);
         ButterKnife.bind(this);
         ButterKnife.setDebug(true);
@@ -116,9 +120,13 @@ public abstract class TorrentBaseActivity extends AppCompatActivity implements T
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
-            mService.removeListener(TorrentBaseActivity.this);
-            mService = null;
+            if (mService != null) {
+                mService.removeListener(TorrentBaseActivity.this);
+            }
+            // Let subclasses release listeners while the service reference is
+            // still valid, then clear it exactly once.
             onTorrentServiceDisconnected();
+            mService = null;
         }
     };
 

@@ -32,6 +32,7 @@ import android.media.session.PlaybackState;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import android.text.Html;
@@ -88,6 +89,11 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
     private boolean mMediaSessionMetadataApplied = false;
     private Handler mDisplayHandler;
     private MediaSession mMediaSession;
+    private long mLastSessionUpdate = -1;
+    private long mLastSessionPosition;
+    private boolean mLastSessionPlaying;
+    private int mLastBufferedProgress = -1;
+    private Target mMetadataTarget;
     private StreamInfo mStreamInfo;
 
     @Override
@@ -144,8 +150,11 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (!isMediaSessionActive() && mMediaSession != null) {
+        mMetadataTarget = null;
+        if (mMediaSession != null) {
+            mMediaSession.setActive(false);
             mMediaSession.release();
+            mMediaSession = null;
         }
     }
 
@@ -184,20 +193,24 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
 
     @Override
     protected void updatePlayPauseState() {
+        boolean playing = isPlaybackActive();
         EventBus.getDefault().post(new ToggleSubtitleEvent(mIsSubtitleEnabled));
-        EventBus.getDefault().post(new UpdatePlaybackStateEvent(isPlaying()));
+        EventBus.getDefault().post(new UpdatePlaybackStateEvent(playing));
+        updateSessionState(playing, getCurrentTime());
+    }
 
-        if (mMediaSession != null) {
-            PlaybackState.Builder builder = new PlaybackState.Builder();
-            builder.setActions(isPlaying()
-                ? PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PAUSE
-                : PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PLAY);
-            builder.setState(
-                isPlaying() ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                getCurrentTime(),
-                1.0f);
-            mMediaSession.setPlaybackState(builder.build());
-        }
+    private void updateSessionState(boolean playing, long position) {
+        if (mMediaSession == null) return;
+        PlaybackState.Builder builder = new PlaybackState.Builder();
+        builder.setActions(PlaybackState.ACTION_PLAY_PAUSE |
+                PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE |
+                PlaybackState.ACTION_SEEK_TO);
+        builder.setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                Math.max(0L, position), playing ? 1.0f : 0.0f);
+        mMediaSession.setPlaybackState(builder.build());
+        mLastSessionUpdate = SystemClock.elapsedRealtime();
+        mLastSessionPosition = position;
+        mLastSessionPlaying = playing;
     }
 
     @Override
@@ -251,31 +264,27 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
     @Override
     protected void onProgressChanged(long currentTime, long duration) {
         EventBus.getDefault().post(new PlaybackProgressChangedEvent(currentTime, duration));
-
-        if (mMediaSession != null && duration > 0) {
-            PlaybackState.Builder builder = new PlaybackState.Builder();
-            builder.setActions(isPlaying()
-                ? PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PAUSE
-                : PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PLAY);
-            builder.setState(
-                isPlaying()
-                    ? PlaybackState.STATE_PLAYING
-                    : PlaybackState.STATE_PAUSED,
-                getCurrentTime(),
-                1.0f);
-            mMediaSession.setPlaybackState(builder.build());
-
-            if (!mMediaSessionMetadataApplied) {
-                setupMediaMetadata();
+        publishBufferedProgress();
+        if (mMediaSession != null) {
+            long now = SystemClock.elapsedRealtime();
+            boolean playing = isPlaybackActive();
+            long expected = mLastSessionPosition + (playing ? now - mLastSessionUpdate : 0);
+            if (mLastSessionUpdate < 0 || playing != mLastSessionPlaying
+                    || now - mLastSessionUpdate >= 5000 || Math.abs(currentTime - expected) > 1500) {
+                updateSessionState(playing, currentTime);
             }
+            if (duration > 0 && !mMediaSessionMetadataApplied) setupMediaMetadata();
         }
     }
 
     @Override
     public void onPlaybackEndReached() {
         EventBus.getDefault().post(new UpdatePlaybackStateEvent(false));
-        mMediaSession.setActive(false);
-        mMediaSession.release();
+        if (mMediaSession != null) {
+            mMediaSession.setActive(false);
+            mMediaSession.release();
+            mMediaSession = null;
+        }
     }
 
     @Override
@@ -284,12 +293,23 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
     @Override
     public void onStreamProgress(Torrent torrent, StreamStatus streamStatus) {
         super.onStreamProgress(torrent, streamStatus);
-        EventBus.getDefault().post(new StreamProgressChangedEvent(getStreamerProgress()));
+        publishBufferedProgress();
+    }
+
+    private void publishBufferedProgress() {
+        int buffered = getStreamerProgress();
+        if (buffered != mLastBufferedProgress) {
+            mLastBufferedProgress = buffered;
+            EventBus.getDefault().post(new StreamProgressChangedEvent(buffered));
+        }
     }
 
     @Override
     public void onStreamError(Torrent torrent, Exception e) {
-        showErrorDialog(getString(R.string.torrent_failed), e.getMessage());
+        Activity activity = getActivity();
+        if (!isAdded() || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        showErrorDialog(getString(R.string.torrent_failed),
+                e == null ? getString(R.string.encountered_error) : e.getMessage());
     }
 
     private void showErrorDialog(String title, String message) {
@@ -333,7 +353,7 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
 
     @SuppressWarnings("unused")
     public void onEventMainThread(StartPlaybackEvent event) {
-        togglePlayPause();
+        if (!isPlaybackActive()) togglePlayPause();
 
         if (mMediaSession != null) {
             PlaybackState.Builder builder = new PlaybackState.Builder();
@@ -345,7 +365,7 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
 
     @SuppressWarnings("unused")
     public void onEventMainThread(PausePlaybackEvent event) {
-        togglePlayPause();
+        if (isPlaybackActive()) pause();
 
         if (mMediaSession != null) {
             PlaybackState.Builder builder = new PlaybackState.Builder();
@@ -394,9 +414,8 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
     }
 
     private void setupMediaMetadata() {
-        mMediaSessionMetadataApplied = false;
-        if(mStreamInfo.getMedia() == null)
-            return;
+        mMediaSessionMetadataApplied = true;
+        if (mMediaSession == null || mStreamInfo == null || mStreamInfo.getMedia() == null) return;
 
         final MediaMetadata.Builder metadataBuilder = new MediaMetadata.Builder();
         metadataBuilder.putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mStreamInfo.getMedia().videoId);
@@ -415,27 +434,27 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
         if (imageUrl != null && !imageUrl.equals("")) {
             metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, imageUrl);
             metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, imageUrl);
-            Picasso.get().load(imageUrl).into(new Target() {
+            mMediaSession.setMetadata(metadataBuilder.build());
+            mMetadataTarget = new Target() {
                 @Override
                 public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
                     metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap);
-                    mMediaSession.setMetadata(metadataBuilder.build());
-                    mMediaSessionMetadataApplied = true;
+                    if (mMediaSession != null) mMediaSession.setMetadata(metadataBuilder.build());
+                    mMetadataTarget = null;
                 }
 
                 @Override
                 public void onBitmapFailed(Exception exc, Drawable errorDrawable) {
-                    mMediaSession.setMetadata(metadataBuilder.build());
-                    mMediaSessionMetadataApplied = true;
+                    if (mMediaSession != null) mMediaSession.setMetadata(metadataBuilder.build());
+                    mMetadataTarget = null;
                 }
 
                 @Override
                 public void onPrepareLoad(Drawable placeHolderDrawable) { }
-            });
-        }
-        else {
+            };
+            Picasso.get().load(imageUrl).into(mMetadataTarget);
+        } else {
             mMediaSession.setMetadata(metadataBuilder.build());
-            mMediaSessionMetadataApplied = true;
         }
     }
 
@@ -465,13 +484,18 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
         }
 
         @Override
+        public void onSeekTo(long position) {
+            seekTo(position);
+        }
+
+        @Override
         public void onFastForward() {
             EventBus.getDefault().post(new SeekForwardEvent());
         }
 
         @Override
         public void onRewind() {
-            EventBus.getDefault().post(new SeekForwardEvent());
+            EventBus.getDefault().post(new SeekBackwardEvent());
         }
 
         @Override
@@ -490,24 +514,27 @@ public class TVVideoPlayerFragment extends BaseVideoPlayerFragment {
 
         @Override
         public boolean onMediaButtonEvent(@NonNull Intent intent) {
-            if (!intent.getAction().equals(Intent.ACTION_MEDIA_BUTTON)) return false;
-            KeyEvent keyEvent = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-            if (keyEvent.getAction() == KeyEvent.ACTION_DOWN) return false;
-
-            if (keyEvent.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PAUSE) {
-                EventBus.getDefault().post(new PausePlaybackEvent());
-                return true;
+            if (!Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) {
+                return super.onMediaButtonEvent(intent);
             }
-            if (keyEvent.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                if (isPlaying()) {
-                    EventBus.getDefault().post(new PausePlaybackEvent());
-                } else {
-                    EventBus.getDefault().post(new StartPlaybackEvent());
-                }
-                return true;
+            KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+            if (event == null) return false;
+            int key = event.getKeyCode();
+            if (key != KeyEvent.KEYCODE_MEDIA_PLAY && key != KeyEvent.KEYCODE_MEDIA_PAUSE
+                    && key != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    && key != KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                    && key != KeyEvent.KEYCODE_MEDIA_REWIND) {
+                return super.onMediaButtonEvent(intent);
             }
-
-            return false;
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (key == KeyEvent.KEYCODE_MEDIA_PLAY) onPlay();
+                else if (key == KeyEvent.KEYCODE_MEDIA_PAUSE) onPause();
+                else if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) onFastForward();
+                else if (key == KeyEvent.KEYCODE_MEDIA_REWIND) onRewind();
+                else if (isPlaybackActive()) onPause();
+                else onPlay();
+            }
+            return true;
         }
     }
 }

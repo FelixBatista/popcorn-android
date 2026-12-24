@@ -67,7 +67,8 @@ public class TVMediaDetailActivity extends TVBaseActivity implements TVMovieDeta
         TVButterApplication.getAppContext()
                 .getComponent()
                 .inject(this);
-        super.onCreate(savedInstanceState, R.layout.activity_media_details);
+        super.onCreate(savedInstanceState);
+        initializeLayout(R.layout.activity_media_details);
 
         mBackgroundUpdater.initialise(this, R.color.black);
         Media media = getIntent().getParcelableExtra(EXTRA_ITEM);

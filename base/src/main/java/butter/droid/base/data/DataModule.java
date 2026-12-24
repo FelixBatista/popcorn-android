@@ -49,9 +49,7 @@ public class DataModule {
     @Singleton
     public Cache provideCache(Context context) {
         int cacheSize = 10 * 1024 * 1024;
-        File cacheLocation = new File(
-                PrefUtils.get(context, Prefs.STORAGE_LOCATION, StorageUtils.getIdealCacheDirectory(context)
-                        .toString()));
+        File cacheLocation = new File(context.getCacheDir(), "http");
         cacheLocation.mkdirs();
 
         return new Cache(cacheLocation, cacheSize);

@@ -1,7 +1,8 @@
 package butter.droid.base.subs;
 
 import android.content.Context;
-import android.os.AsyncTask;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.annotation.NonNull;
 
 import java.io.File;
@@ -9,8 +10,13 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
+import butter.droid.base.providers.media.models.Episode;
 import butter.droid.base.providers.media.models.Media;
+import butter.droid.base.providers.media.models.Movie;
 import butter.droid.base.providers.subs.SubsProvider;
 import butter.droid.base.torrent.StreamInfo;
 import butter.droid.base.utils.FileUtils;
@@ -20,6 +26,7 @@ import okhttp3.Response;
 
 public class SubtitleDownloader {
 
+    private static final ExecutorService PARSER = Executors.newSingleThreadExecutor();
     private final SubsProvider subsProvider;
     private final Media media;
     private final WeakReference<Context> contextReference;
@@ -41,6 +48,31 @@ public class SubtitleDownloader {
     public void downloadSubtitle() {
         if (listenerReference == null) throw new IllegalArgumentException("listener must not null. Call setSubtitleDownloaderListener() to sets one");
         if (contextReference.get() == null) return;
+        if (media.subtitles == null || !media.subtitles.containsKey(subtitleLanguage)) {
+            if (!subsProvider.isAvailable()) {
+                onSubtitleDownloadFailed();
+                return;
+            }
+            SubsProvider.Callback lookup = new SubsProvider.Callback() {
+                @Override public void onSuccess(Map<String, String> subtitles) {
+                    if (subtitles == null || !subtitles.containsKey(subtitleLanguage)) {
+                        onSubtitleDownloadFailed();
+                        return;
+                    }
+                    media.subtitles = subtitles;
+                    downloadResolvedSubtitle();
+                }
+                @Override public void onFailure(Exception error) { onSubtitleDownloadFailed(); }
+            };
+            if (media instanceof Movie) subsProvider.getList((Movie) media, lookup);
+            else if (media instanceof Episode) subsProvider.getList((Episode) media, lookup);
+            else onSubtitleDownloadFailed();
+            return;
+        }
+        downloadResolvedSubtitle();
+    }
+
+    private void downloadResolvedSubtitle() {
         subsProvider.download(media, subtitleLanguage, new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
@@ -57,9 +89,22 @@ public class SubtitleDownloader {
     public void parseSubtitle(@NonNull File subtitleFile) {
         if (listenerReference == null) throw new IllegalArgumentException("listener must not null. Call setSubtitleDownloaderListener() to sets one");
         if (listenerReference.get() == null) return;
-        ISubtitleDownloaderListener listener = listenerReference.get();
-        SubtitleParseTask task = new SubtitleParseTask(subtitleLanguage, listener);
-        task.execute(subtitleFile);
+        final WeakReference<ISubtitleDownloaderListener> listener = listenerReference;
+        final String language = subtitleLanguage;
+        PARSER.execute(() -> {
+            TimedTextObject result = null;
+            try (FileInputStream input = new FileInputStream(subtitleFile)) {
+                result = new FormatSRT().parseFile(subtitleFile.toString(),
+                        FileUtils.inputstreamToCharsetString(input, language).split("\n"));
+            } catch (IOException | RuntimeException ignored) {
+                // Report a failed parse to the listener on the main thread.
+            }
+            final TimedTextObject parsed = result;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                ISubtitleDownloaderListener target = listener.get();
+                if (target != null) target.onSubtitleDownloadCompleted(parsed != null, parsed);
+            });
+        });
     }
 
     public void setSubtitleDownloaderListener(ISubtitleDownloaderListener listener) {
@@ -75,7 +120,7 @@ public class SubtitleDownloader {
 
         File subtitleFile = new File(
                 SubsProvider.getStorageLocation(context),
-                media.videoId + "-" + language + ".srt");
+                SubsProvider.subtitleFileName(media, language) + ".srt");
 
         if (subtitleFile.exists()) return subtitleFile;
         throw new FileNotFoundException("Subtitle file does not exists");
@@ -85,19 +130,15 @@ public class SubtitleDownloader {
      * Invoked when subtitle download finished successfully.
      */
     private void onSubtitleDownloadSuccess() {
-        if (contextReference.get() == null) return;
-        if (listenerReference.get() == null) return;
+        if (contextReference.get() == null || listenerReference == null
+                || listenerReference.get() == null) return;
 
         Context context = contextReference.get();
-        ISubtitleDownloaderListener listener = listenerReference.get();
-
         try {
             File subtitleFile = getDownloadedSubtitleFile(context, media, subtitleLanguage);
-            SubtitleParseTask task = new SubtitleParseTask(subtitleLanguage, listener);
-            task.execute(subtitleFile);
+            parseSubtitle(subtitleFile);
         } catch (FileNotFoundException e) {
-            e.printStackTrace();
-            listener.onSubtitleDownloadCompleted(false, null);
+            onSubtitleDownloadFailed();
         }
     }
 
@@ -106,66 +147,10 @@ public class SubtitleDownloader {
      */
     private void onSubtitleDownloadFailed() {
         subtitleLanguage = SubsProvider.SUBTITLE_LANGUAGE_NONE;
-        if (listenerReference.get() == null) return;
-        ISubtitleDownloaderListener listener = listenerReference.get();
-        listener.onSubtitleDownloadCompleted(false, null);
-    }
-
-    private class SubtitleParseTask extends AsyncTask<File, TimedTextObject, TimedTextObject> {
-        String subtitleLanguage;
-        WeakReference<ISubtitleDownloaderListener> listenerReference;
-
-        public SubtitleParseTask(String language, ISubtitleDownloaderListener listener) {
-            subtitleLanguage = language;
-            listenerReference = new WeakReference<>(listener);
-        }
-
-        @Override
-        protected TimedTextObject doInBackground(File... files) {
-            for (File file : files) {
-                try {
-                    TimedTextObject text = parseAsTimedTextObject(file);
-                    publishProgress(text);
-                }
-                catch (FileNotFoundException e) {
-                    if (e.getMessage().contains("EBUSY")) {
-                        try {
-                            TimedTextObject text = parseAsTimedTextObject(file);
-                            publishProgress(text);
-                        } catch (IOException e1) {
-                            e1.printStackTrace();
-                            return null;
-                        }
-                    }
-                    e.printStackTrace();
-                }
-                catch (IOException e) {
-                    e.printStackTrace();
-                    return null;
-                }
-            }
-            return null;
-        }
-
-        @Override
-        protected void onProgressUpdate(TimedTextObject... values) {
-            super.onProgressUpdate(values);
-            for (TimedTextObject timedTextObject : values ) {
-                if (listenerReference.get() == null) break;
-                listenerReference.get().onSubtitleDownloadCompleted(true, timedTextObject);
-            }
-        }
-
-        private TimedTextObject parseAsTimedTextObject(File file) throws IOException {
-            FileInputStream fileInputStream = new FileInputStream(file);
-            FormatSRT formatSRT = new FormatSRT();
-            TimedTextObject result = formatSRT.parseFile(
-                    file.toString(),
-                    FileUtils.inputstreamToCharsetString(
-                            fileInputStream,
-                            subtitleLanguage).split("\n"));
-            return result;
-        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            ISubtitleDownloaderListener listener = listenerReference == null ? null : listenerReference.get();
+            if (listener != null) listener.onSubtitleDownloadCompleted(false, null);
+        });
     }
 
     public interface ISubtitleDownloaderListener {

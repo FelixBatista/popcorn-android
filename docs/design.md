@@ -25,7 +25,7 @@ A variante otimizada usa o sufixo `.dev` por padrão. Para atualizar uma instala
 
 ```bash
 ./gradlew -PtvAbi=armeabi-v7a -PtvOptimizedApplicationIdSuffix=.dev.quality :tv:assembleOptimized
-adb -s SERIAL install -r tv/build/outputs/apk/optimized/tv-optimized.apk
+adb -s SERIAL install --no-incremental --no-streaming -r tv/build/outputs/apk/optimized/tv-optimized.apk
 ```
 
 O Android exige que o certificado corresponda ao da instalação existente. A opção `-r` mantém os dados do aplicativo.

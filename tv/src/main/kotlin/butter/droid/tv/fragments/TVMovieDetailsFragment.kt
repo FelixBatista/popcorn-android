@@ -5,7 +5,6 @@ package butter.droid.tv.fragments
 import android.os.Bundle
 import android.widget.Toast
 import androidx.fragment.app.Fragment
-import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
@@ -26,7 +25,6 @@ import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVStreamLoadingActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
-import butter.droid.tv.presenters.MovieDetailsDescriptionPresenter
 import butter.droid.tv.ui.TVStreamPicker
 import javax.inject.Inject
 
@@ -46,11 +44,7 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
             ?: callback.onFailure(IllegalStateException("Movie provider unavailable"))
     }
 
-    override fun detailPresenter(): AbstractDetailsDescriptionPresenter = MovieDetailsDescriptionPresenter()
-
     override fun onDetailLoaded() {
-        addLibraryActions()
-        addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
         val host = activity ?: return
         val qualities = DefaultQuality.prioritize(host, TVStreamPicker.DEFAULT_QUALITIES) { it }
         qualities.forEachIndexed { index, quality ->
@@ -58,6 +52,8 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
             addAction(WatchAction(index.toLong(), getString(R.string.tv_stream_watch_quality, label), quality))
         }
         addAction(WatchAction(qualities.size.toLong(), getString(R.string.tv_stream_all_sources), null))
+        addLibraryActions()
+        addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
         if (!movie.trailer.isNullOrBlank()) {
             addAction(TrailerAction(qualities.size.toLong() + 1, getString(R.string.watch), getString(R.string.trailer)))
         }

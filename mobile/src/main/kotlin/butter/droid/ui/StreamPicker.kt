@@ -53,7 +53,7 @@ class StreamPicker(
     private val space = root.findViewById<View>(R.id.stream_dropdown_space)
     private val size = root.findViewById<SeekBar>(R.id.stream_size_filter)
     private val sizeLabel = root.findViewById<TextView>(R.id.stream_size_label)
-    private val play = root.findViewById<ImageButton>(R.id.play_button)
+    private val play = root.findViewById<View>(R.id.play_button)
     private var groups: List<StreamOptions.Group> = emptyList()
     private var expanded: String? = null
     private var selected: Choice? = null

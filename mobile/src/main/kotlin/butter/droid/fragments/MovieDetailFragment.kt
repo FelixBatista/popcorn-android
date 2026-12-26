@@ -106,9 +106,12 @@ class MovieDetailFragment : BaseDetailFragment() {
             if (youtube.isYouTubeUrl(url)) youtube.openVideo(context, url)
             else VideoPlayerActivity.startActivity(requireContext(), StreamInfo(current, null, null, "", null, "", url))
         }
-        val play = view.findViewById<ImageButton>(R.id.play_button)
+        val play = view.findViewById<View>(R.id.play_button)
+        play.visibility = View.VISIBLE
         play.setBackgroundResource(R.drawable.cinema_primary_button)
-        play.setColorFilter(androidx.core.content.ContextCompat.getColor(context, R.color.cinema_primary_text))
+        val playColor = androidx.core.content.ContextCompat.getColor(context, R.color.cinema_primary_text)
+        if (play is ImageButton) play.setColorFilter(playColor)
+        if (play is Button) play.setTextColor(playColor)
         val health = view.findViewById<ImageView>(R.id.health)
         val openMagnet = view.findViewById<ImageButton>(R.id.magnet)
         fun streamHealth(torrent: Media.Torrent) =
@@ -189,9 +192,15 @@ class MovieDetailFragment : BaseDetailFragment() {
         choices?.takeIf { it.isNotEmpty() }?.let(streamPicker::setChoices)
         SubtitleSelector(this, view, MobileButterApplication.getAppContext().component.providerManager()) { subtitle = it }.load(current)
         view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).fit().centerCrop().into(it) }
+        view.findViewById<ImageView?>(R.id.detail_poster)?.let { poster ->
+            (current.fullImage?.takeIf(String::isNotBlank) ?: current.image?.takeIf(String::isNotBlank))?.let {
+                Picasso.get().load(it).fit().centerCrop().into(poster)
+            }
+        }
     }
 
     override fun onDestroyView() {
+        view?.findViewById<ImageView>(R.id.detail_poster)?.let { Picasso.get().cancelRequest(it) }
         streamCall?.cancel()
         streamCall = null
         picker = null

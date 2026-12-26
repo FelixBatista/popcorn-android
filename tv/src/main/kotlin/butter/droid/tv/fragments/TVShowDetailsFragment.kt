@@ -4,7 +4,6 @@ package butter.droid.tv.fragments
 
 import android.os.Bundle
 import androidx.fragment.app.Fragment
-import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.HeaderItem
@@ -26,7 +25,6 @@ import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVStreamLoadingActivity
-import butter.droid.tv.presenters.ShowDetailsDescriptionPresenter
 import butter.droid.tv.presenters.showdetail.EpisodeCardPresenter
 import butter.droid.tv.ui.TVStreamPicker
 import butter.droid.tv.utils.TVStreamAccess
@@ -49,12 +47,10 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
         else callback.onFailure(IllegalStateException("Show provider unavailable"))
     }
 
-    override fun detailPresenter(): AbstractDetailsDescriptionPresenter = ShowDetailsDescriptionPresenter()
-
     override fun onDetailLoaded() {
+        if (show.episodes.isNotEmpty()) addAction(Action(1, getString(R.string.tv_browse_episodes)))
         addLibraryActions()
         addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
-        if (show.episodes.isNotEmpty()) addAction(Action(1, getString(R.string.tv_browse_episodes)))
         show.episodes.groupBy { it.season }.toSortedMap(reverseOrder()).forEach { (season, episodes) ->
             val presenter = EpisodeCardPresenter(requireActivity()).apply { setOnClickListener(this@TVShowDetailsFragment) }
             val cards = ArrayObjectAdapter(presenter)

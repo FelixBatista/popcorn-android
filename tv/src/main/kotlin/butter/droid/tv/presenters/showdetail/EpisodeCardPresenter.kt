@@ -2,7 +2,17 @@
 
 package butter.droid.tv.presenters.showdetail
 
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.leanback.widget.BaseCardView
 import androidx.leanback.widget.ImageCardView
@@ -20,13 +30,51 @@ class EpisodeCardPresenter(context: android.content.Context) : Presenter() {
     fun setOnClickListener(listener: Listener) { this.listener = listener }
 
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
-        val card = ImageCardView(parent.context).apply {
+        val card = object : ImageCardView(parent.context) {
+            private val imageBounds = Rect()
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                mainImageView.getDrawingRect(imageBounds)
+                offsetDescendantRectToMyCoords(mainImageView, imageBounds)
+                val density = resources.displayMetrics.density
+                val stroke = density * if (hasFocus()) 3 else 1
+                paint.strokeWidth = stroke
+                paint.color = ContextCompat.getColor(context, if (hasFocus()) R.color.cinema_accent else R.color.tv_poster_border)
+                val half = stroke / 2
+                val radius = density * 12
+                canvas.drawRoundRect(
+                    imageBounds.left + half, imageBounds.top + half,
+                    imageBounds.right - half, imageBounds.bottom - half, radius, radius, paint
+                )
+            }
+        }.apply {
             setCardType(BaseCardView.CARD_TYPE_INFO_UNDER)
             setInfoVisibility(BaseCardView.CARD_REGION_VISIBLE_ALWAYS)
+            setInfoAreaBackgroundColor(Color.TRANSPARENT)
+            background = null
             isFocusable = true
             isFocusableInTouchMode = true
-            setBackgroundColor(ContextCompat.getColor(context, R.color.default_background))
+            onFocusChangeListener = View.OnFocusChangeListener { view, _ -> view.invalidate() }
             setMainImageDimensions(width, height)
+            mainImageView.background = GradientDrawable().apply {
+                setColor(ContextCompat.getColor(parent.context, R.color.cinema_surface))
+                cornerRadius = parent.resources.displayMetrics.density * 12
+            }
+            mainImageView.clipToOutline = true
+            mainImageView.scaleType = ImageView.ScaleType.CENTER_CROP
+            findViewById<TextView>(androidx.leanback.R.id.title_text)?.apply {
+                setTextColor(ContextCompat.getColor(context, R.color.cinema_text))
+                gravity = Gravity.START
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            findViewById<TextView>(androidx.leanback.R.id.content_text)?.apply {
+                setTextColor(ContextCompat.getColor(context, R.color.cinema_secondary))
+                gravity = Gravity.START
+                textSize = 13f
+            }
         }
         return ViewHolder(card)
     }
@@ -37,9 +85,9 @@ class EpisodeCardPresenter(context: android.content.Context) : Presenter() {
         card.titleText = episode.title.orEmpty()
         card.contentText = card.context.getString(R.string.episode_number_format, episode.episode)
         card.setOnClickListener { listener?.onEpisodeClicked(episode) }
-        val fallback = requireNotNull(ContextCompat.getDrawable(card.context, R.drawable.banner))
         Picasso.get().cancelRequest(card.mainImageView)
-        card.setMainImage(fallback)
+        val fallback = R.drawable.tv_poster_placeholder
+        card.setMainImage(ContextCompat.getDrawable(card.context, fallback), false)
         episode.image?.takeIf { it.isNotBlank() }?.let {
             Picasso.get().load(it).resize(width, height).centerCrop()
                 .placeholder(fallback).error(fallback).into(card.mainImageView)

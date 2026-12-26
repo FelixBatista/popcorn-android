@@ -8,17 +8,24 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.RatingBar
 import android.widget.TextView
+import android.widget.ImageView
 import butter.droid.R
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.utils.VersionUtils
 import butter.droid.fragments.base.BaseDetailFragment
 import butter.droid.fragments.dialog.SynopsisDialogFragment
+import com.squareup.picasso.Picasso
 
 class ShowDetailAboutFragment : BaseDetailFragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val root = inflater.inflate(R.layout.fragment_detail_about, container, false)
         if (VersionUtils.isJellyBean() && container != null) root.minimumHeight = container.minimumHeight
         val show = (parentFragment as? ShowDetailFragment)?.show ?: return root
+        root.findViewById<ImageView>(R.id.detail_poster)?.let { poster ->
+            (show.fullImage?.takeIf(String::isNotBlank) ?: show.image?.takeIf(String::isNotBlank))?.let {
+                Picasso.get().load(it).fit().centerCrop().into(poster)
+            }
+        }
         root.findViewById<TextView>(R.id.title).text = show.title
         val rating = root.findViewById<RatingBar>(R.id.rating)
         val score = show.rating?.toDoubleOrNull()?.takeIf { it >= 0 }?.toInt()
@@ -60,6 +67,11 @@ class ShowDetailAboutFragment : BaseDetailFragment() {
             }
         }
         return root
+    }
+
+    override fun onDestroyView() {
+        view?.findViewById<ImageView>(R.id.detail_poster)?.let { Picasso.get().cancelRequest(it) }
+        super.onDestroyView()
     }
 
     companion object {

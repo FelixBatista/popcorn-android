@@ -1,151 +1,170 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-~ This file is part of Butter.
-~
-~ Butter is free software: you can redistribute it and/or modify
-~ it under the terms of the GNU General Public License as published by
-~ the Free Software Foundation, either version 3 of the License, or
-~ (at your option) any later version.
-~
-~ Butter is distributed in the hope that it will be useful,
-~ but WITHOUT ANY WARRANTY; without even the implied warranty of
-~ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-~ GNU General Public License for more details.
-~
-~ You should have received a copy of the GNU General Public License
-~ along with Butter. If not, see <http://www.gnu.org/licenses/>.
--->
-
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/content"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:gravity="center_horizontal">
+    android:layout_marginStart="16dp"
+    android:layout_marginEnd="16dp"
+    android:layout_marginBottom="16dp"
+    android:background="@drawable/cinema_glass_panel"
+    android:orientation="vertical"
+    android:padding="16dp">
 
-    <RelativeLayout
+    <LinearLayout
         android:id="@+id/base_info_block"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="100dp"
-        android:paddingLeft="@dimen/detail_horizontal_offset"
-        android:paddingRight="@dimen/detail_horizontal_offset"
-        android:paddingStart="@dimen/detail_horizontal_offset"
-        android:paddingEnd="@dimen/detail_horizontal_offset"
-        android:paddingBottom="@dimen/detail_vertical_offset"
-        android:paddingTop="@dimen/detail_vertical_offset"
         android:gravity="center_vertical"
-        android:orientation="vertical">
+        android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/title"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            tools:text="Show Title"
-            android:textColor="@color/text_color"
-            android:fontFamily="sans-serif-medium"
-            android:textSize="26sp" />
+        <FrameLayout
+            android:layout_width="84dp"
+            android:layout_height="126dp"
+            android:background="@drawable/cinema_feature_poster"
+            android:clipToOutline="true">
+
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/web_mark" />
+
+            <ImageView
+                android:id="@+id/detail_poster"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop" />
+        </FrameLayout>
 
         <LinearLayout
-            android:id="@+id/extras"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/detail_rating_margin_top"
-            android:gravity="center_vertical"
-            android:layout_below="@id/title">
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
-            <RatingBar
-                android:id="@+id/rating"
-                android:layout_width="80dp"
-                android:layout_height="16dp"
-                android:clickable="false"
-                android:focusable="false"
-                android:isIndicator="true"
-                style="@style/Theme.Butter.RatingBar"
-                android:max="10"
-                android:progress="5"/>
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:letterSpacing="-0.025"
+                android:maxLines="3"
+                android:textColor="@color/cinema_text"
+                android:textSize="24sp"
+                android:textStyle="bold" />
 
-            <butter.droid.widget.SquareImageView
-                android:layout_width="12dp"
-                android:layout_height="12dp"
-                android:layout_marginLeft="6dp"
-                android:layout_marginStart="6dp"
-                android:maxWidth="20dp"
-                android:id="@+id/health"
-                android:src="@drawable/ic_health_unknown"
-                android:scaleType="centerInside"
-                android:visibility="gone"
-                tools:visibility="visible" />
+            <TextView
+                android:id="@+id/meta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:maxLines="3"
+                android:textColor="@color/cinema_secondary"
+                android:textSize="13sp" />
 
-            <ImageButton
-                android:layout_width="15dp"
-                android:layout_height="16dp"
-                android:layout_marginLeft="6dp"
-                android:layout_marginStart="6dp"
-                android:id="@+id/magnet"
-                android:src="@drawable/ic_action_magnet"
-                android:background="@drawable/selectable_background"
-                android:visibility="visible"
-                tools:visibility="visible"
-                android:scaleType="fitCenter"
-                android:contentDescription="@string/magnet" />
+            <LinearLayout
+                android:id="@+id/extras"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
+                <RatingBar
+                    android:id="@+id/rating"
+                    style="@style/Theme.Butter.RatingBar"
+                    android:layout_width="80dp"
+                    android:layout_height="16dp"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:isIndicator="true"
+                    android:max="10"
+                    android:progress="5" />
+
+                <butter.droid.widget.SquareImageView
+                    android:id="@+id/health"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_health_unknown"
+                    android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/magnet"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/selectable_background"
+                    android:contentDescription="@string/magnet"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_action_magnet" />
+            </LinearLayout>
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/meta"
-            android:layout_below="@id/extras"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/detail_meta_margin_top"
-            android:gravity="center_vertical"
-            tools:text="2013 ● 94 min ● Animation"
-            android:textSize="@dimen/detail_meta_text_size"
-            android:textColor="@color/secondary_text_color" />
-
-        <TextView
-            android:id="@+id/synopsis"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_below="@id/meta"
-            android:layout_marginTop="@dimen/detail_vertical_offset"
-            tools:text="Lorem ipsum dolor sit amet, consectetur adipiscing elit. Morbi ac scelerisque diam. Etiam porttitor nibh vitae purus luctus, a efficitur orci aliquam. Nulla varius mollis nisi at sagittis. Nam consectetur augue eu consequat feugiat. Aliquam."
-            android:textDirection="locale"
-            android:maxLines="5"
-            android:ellipsize="end"
-            android:textSize="@dimen/detail_desc_text_size"
-            android:textColor="@color/text_color" />
-    </RelativeLayout>
-
-    <LinearLayout
-        android:id="@+id/info_buttons"
-        android:orientation="horizontal"
-        android:layout_below="@id/base_info_block"
-        android:layout_height="wrap_content"
-        android:layout_width="match_parent"
-        android:paddingLeft="@dimen/activity_horizontal_margin"
-        android:paddingRight="@dimen/activity_horizontal_margin"
-        android:paddingBottom="@dimen/detail_vertical_offset"
-        >
-        <Button
-            style="@style/Theme.Butter.DetailButton"
-            android:id="@+id/read_more"
-            android:layout_marginRight="@dimen/detail_button_margin"
-            android:layout_marginEnd="@dimen/detail_button_margin"
-            android:text="@string/read_more"  />
-
-        <Button
-            style="@style/Theme.Butter.DetailButton"
-            android:id="@+id/similar_titles"
-            android:layout_marginEnd="@dimen/detail_button_margin"
-            android:text="@string/plan3_similar" />
-
-        <Button
-            style="@style/Theme.Butter.DetailButton"
-            android:visibility="gone"
-            android:id="@+id/watch_trailer"
-            android:text="@string/watch_trailer"  />
     </LinearLayout>
 
-</RelativeLayout>
+    <TextView
+        android:id="@+id/synopsis"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:ellipsize="end"
+        android:lineSpacingExtra="2dp"
+        android:maxLines="5"
+        android:textColor="@color/cinema_secondary"
+        android:textDirection="locale"
+        android:textSize="14sp" />
+
+    <HorizontalScrollView
+        android:id="@+id/info_buttons"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:fillViewport="false"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/play_button"
+                style="@style/Theme.Butter.DetailButton"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/cinema_primary_button"
+                android:minHeight="48dp"
+                android:text="@string/play"
+                android:textColor="@color/cinema_primary_text"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/read_more"
+                style="@style/Theme.Butter.DetailButton"
+                android:layout_marginEnd="8dp"
+                android:minHeight="48dp"
+                android:text="@string/read_more" />
+
+            <Button
+                android:id="@+id/similar_titles"
+                style="@style/Theme.Butter.DetailButton"
+                android:layout_marginEnd="8dp"
+                android:minHeight="48dp"
+                android:text="@string/plan3_similar" />
+
+            <Button
+                android:id="@+id/watch_trailer"
+                style="@style/Theme.Butter.DetailButton"
+                android:minHeight="48dp"
+                android:text="@string/watch_trailer"
+                android:visibility="gone" />
+        </LinearLayout>
+    </HorizontalScrollView>
+</LinearLayout>

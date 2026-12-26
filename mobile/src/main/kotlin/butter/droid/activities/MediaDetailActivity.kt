@@ -86,7 +86,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         scroller.overScrollMode = View.OVER_SCROLL_NEVER
 
         if (parallax != null) {
-            val height = PixelUtils.getScreenHeight(this)
+            val height = minOf(PixelUtils.getScreenHeight(this), PixelUtils.getPixelsFromDp(this, 220))
             parallax.layoutParams = parallax.layoutParams.apply { this.height = height }
             topHeight = height / 3 * 2
             (content.layoutParams as LinearLayout.LayoutParams).apply { topMargin = -(height / 3) }
@@ -111,6 +111,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         }
         val url = current.headerImage?.takeIf(String::isNotBlank) ?: current.image
         background?.let { image ->
+            if (!tablet) image.alpha = 0.3f
             Picasso.get().load(url).fit().centerCrop().into(image, object : Callback {
                 override fun onSuccess() {
                     if (!isFinishing && !isDestroyed) {

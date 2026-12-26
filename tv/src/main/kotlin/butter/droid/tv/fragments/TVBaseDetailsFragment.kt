@@ -2,19 +2,13 @@
 
 package butter.droid.tv.fragments
 
-import android.graphics.Bitmap
-import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.widget.Toast
 import androidx.leanback.app.DetailsSupportFragment
-import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.ClassPresenterSelector
-import androidx.leanback.widget.DetailsOverviewLogoPresenter
 import androidx.leanback.widget.DetailsOverviewRow
-import androidx.leanback.widget.FullWidthDetailsOverviewRowPresenter
-import androidx.leanback.widget.FullWidthDetailsOverviewSharedElementHelper
 import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
 import androidx.leanback.widget.OnActionClickedListener
@@ -25,9 +19,8 @@ import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
-import butter.droid.tv.activities.TVMediaDetailActivity
-import com.squareup.picasso.Picasso
-import com.squareup.picasso.Target
+import butter.droid.base.providers.media.models.Show
+import butter.droid.tv.presenters.TVDetailRowPresenter
 import timber.log.Timber
 
 /** Shared TV details layout and lifecycle-safe catalog loading. */
@@ -37,7 +30,6 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
         private set
     protected lateinit var mediaItem: Media
         private set
-    private var heroTarget: Target? = null
     private var generation = 0
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
@@ -48,17 +40,16 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
             return
         }
         val selector = ClassPresenterSelector()
-        val presenter = FullWidthDetailsOverviewRowPresenter(detailPresenter(), DetailsOverviewLogoPresenter()).apply {
-            setBackgroundColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_surface))
-            setActionsBackgroundColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_background))
-            setOnActionClickedListener(this@TVBaseDetailsFragment)
-            val helper = FullWidthDetailsOverviewSharedElementHelper()
-            helper.setSharedElementEnterTransition(activity, TVMediaDetailActivity.SHARED_ELEMENT_NAME)
-            setListener(helper)
-            setParticipatingEntranceTransition(false)
-        }
+        val presenter = TVDetailRowPresenter(
+            listener = this,
+            isPrimary = { action ->
+                (action is TVMovieDetailsFragment.WatchAction && action.id == 0L) ||
+                    (mediaItem is Show && action.id == 1L)
+            },
+            onPosterReady = { activity?.startPostponedEnterTransition() },
+        )
         selector.addClassPresenter(DetailsOverviewRow::class.java, presenter)
-        selector.addClassPresenter(ListRow::class.java, ListRowPresenter())
+        selector.addClassPresenter(ListRow::class.java, ListRowPresenter().apply { setShadowEnabled(false) })
         rows = ArrayObjectAdapter(selector)
         adapter = rows
         rows.add(createOverview(mediaItem))
@@ -73,9 +64,9 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
                         return@runOnUiThread
                     }
                     mediaItem = detail
-                    rows.clear()
-                    rows.add(createOverview(detail))
+                    rows.replace(0, createOverview(detail))
                     onDetailLoaded()
+                    rows.notifyArrayItemRangeChanged(0, 1)
                 }
             }
 
@@ -88,31 +79,11 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
         })
     }
 
-    private fun createOverview(media: Media): DetailsOverviewRow {
-        heroTarget?.let { Picasso.get().cancelRequest(it) }
-        val row = DetailsOverviewRow(media)
-        val url = media.image?.takeIf { it.isNotBlank() } ?: return row
-        val target = object : Target {
-            override fun onBitmapLoaded(bitmap: Bitmap, from: Picasso.LoadedFrom) {
-                val host = activity ?: return
-                if (heroTarget !== this || !isAdded) return
-                row.setImageBitmap(host, bitmap)
-                rows.notifyArrayItemRangeChanged(0, 1)
-            }
-            override fun onBitmapFailed(error: Exception, drawable: Drawable?) {
-                if (heroTarget === this) activity?.startPostponedEnterTransition()
-            }
-            override fun onPrepareLoad(drawable: Drawable?) = Unit
-        }
-        heroTarget = target
-        val size = butter.droid.base.utils.ArtworkSize.hero(requireContext())
-        Picasso.get().load(url).resize(size.width, size.height).centerCrop().into(target)
-        return row
-    }
+    private fun createOverview(media: Media): DetailsOverviewRow = DetailsOverviewRow(media)
 
+    /** Actions are populated together before the overview row is rebound. */
     protected fun addAction(action: Action) {
         (rows.get(0) as? DetailsOverviewRow)?.addAction(action)
-        rows.notifyArrayItemRangeChanged(0, 1)
     }
 
     protected fun addLibraryActions() {
@@ -126,13 +97,18 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
     }
 
     protected abstract fun loadDetails(callback: MediaProvider.Callback)
-    protected abstract fun detailPresenter(): AbstractDetailsDescriptionPresenter
     protected abstract fun onDetailLoaded()
+
+    override fun onStart() {
+        super.onStart()
+        // The default Leanback alignment reserves 167dp for an absent backdrop.
+        rowsSupportFragment?.verticalGridView?.let { grid ->
+            grid.setItemAlignmentOffset(-(40 * resources.displayMetrics.density).toInt())
+        }
+    }
 
     override fun onDestroyView() {
         generation++
-        heroTarget?.let { Picasso.get().cancelRequest(it) }
-        heroTarget = null
         super.onDestroyView()
     }
 

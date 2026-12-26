@@ -28,6 +28,7 @@ import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentSourceResolver
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.reportUsableFrame
 import butter.droid.base.utils.ProviderUtils
 import butter.droid.base.vpn.VPNManager
 import butter.droid.fragments.MediaContainerFragment
@@ -79,6 +80,7 @@ class MainActivity : ButterBaseActivity(), ProviderManager.OnProviderChangeListe
         drawerLayout.setStatusBarBackgroundColor(ContextCompat.getColor(this, R.color.primary_dark))
         drawer = supportFragmentManager.findFragmentById(R.id.navigation_drawer_fragment) as? NavigationDrawerFragment
         drawer?.initialise(drawerContainer, drawerLayout)
+        reportUsableFrame()
         if (savedInstanceState != null) return
 
         var provider = PrefUtils.get(this, Prefs.DEFAULT_PROVIDER, ProviderManager.PROVIDER_TYPE_MOVIE)

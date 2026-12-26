@@ -93,7 +93,8 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
             override fun onPrepareLoad(drawable: Drawable?) = Unit
         }
         heroTarget = target
-        Picasso.get().load(url).into(target)
+        val size = butter.droid.base.utils.ArtworkSize.hero(requireContext())
+        Picasso.get().load(url).resize(size.width, size.height).centerCrop().into(target)
         return row
     }
 

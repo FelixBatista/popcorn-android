@@ -1,0 +1,23 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def target = providers.gradleProperty('benchmarkTarget').orElse('mobile').get()
+if (!(target in ['mobile', 'tv'])) throw new GradleException('benchmarkTarget must be mobile or tv')
+android {
+    namespace 'org.popcorntime.benchmark'
+    compileSdk rootProject.ext.compileSdk
+    defaultConfig {
+        applicationId "org.popcorntime.benchmark.${target}"
+        minSdk rootProject.ext.minSdk
+        targetSdk rootProject.ext.targetSdk
+        manifestPlaceholders = [benchmarkPackage: providers.gradleProperty('benchmarkPackage').orElse(
+            target == 'tv' ? 'org.popcorntime.android.modern.tv.dev' : 'org.popcorntime.android.modern').get()]
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

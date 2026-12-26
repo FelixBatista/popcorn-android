@@ -82,7 +82,7 @@ class ShowDetailFragment : BaseDetailFragment() {
                 }
             }
             more.setOnClickListener { showSynopsis(current.synopsis) }
-            Picasso.get().load(current.image).into(cover)
+            Picasso.get().load(current.image).fit().centerCrop().into(cover)
             tab.setSelectedTabIndicatorColor(current.color)
         } else {
             root.findViewById<View>(R.id.background)?.let { background ->

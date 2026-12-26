@@ -28,8 +28,8 @@ import butter.droid.fragments.dialog.ColorPickerDialogFragment
 import butter.droid.fragments.dialog.SeekBarDialogFragment
 import butter.droid.utils.ToolbarUtils
 import com.google.android.material.snackbar.Snackbar
-import net.rdrei.android.dirchooser.DirectoryChooserConfig
-import net.rdrei.android.dirchooser.DirectoryChooserFragment
+import android.app.AlertDialog
+import android.widget.EditText
 import java.io.File
 
 class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPreferenceChangeListener, PreferencesHandler {
@@ -134,21 +134,30 @@ class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPref
     }
 
     private fun chooseDirectory(callback: PreferencesHandler.OnSelectionListener) {
-        val config = DirectoryChooserConfig.builder()
-            .initialDirectory(StorageUtils.getInternalSdCardPath() ?: filesDir.absolutePath)
-            .allowReadOnlyDirectory(true).allowNewDirectoryNameModification(true)
-            .newDirectoryName(getString(R.string.app_name)).build()
-        val chooser = DirectoryChooserFragment.newInstance(config)
-        chooser.setDirectoryChooserListener(object : DirectoryChooserFragment.OnFragmentInteractionListener {
-            override fun onSelectDirectory(path: String) {
-                if (File(path).canWrite()) {
-                    callback.onSelection(0, path)
-                    chooser.dismiss()
-                } else Toast.makeText(this@PreferencesActivity, R.string.not_writable, Toast.LENGTH_SHORT).show()
+        val roots = (StorageUtils.getAllStorageLocations(this).values + filesDir).distinct()
+        val path = EditText(this).apply {
+            setSingleLine()
+            setText(roots.first().absolutePath)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.storage_choose).setView(path)
+            .setNeutralButton(R.string.storage_location, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                AlertDialog.Builder(this).setItems(roots.map { it.absolutePath }.toTypedArray()) { _, index ->
+                    path.setText(roots[index].absolutePath)
+                }.show()
             }
-            override fun onCancelChooser() { chooser.dismiss() }
-        })
-        chooser.show(fragmentManager ?: return, DIALOG)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val directory = File(path.text.toString().trim())
+                if (directory.isAbsolute && directory.isDirectory && directory.canWrite()) {
+                    callback.onSelection(0, directory.absolutePath)
+                    dialog.dismiss()
+                } else path.error = getString(R.string.not_writable)
+            }
+        }
+        dialog.show()
     }
 
     override fun showMessage(message: String) {

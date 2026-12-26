@@ -8,12 +8,14 @@ import android.os.Bundle
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.base.TVBaseActivity
+import butter.droid.base.utils.reportUsableFrame
 
 class TVMainActivity : TVBaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         TVButterApplication.getAppContext().component.inject(this)
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_main)
+        reportUsableFrame()
     }
 
     override fun onResume() {

@@ -4,7 +4,12 @@ package butter.droid.base.fragments
 
 import android.content.Context
 import android.content.Intent
+import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.format.Formatter
 import androidx.fragment.app.Fragment
 import butter.droid.base.R
 import butter.droid.base.activities.TorrentActivity
@@ -18,6 +23,7 @@ import butter.droid.base.subs.TimedTextObject
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentService
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.ThreadUtils
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
@@ -36,10 +42,63 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     @JvmField protected var mPlayerStarted = false
     @JvmField protected var mStreamInfo: StreamInfo? = null
     private val playbackStart = PlaybackStartGate()
+    private val main = Handler(Looper.getMainLooper())
+    private val subtitleTimeout = Runnable {
+        playbackStart.subtitlesFinished()
+        startPlayer()
+    }
     private var service: TorrentService? = null
     private var state: State? = null
+    private val initialWait = InitialStreamWait()
+    private var storageSuspended = false
+    private var availableStorageBytes: Long? = null
+    private var waitMessage: String? = null
+    private var retryDialog: AlertDialog? = null
+    private val monitorInitialWait = object : Runnable {
+        override fun run() {
+            if (!isAdded || !isResumed || mPlayerStarted || playbackStart.getLocation() != null) return
+            when (initialWait.stage(SystemClock.elapsedRealtime())) {
+                InitialStreamWait.Stage.NONE -> Unit
+                InitialStreamWait.Stage.NOTICE, InitialStreamWait.Stage.RETRY -> {
+                    val host = activity ?: return
+                    val message = when {
+                        storageSuspended -> availableStorageBytes?.let {
+                            getString(R.string.initial_wait_storage_space, Formatter.formatFileSize(host, it))
+                        } ?: getString(R.string.initial_wait_storage)
+                        !NetworkUtils.isNetworkConnected(host) -> getString(R.string.initial_wait_network)
+                        else -> getString(R.string.initial_wait_data)
+                    }
+                    if (message != waitMessage) {
+                        waitMessage = message
+                        setState(State.WAITING_DATA, message)
+                    }
+                    if (initialWait.stage(SystemClock.elapsedRealtime()) == InitialStreamWait.Stage.RETRY &&
+                        retryDialog == null && !host.isFinishing &&
+                        childFragmentManager.fragments.none { it is androidx.fragment.app.DialogFragment && it.dialog?.isShowing == true }) {
+                        retryDialog = AlertDialog.Builder(host).setMessage(message)
+                            .setPositiveButton(R.string.initial_wait_retry) { _, _ ->
+                                initialWait.reset(SystemClock.elapsedRealtime())
+                                waitMessage = null
+                                service?.retryStreaming()
+                                if (service?.isStreaming() != true) startStream()
+                            }.setNegativeButton(R.string.initial_wait_back) { _, _ ->
+                                cancelStream()
+                                host.finish()
+                            }.setOnDismissListener { retryDialog = null }.show()
+                    }
+                }
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
 
-    enum class State { UNINITIALISED, WAITING_TORRENT, WAITING_SUBTITLES, BUFFERING, STREAMING, ERROR }
+    private fun stopInitialWait() {
+        main.removeCallbacks(monitorInitialWait)
+        retryDialog?.dismiss()
+        retryDialog = null
+    }
+
+    enum class State { UNINITIALISED, WAITING_TORRENT, WAITING_SUBTITLES, WAITING_DATA, BUFFERING, STREAMING, ERROR }
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,11 +140,14 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     protected fun setExternalPlayerIntent(intent: Intent?) { service?.setExternalPlayerIntent(intent) }
 
     override fun onPause() {
+        stopInitialWait()
         service?.removeListener(this)
         super.onPause()
     }
 
     override fun onDetach() {
+        stopInitialWait()
+        main.removeCallbacks(subtitleTimeout)
         service?.removeListener(this)
         mCallback = null
         super.onDetach()
@@ -112,9 +174,10 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
             return
         }
         Timber.d("Starting video player")
+        stopInitialWait()
         currentService.removeListener(this)
-        startPlayerActivity(location, 0)
         mPlayerStarted = true
+        startPlayerActivity(location, 0)
     }
 
     @Suppress("DEPRECATION")
@@ -123,6 +186,12 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         if (mPlayerStarted && !mPlayingExternal) {
             activity?.onBackPressed()
             return
+        }
+        if (!mPlayerStarted && playbackStart.getLocation() == null) {
+            initialWait.reset(SystemClock.elapsedRealtime())
+            waitMessage = null
+            main.removeCallbacks(monitorInitialWait)
+            main.post(monitorInitialWait)
         }
         service?.let {
             if (it.isStreaming() && it.isReady()) {
@@ -157,6 +226,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     override fun onStreamError(torrent: Torrent?, error: Exception) {
         ThreadUtils.runOnUiThread {
             if (!isAdded || activity == null || activity?.isFinishing == true) return@runOnUiThread
+            stopInitialWait()
             val message = when (error.message) {
                 "Write error" -> R.string.error_files
                 "Torrent error" -> R.string.torrent_failed
@@ -167,7 +237,11 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     }
 
     override fun onStreamReady(torrent: Torrent) = Unit
-    override fun onStreamPrepared(torrent: Torrent) = Unit
+    override fun onStreamPrepared(torrent: Torrent) {
+        main.post {
+            if (!mPlayerStarted) initialWait.reset(SystemClock.elapsedRealtime())
+        }
+    }
     override fun onStreamStopped() = Unit
 
     override fun onServerReady(url: String) {
@@ -179,6 +253,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
             setState(State.ERROR, if (isAdded) getString(R.string.unknown_error) else null)
             return
         }
+        stopInitialWait()
         playbackStart.serverReady(url)
         startPlayer()
     }
@@ -186,6 +261,13 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
         ThreadUtils.runOnUiThread {
             if (mPlayerStarted) return@runOnUiThread
+            storageSuspended = status.storageSuspended
+            availableStorageBytes = status.availableStorageBytes
+            if (initialWait.observe(status.verifiedBytes, SystemClock.elapsedRealtime())) {
+                waitMessage = null
+                retryDialog?.dismiss()
+                retryDialog = null
+            } else if (waitMessage != null) return@runOnUiThread
             if (playbackStart.getLocation() != null) startPlayer() else setState(State.STREAMING, status)
         }
     }
@@ -205,9 +287,10 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
 
     private fun handleSubtitlesFound(items: Map<String, String>?) {
         val info = mStreamInfo ?: return
-        if (!isAdded || activity == null || mPlayerStarted) return
+        if (!isAdded || activity == null) return
         val media = info.getMedia() ?: return
         media.subtitles = items?.toMutableMap()
+        if (mPlayerStarted) return
         playbackStart.subtitlesFinished()
         if (items.isNullOrEmpty()) {
             startPlayer()
@@ -233,6 +316,8 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
             return
         }
         playbackStart.subtitlesStarted()
+        main.removeCallbacks(subtitleTimeout)
+        main.postDelayed(subtitleTimeout, PlaybackStartGate.SUBTITLE_WAIT_MS)
         SubtitleDownloader(provider, requireActivity(), info, language).apply {
             setSubtitleDownloaderListener(this@BaseStreamLoadingFragment)
             downloadSubtitle()
@@ -248,9 +333,10 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     }
 
     private fun finishSubtitlePreparation(successful: Boolean) {
+        main.removeCallbacks(subtitleTimeout)
         playbackStart.subtitlesFinished()
-        if (!successful) mStreamInfo?.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
-        startPlayer()
+        if (!successful && !mPlayerStarted) mStreamInfo?.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+        if (!mPlayerStarted) startPlayer()
     }
 
     interface FragmentListener { fun getStreamInformation(): StreamInfo? }

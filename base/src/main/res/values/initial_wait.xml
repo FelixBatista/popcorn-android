@@ -1,0 +1,19 @@
+<resources>
+    <string name="initial_wait_data">Waiting for stream data</string>
+    <string name="initial_wait_network">Network disconnected</string>
+    <string name="initial_wait_storage">Insufficient storage space</string>
+    <string name="initial_wait_storage_space">Insufficient storage space. Available space: %1$s</string>
+    <string name="initial_wait_retry">Try again</string>
+    <string name="initial_wait_back">Go back</string>
+    <string name="playback_wait_message">Playback is waiting for data.</string>
+    <string name="stats_engine">Engine</string>
+    <string name="stats_codec">Codec</string>
+    <string name="stats_decoder">Decoder</string>
+    <string name="stats_position">Position (ms)</string>
+    <string name="stats_displayed">Displayed frames</string>
+    <string name="stats_lost">Dropped frames</string>
+    <string name="stats_download">Download (bytes)</string>
+    <string name="stats_rate">Rate (bytes/s)</string>
+    <string name="stats_wait">Wait reason</string>
+    <string name="stats_space">Free space (bytes)</string>
+</resources>

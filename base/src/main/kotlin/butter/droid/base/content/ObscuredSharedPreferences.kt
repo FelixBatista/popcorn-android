@@ -74,7 +74,9 @@ class ObscuredSharedPreferences(context: Context, private val delegate: SharedPr
                 0xbb.toChar(), 0x23.toChar(), 0x12.toChar(), 0xed.toChar())
             val spec = PBEKeySpec(password)
             try { SecretKeyFactory.getInstance(ALGORITHM).generateSecret(spec) }
-            finally { spec.clearPassword(); password.fill(0.toChar()) }
+            // Android 5's provider retains the spec in the generated key. Clearing it
+            // here makes every later cipher initialization fail on that platform.
+            finally { password.fill(0.toChar()) }
         }
     }
 }

@@ -75,7 +75,7 @@ class StreamLoadingFragment : BaseStreamLoadingFragment() {
         super.onActivityCreated(savedInstanceState)
         val host = context ?: return
         val image = if (PixelUtils.isTablet(host)) mStreamInfo?.getHeaderImageUrl() else mStreamInfo?.getImageUrl()
-        if (!image.isNullOrEmpty()) views?.background?.let { Picasso.get().load(image).error(R.color.bg).into(it) }
+        if (!image.isNullOrEmpty()) views?.background?.let { Picasso.get().load(image).fit().centerCrop().error(R.color.bg).into(it) }
     }
 
     override fun onDestroyView() {
@@ -114,6 +114,7 @@ class StreamLoadingFragment : BaseStreamLoadingFragment() {
             else -> {
                 ui.primary.text = when (state) {
                     State.ERROR -> extra as? String
+                    State.WAITING_DATA -> extra as? String
                     State.BUFFERING -> getString(R.string.starting_buffering)
                     State.WAITING_SUBTITLES -> getString(R.string.waiting_for_subtitles)
                     State.WAITING_TORRENT -> getString(R.string.waiting_torrent)
@@ -130,7 +131,7 @@ class StreamLoadingFragment : BaseStreamLoadingFragment() {
     override fun startPlayerActivity(location: String, resumePosition: Int) {
         val host = activity ?: return
         val info = mStreamInfo ?: return
-        if (!isAdded || host.isFinishing || mPlayerStarted) return
+        if (!isAdded || host.isFinishing) return
         info.setVideoLocation(location)
         val position = PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
         when {

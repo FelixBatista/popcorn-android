@@ -1,0 +1,42 @@
+{
+  "sourceBaseCommit": "5afb1f89f7d800762cf9947f69f95937e49a7ca0",
+  "sourceState": "Working tree at generation time",
+  "notes": "Optimized app APKs use the local debug certificate with debuggable=false. Harness APKs are debug test artifacts. Production releases require a distribution signature.",
+  "artifacts": {
+    "harness-mobile.apk": {
+      "sha256": "a5d1a2152d5bb3cb2ef4d205d7833367fb0e3d46ca5b04d1b6223ab85ea8cf60",
+      "bytes": 895799,
+      "package": "package: name='org.popcorntime.benchmark.mobile' versionCode='' versionName='' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+      "minSdk": "sdkVersion:'21'",
+      "abis": null
+    },
+    "harness-tv.apk": {
+      "sha256": "34be1c0970b11cd11fb311f0dbf4deb955c1636a688e2479ef3e1a088e55fc74",
+      "bytes": 895804,
+      "package": "package: name='org.popcorntime.benchmark.tv' versionCode='' versionName='' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+      "minSdk": "sdkVersion:'21'",
+      "abis": null
+    },
+    "mobile.apk": {
+      "sha256": "f47775a0e125a98e36dc8ec9e0bd66c37b6f8b4309c22cca49aa2ea6604eed9c",
+      "bytes": 118963801,
+      "package": "package: name='org.popcorntime.android.modern' versionCode='1' versionName='0.3.6-modern-optimized' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+      "minSdk": "sdkVersion:'21'",
+      "abis": "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'"
+    },
+    "tv-armv7.apk": {
+      "sha256": "34bde7e28562bfb1f7c3c26f7e5930c5cffd9dc4e1407bbac3516f4b37a024d5",
+      "bytes": 32004168,
+      "package": "package: name='org.popcorntime.android.modern.tv.dev' versionCode='1' versionName='0.3.6-modern-optimized' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+      "minSdk": "sdkVersion:'21'",
+      "abis": "native-code: 'armeabi-v7a'"
+    },
+    "tv-x86_64.apk": {
+      "sha256": "f296570de0f1fdd052fa0224f025f805f2276d7de94e2b8d7aa348eb705bd434",
+      "bytes": 36210733,
+      "package": "package: name='org.popcorntime.android.modern.tv.dev' versionCode='1' versionName='0.3.6-modern-optimized' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+      "minSdk": "sdkVersion:'21'",
+      "abis": "native-code: 'x86_64'"
+    }
+  }
+}

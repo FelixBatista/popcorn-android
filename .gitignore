@@ -55,3 +55,10 @@ Network Trash Folder
 Temporary Items
 .apdisk
 .kotlin/
+# Local benchmark media, APK snapshots and raw device reports
+benchmarks/fixtures/
+benchmarks/results/
+__pycache__/
+*.pyc
+*.idsig
+.venv-plan1/

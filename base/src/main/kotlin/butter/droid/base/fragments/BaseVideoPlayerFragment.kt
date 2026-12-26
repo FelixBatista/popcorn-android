@@ -77,6 +77,8 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     private var size = BEST_FIT
     private var bufferedBytes = 0L
     private var bufferedFileSize = 0L
+    private var verifiedDownloadBytes = 0L
+    private var downloadRate = 0
     private var fullMediaAvailable = false
     private var subtitleLanguage = SubsProvider.SUBTITLE_LANGUAGE_NONE
     private var subtitles: TimedTextObject? = null
@@ -173,6 +175,8 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         duration = 0
         bufferedBytes = 0
         bufferedFileSize = 0
+        verifiedDownloadBytes = 0
+        downloadRate = 0
         publishedSecond = -1
         publishedDuration = -1
         lastDurationCheck = -1
@@ -184,7 +188,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         fullMediaAvailable = location.startsWith("file://") || location.startsWith("/")
         libVlc = VLCInstance.get(ButterApplication.getAppContext())
         player = PlaybackMediaPlayer(libVlc!!).also { it.setEventListener(this) }
-        torrentService = callback.getService()?.also { it.addListener(this) }
+        bindTorrentService(callback.getService())
         setProgressVisible(true)
 
         if (info.getSubtitleLanguage() == null) {
@@ -233,8 +237,15 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         closeContentDescriptor()
         libVlc?.release()
         libVlc = null
+        bindTorrentService(null)
+    }
+
+    /** The service can connect after the player view has been created. */
+    fun bindTorrentService(service: TorrentService?) {
+        if (torrentService === service) return
         torrentService?.removeListener(this)
-        torrentService = null
+        torrentService = service
+        service?.addListener(this)
     }
 
     open fun onMediaReady() {
@@ -723,6 +734,38 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
         bufferedBytes = status.contiguousBytes
         bufferedFileSize = status.fileSize
+        verifiedDownloadBytes = status.verifiedBytes
+        downloadRate = status.downloadSpeed
+    }
+
+    /** Read-only diagnostics for the benchmark harness. */
+    fun getBenchmarkSnapshot(): String {
+        val result = org.json.JSONObject()
+        val current = player
+        result.put("engine", if (current != null) "VLC" else "none")
+        result.put("positionMs", getCurrentTime())
+        result.put("durationMs", getDuration())
+        val playing = isPlaying()
+        result.put("playing", playing)
+        result.put("wantsPlayback", playing)
+        result.put("phase", if (playing) "PLAYING" else "PAUSED")
+        result.put("torrentServiceBound", torrentService != null)
+        result.put("downloadBytes", verifiedDownloadBytes)
+        result.put("downloadRate", downloadRate)
+        result.put("readableBytes", bufferedBytes)
+        result.put("fileSize", bufferedFileSize)
+        val media = try { current?.media } catch (_: IllegalStateException) { null }
+        if (media != null) try {
+            val stats = media.stats
+            if (stats != null) {
+                result.put("displayedFrames", stats.displayedPictures)
+                result.put("lostFrames", stats.lostPictures)
+                result.put("decodedFrames", stats.decodedVideo)
+                result.put("firstFrame", stats.displayedPictures > 0)
+            }
+        } catch (_: IllegalStateException) {
+        } finally { media.release() }
+        return result.toString()
     }
 
     interface Callback {

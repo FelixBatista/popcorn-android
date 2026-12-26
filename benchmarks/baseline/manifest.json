@@ -1,0 +1,9 @@
+{
+  "sourceCommit": "de6c8250",
+  "artifacts": {
+    "mobile-release.apk": "ab8cbab362c0ab29e70964a0325e7cb1fdd70ab4b14bd34f65c7b5faf1f96673",
+    "tv-armv7.apk": "4b2d4b177a408ba59778c5143144a8be51cacbe941a9631d44a56f1d12648aef",
+    "tv-x86_64.apk": "5d19b4b3451ab6b29b0b83a95179f5c0fe355b3018e2efd355564afc59777e68"
+  },
+  "notes": "TV uses the optimized debug-signed build. Mobile uses the release APK signed with the same local debug certificate for benchmark installation. APKs are local artifacts, ignored by Git."
+}

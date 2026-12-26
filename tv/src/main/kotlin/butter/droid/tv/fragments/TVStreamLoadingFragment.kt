@@ -106,6 +106,7 @@ class TVStreamLoadingFragment : BaseStreamLoadingFragment() {
         }
         ui.primary.text = when (state) {
             State.ERROR -> extra as? String
+            State.WAITING_DATA -> extra as? String
             State.BUFFERING -> getString(R.string.starting_buffering)
             State.STREAMING -> getString(R.string.streaming_started)
             State.WAITING_SUBTITLES -> getString(R.string.waiting_for_subtitles)
@@ -122,7 +123,7 @@ class TVStreamLoadingFragment : BaseStreamLoadingFragment() {
     override fun startPlayerActivity(location: String, resumePosition: Int) {
         val host = activity ?: return
         val info = mStreamInfo ?: return
-        if (!isAdded || host.isFinishing || mPlayerStarted) return
+        if (!isAdded || host.isFinishing) return
         info.setVideoLocation(location)
         val position = PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
         val intent = DefaultPlayer.createIntent(info, location)

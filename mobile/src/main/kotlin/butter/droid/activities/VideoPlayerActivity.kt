@@ -164,7 +164,7 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
     override fun getService(): TorrentService? = mService
 
     override fun onTorrentServiceDisconnected() {
-        fragment?.let { mService?.removeListener(it) }
+        fragment?.bindTorrentService(null)
         super.onTorrentServiceDisconnected()
     }
 
@@ -175,7 +175,7 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
             finish()
             return
         }
-        fragment?.let(service::addListener)
+        fragment?.bindTorrentService(service)
     }
 
     companion object {

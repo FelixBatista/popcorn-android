@@ -11,4 +11,8 @@ class StreamStatus(
     @JvmField val downloadSpeed: Int,
     @JvmField val contiguousBytes: Long,
     @JvmField val fileSize: Long,
+    @JvmField val verifiedBytes: Long = 0,
+    @JvmField val readableBytes: Long = 0,
+    @JvmField val storageSuspended: Boolean = false,
+    @JvmField val availableStorageBytes: Long = 0,
 )

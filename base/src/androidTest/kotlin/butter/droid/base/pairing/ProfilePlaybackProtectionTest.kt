@@ -4,6 +4,8 @@ package butter.droid.base.pairing
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.providers.media.models.Episode
+import butter.droid.base.providers.media.models.Show
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.content.preferences.ServiceEndpoints
 import butter.droid.base.torrent.DownloadItem
@@ -78,6 +80,22 @@ class ProfilePlaybackProtectionTest {
             assertFalse(LibraryStore.allows(context, unknown))
             assertFalse(LibraryStore.allows(context, restricted))
             assertTrue(LibraryStore.allows(context, safe))
+            val seriesId = "series-${UUID.randomUUID()}"
+            val series = Show().apply { videoId = seriesId; imdbId = seriesId; ageRating = "R" }
+            val safeEpisode = Episode().apply {
+                videoId = "episode-${UUID.randomUUID()}"; imdbId = seriesId; ageRating = "G"
+            }
+            assertFalse(LibraryStore.allowsEpisode(context, series, safeEpisode, childId))
+            val blockedEpisodeDownload = DownloadItem.fromStreamInfo(StreamInfo(safeEpisode, series, null, null, null, null), torrent)
+                .apply { assignProfile(childId, automatic = true); setShowForAuthorization(series) }
+            val restoredEpisodeDownload = DownloadItem.fromJson(blockedEpisodeDownload.toJson())
+            assertFalse(restoredEpisodeDownload.isAuthorizedFor(context, childId))
+            series.ageRating = "G"
+            assertTrue(LibraryStore.allowsEpisode(context, series, safeEpisode, childId))
+            val allowedEpisodeDownload = DownloadItem.fromStreamInfo(StreamInfo(safeEpisode, series, null, null, null, null), torrent)
+                .apply { assignProfile(childId, automatic = true); setShowForAuthorization(series) }
+            assertTrue(DownloadItem.fromJson(allowedEpisodeDownload.toJson()).isAuthorizedFor(context, childId))
+            assertFalse(LibraryStore.allowsEpisode(context, series, safeEpisode, original))
             assertFalse(adultDownload.isAuthorizedFor(context))
             assertFalse(DownloadFileProvider.isAuthorizedDownload(context, downloadFile, listOf(adultDownload)))
             assertFalse(PairingOperations.authorized(context, peer))

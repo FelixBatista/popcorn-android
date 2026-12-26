@@ -37,6 +37,7 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     private var query = ""
     private var filter = DiscoveryFilter()
     private var similar: Media? = null
+    private var profileId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,14 +63,30 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         setSearchResultProvider(this)
         setOnItemViewClickedListener(OnItemViewClickedListener { _, item, _, _ ->
             val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return@OnItemViewClickedListener
-            val profile = LibraryStore.activeProfileId(host)
-            if (LibraryStore.allows(host, media, profile)) TVMediaDetailActivity.startActivity(host, media)
+            val profile = profileId ?: return@OnItemViewClickedListener
+            if (profile != LibraryStore.activeProfileId(host) || !LibraryStore.allows(host, media, profile)) {
+                return@OnItemViewClickedListener
+            }
+            TVMediaDetailActivity.startActivity(host, media)
         })
         setOnItemViewSelectedListener(OnItemViewSelectedListener { _, item, _, _ ->
             val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return@OnItemViewSelectedListener
+            val profile = profileId ?: return@OnItemViewSelectedListener
+            if (profile != LibraryStore.activeProfileId(host) || !LibraryStore.allows(host, media, profile)) {
+                return@OnItemViewSelectedListener
+            }
             background?.updateBackgroundAsync(media.headerImage)
         })
         schedule(0)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val host = activity ?: return
+        if (rows != null && profileId != LibraryStore.activeProfileId(host)) {
+            background?.updateBackgroundAsync(null)
+            schedule(0)
+        }
     }
 
     override fun getResultsAdapter(): ObjectAdapter? = rows
@@ -100,6 +117,7 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         val target = rows ?: return
         val host = activity ?: return
         val profile = LibraryStore.activeProfileId(host)
+        profileId = profile
         val task = Runnable {
             if (token != generation) return@Runnable
             val loadingItems = ArrayObjectAdapter(MediaCardPresenter(host)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
@@ -132,6 +150,7 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         background?.destroy()
         background = null
         rows = null
+        profileId = null
         super.onDestroyView()
     }
 }

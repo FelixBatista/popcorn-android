@@ -15,6 +15,7 @@ import butter.droid.base.providers.media.MediaProvider
 import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.ThreadUtils
 import javax.inject.Inject
 
@@ -24,6 +25,12 @@ class LoadingDetailDialogFragment : DialogFragment() {
     private var request: MediaProvider? = null
     private var completed = false
     private var pending: Result<Media>? = null
+    private var profileId: String? = null
+
+    private fun isCurrentProfile(): Boolean {
+        val host = context ?: return false
+        return profileId != null && profileId == LibraryStore.activeProfileId(host)
+    }
 
     interface Callback {
         fun onDetailLoadFailure()
@@ -47,8 +54,10 @@ class LoadingDetailDialogFragment : DialogFragment() {
         val callback = targetFragment as? Callback
         val list = callback?.getCurrentList()
         val position = arguments?.getInt(EXTRA_MEDIA, -1) ?: -1
+        profileId = arguments?.getString(EXTRA_PROFILE)
         val selected = list?.getOrNull(position)
-        if (callback == null || list == null || selected == null) {
+        if (callback == null || list == null || selected == null || !isCurrentProfile() ||
+            !LibraryStore.allows(requireContext(), selected, profileId!!)) {
             pending = Result.failure(IllegalArgumentException("Invalid media selection"))
             return
         }
@@ -59,7 +68,7 @@ class LoadingDetailDialogFragment : DialogFragment() {
             override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) {
                 val item = items?.firstOrNull()
                 ThreadUtils.runOnUiThread {
-                    if (request !== provider) return@runOnUiThread
+                    if (request !== provider || !isCurrentProfile()) return@runOnUiThread
                     completed = true
                     pending = if (item != null) {
                         item.color = selected.color
@@ -69,7 +78,7 @@ class LoadingDetailDialogFragment : DialogFragment() {
                 }
             }
             override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
-                if (request !== provider) return@runOnUiThread
+                if (request !== provider || !isCurrentProfile()) return@runOnUiThread
                 completed = true
                 pending = Result.failure(e ?: IllegalStateException("Could not load media details"))
                 deliver()
@@ -82,14 +91,20 @@ class LoadingDetailDialogFragment : DialogFragment() {
     @Suppress("DEPRECATION")
     private fun deliver() {
         val result = pending ?: return
+        if (!isCurrentProfile()) { dismiss(); return }
         if (!isResumed || parentFragmentManager.isStateSaved) return
         val callback = targetFragment as? Callback
         pending = null
         dismiss()
-        result.fold({ callback?.onDetailLoadSuccess(it) }, { callback?.onDetailLoadFailure() })
+        result.fold({ item ->
+            if (LibraryStore.allows(requireContext(), item, profileId!!)) callback?.onDetailLoadSuccess(item)
+        }, { callback?.onDetailLoadFailure() })
     }
 
-    override fun onResume() { super.onResume(); deliver() }
+    override fun onResume() {
+        super.onResume()
+        if (!isCurrentProfile()) dismiss() else deliver()
+    }
     override fun onDismiss(dialog: DialogInterface) {
         if (!completed) request?.cancel()
         request = null
@@ -103,8 +118,9 @@ class LoadingDetailDialogFragment : DialogFragment() {
 
     companion object {
         const val EXTRA_MEDIA = "media_item"
-        @JvmStatic fun newInstance(position: Int) = LoadingDetailDialogFragment().apply {
-            arguments = Bundle().apply { putInt(EXTRA_MEDIA, position) }
+        private const val EXTRA_PROFILE = "profile_id"
+        @JvmStatic fun newInstance(position: Int, profile: String) = LoadingDetailDialogFragment().apply {
+            arguments = Bundle().apply { putInt(EXTRA_MEDIA, position); putString(EXTRA_PROFILE, profile) }
         }
     }
 }

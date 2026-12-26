@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_watch_in">Assistir em</string>
+    <string name="stream_watch_quality">Assistir em %1$s</string>
+    <string name="stream_expanded">Expandido</string>
+    <string name="stream_collapsed">Recolhido</string>
+    <string name="stream_load_more">Carregar mais</string>
+    <string name="stream_retry">Tentar carregar novamente</string>
+    <string name="stream_other_quality">Outra</string>
+    <string name="stream_size_unknown">Tamanho desconhecido</string>
+    <string name="stream_seed_count">%1$d seeds</string>
+    <string name="stream_peer_count">%1$d peers</string>
+</resources>

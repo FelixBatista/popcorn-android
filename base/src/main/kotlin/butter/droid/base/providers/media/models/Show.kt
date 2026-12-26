@@ -58,7 +58,6 @@ class Show : Media {
                 episode.videoId = source.videoId
                 episode.imdbId = source.imdbId ?: imdbId
                 episode.ageRating = source.ageRating ?: ageRating
-                episode.imdbId = source.imdbId
                 episode.title = source.title
                 episode.showName = title
                 episode.season = source.season

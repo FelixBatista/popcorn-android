@@ -50,8 +50,10 @@ class MediaCardPresenter(context: Context) : Presenter() {
         card.paletteRequested = false
         card.setMainImageDimensions(width, height)
         val media = overview.media
-        if (overview.isLoading || media == null) {
-            card.titleText = card.context.getString(R.string.loading)
+        if (overview.isLoadMore || overview.isLoading || media == null) {
+            card.titleText = card.context.getString(
+                if (overview.isLoadMore) butter.droid.base.R.string.plan3_more else R.string.loading
+            )
             card.contentText = ""
             card.mainImageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
             card.mainImageView.alpha = 1f
@@ -136,8 +138,13 @@ class MediaCardPresenter(context: Context) : Presenter() {
     class MediaCardItem {
         val media: Media?
         val isLoading: Boolean
-        constructor(media: Media) { this.media = media; isLoading = false }
-        constructor(loading: Boolean) { media = null; isLoading = loading }
+        val isLoadMore: Boolean
+        constructor(media: Media) { this.media = media; isLoading = false; isLoadMore = false }
+        constructor(loading: Boolean, loadMore: Boolean = false) {
+            media = null
+            isLoading = loading
+            isLoadMore = loadMore
+        }
     }
 
     companion object {

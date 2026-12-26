@@ -19,35 +19,36 @@ import kotlin.math.roundToLong
 class TorrentioProvider(context: Context, client: OkHttpClient, mapper: ObjectMapper) : BaseProvider(client, mapper) {
     private val context = context.applicationContext
 
-    fun getMovieStreams(imdbId: String?, callback: Callback) = request("movie", imdbId, callback)
-    fun getEpisodeStreams(imdbId: String?, season: Int, episode: Int, callback: Callback) =
+    fun getMovieStreams(imdbId: String?, callback: Callback): Call? = request("movie", imdbId, callback)
+    fun getEpisodeStreams(imdbId: String?, season: Int, episode: Int, callback: Callback): Call? =
         request("series", imdbId?.let { "$it:$season:$episode" }, callback)
 
-    private fun request(type: String, videoId: String?, callback: Callback) {
+    private fun request(type: String, videoId: String?, callback: Callback): Call? {
         val base = ServiceEndpoints.streams(context)?.toHttpUrlOrNull()
         if (base == null || videoId.isNullOrEmpty()) {
             callback.onFailure(IOException("Invalid Torrentio URL or video id"))
-            return
+            return null
         }
         val url = base.newBuilder().addPathSegment("stream").addPathSegment(type)
             .addPathSegment("$videoId.json").build()
-        enqueue(Request.Builder().url(url).build(), object : okhttp3.Callback {
+        return enqueue(Request.Builder().url(url).build(), object : okhttp3.Callback {
             override fun onFailure(call: Call, e: IOException) = callback.onFailure(e)
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    try {
+                val parsed = try {
+                    response.use {
                         val body = it.body
                         if (!it.isSuccessful || body == null) {
-                            callback.onFailure(IOException("Torrentio returned HTTP ${it.code}"))
-                            return
+                            throw IOException("Torrentio returned HTTP ${it.code}")
                         }
-                        val streams = parse(CatalogJson.read(body))
-                        if (streams.isEmpty()) callback.onFailure(IOException("Torrentio returned no streams"))
-                        else callback.onSuccess(streams)
-                    } catch (e: Exception) {
-                        callback.onFailure(if (e is IOException) e else IOException(e))
+                        parse(CatalogJson.read(body)).also { streams ->
+                            if (streams.isEmpty()) throw IOException("Torrentio returned no streams")
+                        }
                     }
+                } catch (e: Exception) {
+                    callback.onFailure(if (e is IOException) e else IOException(e))
+                    return
                 }
+                callback.onSuccess(parsed)
             }
         })
     }
@@ -62,12 +63,18 @@ class TorrentioProvider(context: Context, client: OkHttpClient, mapper: ObjectMa
             val index = node.path("fileIdx").asInt(-1)
             val selectedFile = if (index >= 0) "__pct_file_index:$index" else filename
             val title = text(node, "title")
-            val quality = quality(text(node, "name"), title)
+            val name = text(node, "name")
+            val quality = quality(name, title)
             val occurrence = (counts[quality] ?: 0) + 1
             counts[quality] = occurrence
             val label = if (occurrence == 1) quality else "$quality ($occurrence)"
+            val description = "$title\n$name"
+            fun count(vararg fields: String): Int? = fields.firstNotNullOfOrNull { field ->
+                node.get(field)?.asInt(-1)?.takeIf { it >= 0 }
+            }
             val torrent = Media.Torrent(magnet(node, hash, filename, title), selectedFile,
-                SEEDS.find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0, 0, hash,
+                count("seeders", "seeds") ?: TorrentioMetadata.seedCount(description),
+                count("peers", "leechers", "leeches") ?: TorrentioMetadata.peerCount(description), hash,
                 title.ifEmpty { filename }, quality, source(title), sizeBytes(title))
             Stream(label, torrent)
         }
@@ -84,8 +91,7 @@ class TorrentioProvider(context: Context, client: OkHttpClient, mapper: ObjectMa
     private fun quality(name: String, title: String): String {
         val lines = name.lines()
         val display = lines.getOrNull(1)?.takeIf { it.isNotBlank() } ?: name
-        val match = QUALITY.find("$display $title")?.value ?: return "Torrentio"
-        return if (match.equals("4k", true)) "2160p" else match.lowercase()
+        return StreamOptions.resolution("$display $title") ?: "Torrentio"
     }
 
     private fun sizeBytes(title: String): Long {
@@ -112,9 +118,7 @@ class TorrentioProvider(context: Context, client: OkHttpClient, mapper: ObjectMa
     class Stream(val quality: String, val torrent: Media.Torrent)
 
     private companion object {
-        val SEEDS = Regex("""👤\s*(\d+)""")
         val SIZE = Regex("""💾\s*([0-9]+(?:\.[0-9]+)?)\s*(MB|GB|TB)""", RegexOption.IGNORE_CASE)
-        val QUALITY = Regex("2160p|1440p|1080p|720p|480p|4k", RegexOption.IGNORE_CASE)
         fun text(node: JsonNode?, field: String) = node?.get(field)?.takeUnless { it.isNull }?.asText("")?.trim().orEmpty()
     }
 }

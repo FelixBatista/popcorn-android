@@ -17,6 +17,7 @@ import androidx.leanback.widget.VerticalGridPresenter
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.MediaProvider
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.StringUtils
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
@@ -24,6 +25,7 @@ import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVMediaDetailActivity
 import butter.droid.tv.presenters.MediaCardPresenter
 import butter.droid.tv.utils.BackgroundUpdater
+import butter.droid.tv.utils.TVStreamAccess
 import javax.inject.Inject
 
 /** Paginated catalog grid for remote-control navigation. */
@@ -36,6 +38,10 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
     private var page = 1
     private var loading = false
     private var hasMore = true
+    private var profileId: String? = null
+    private var generation = 0
+    private var emptyPages = 0
+    private var continueItem: MediaCardPresenter.MediaCardItem? = null
 
     interface Callback { fun getFilters(): MediaProvider.Filters }
 
@@ -62,6 +68,25 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
         page = 1
         loading = false
         hasMore = true
+        profileId = LibraryStore.activeProfileId(activity)
+        load()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val host = activity ?: return
+        val target = grid ?: return
+        val active = LibraryStore.activeProfileId(host)
+        if (profileId == active) return
+        profileId = active
+        ++generation
+        page = 1
+        loading = false
+        hasMore = true
+        emptyPages = 0
+        continueItem = null
+        target.clear()
+        background?.updateBackgroundAsync(null)
         load()
     }
 
@@ -69,25 +94,44 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
         val target = grid ?: return
         val root = view ?: return
         val filters = MediaProvider.Filters(callback?.getFilters() ?: return).apply { this.page = this@TVMediaGridFragment.page }
-        if (loading || !hasMore) return
+        if (loading || !hasMore || continueItem != null) return
         val provider = providerManager.currentMediaProvider ?: return
+        val app = activity?.applicationContext ?: return
+        val profile = profileId?.let { LibraryStore.profile(app, it) } ?: return
+        if (profile.id != LibraryStore.activeProfileId(app)) return
+        val token = generation
         loading = true
         provider.getList(null, filters, object : MediaProvider.Callback {
             override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) {
-                val result = MediaCardPresenter.convertMediaToOverview(items.orEmpty())
+                val allowed = TVStreamAccess.catalog(app, items.orEmpty(), profile)
+                val result = MediaCardPresenter.convertMediaToOverview(allowed)
                 ThreadUtils.runOnUiThread {
-                    if (view !== root || grid !== target) return@runOnUiThread
+                    if (view !== root || grid !== target || token != generation ||
+                        profile.id != LibraryStore.activeProfileId(app)) return@runOnUiThread
                     loading = false
-                    hasMore = result.isNotEmpty()
+                    hasMore = !items.isNullOrEmpty()
                     if (hasMore) {
                         page++
-                        target.addAll(target.size(), result)
+                        if (result.isNotEmpty()) {
+                            emptyPages = 0
+                            target.addAll(target.size(), result)
+                        } else {
+                            // Avoid unbounded requests when the catalog has no ratings.
+                            emptyPages++
+                            if (emptyPages < MAX_AUTO_EMPTY_PAGES) load()
+                            else {
+                                val more = MediaCardPresenter.MediaCardItem(false, loadMore = true)
+                                continueItem = more
+                                target.add(more)
+                            }
+                        }
                     }
                 }
             }
 
             override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
-                if (view !== root || grid !== target) return@runOnUiThread
+                if (view !== root || grid !== target || token != generation ||
+                    profile.id != LibraryStore.activeProfileId(app)) return@runOnUiThread
                 loading = false
                 hasMore = false
                 Toast.makeText(activity ?: return@runOnUiThread, R.string.encountered_error, Toast.LENGTH_SHORT).show()
@@ -97,7 +141,18 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
 
     override fun onItemClicked(itemViewHolder: Presenter.ViewHolder, item: Any?,
                                rowViewHolder: RowPresenter.ViewHolder, row: Row) {
+        val host = activity ?: return
+        val profile = profileId ?: return
+        if (profile != LibraryStore.activeProfileId(host)) return
+        if (item === continueItem && continueItem != null) {
+            grid?.remove(item)
+            continueItem = null
+            emptyPages = 0
+            load()
+            return
+        }
         val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return
+        if (!LibraryStore.allows(host, media, profile)) return
         val card = itemViewHolder.view as? MediaCardPresenter.CustomImageCardView ?: return
         card.customSelectedSwatch?.let { media.color = it.rgb }
         val options = ActivityOptionsCompat.makeSceneTransitionAnimation(
@@ -108,7 +163,10 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
 
     override fun onItemSelected(itemViewHolder: Presenter.ViewHolder?, item: Any?,
                                 rowViewHolder: RowPresenter.ViewHolder?, row: Row?) {
+        val host = activity ?: return
+        val profile = profileId ?: return
         val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return
+        if (profile != LibraryStore.activeProfileId(host) || !LibraryStore.allows(host, media, profile)) return
         background?.updateBackgroundAsync(media.headerImage)
         val target = grid ?: return
         val position = target.indexOf(item)
@@ -119,6 +177,10 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
         background?.destroy()
         background = null
         grid = null
+        profileId = null
+        ++generation
+        emptyPages = 0
+        continueItem = null
         loading = false
         super.onDestroyView()
     }
@@ -130,6 +192,7 @@ class TVMediaGridFragment : VerticalGridFragment(), OnItemViewClickedListener, O
 
     companion object {
         private const val COLUMNS = 6
+        private const val MAX_AUTO_EMPTY_PAGES = 3
         @JvmStatic fun newInstance() = TVMediaGridFragment()
     }
 }

@@ -61,16 +61,7 @@ object StreamRecommendations {
     fun <T> order(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String): List<T> {
         val environment = environment(context)
         val options = items.mapIndexed { index, item -> option(index.toString().padStart(6, '0'), torrent(item), label(item)) }
-        val remaining = options.toMutableList()
-        val ordered = mutableListOf<T>()
-        while (remaining.isNotEmpty()) {
-            val recommendation = SourceSelectionPolicy.recommend(remaining, environment) ?: break
-            val index = recommendation.source.id.toInt()
-            ordered.add(items[index])
-            remaining.remove(recommendation.source)
-        }
-        remaining.forEach { ordered.add(items[it.id.toInt()]) }
-        return ordered
+        return SourceSelectionPolicy.order(options, environment).map { items[it.id.toInt()] }
     }
 
     fun <T> recommended(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String): T? {

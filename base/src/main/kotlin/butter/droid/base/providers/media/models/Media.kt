@@ -2,6 +2,7 @@
 
 package butter.droid.base.providers.media.models
 
+import android.os.BadParcelableException
 import android.os.Parcel
 import android.os.Parcelable
 import butter.droid.base.manager.provider.ProviderManager
@@ -32,6 +33,17 @@ abstract class Media : Parcelable {
 
     constructor()
     constructor(input: Parcel) {
+        // Legacy parcels start with a String. Its length is -1 or nonnegative,
+        // so this marker cannot collide with a valid legacy video ID.
+        val start = input.dataPosition()
+        val version = if (input.readInt() == PARCEL_MAGIC) {
+            input.readInt().also {
+                if (it != PARCEL_VERSION) throw BadParcelableException("Unsupported Media parcel version $it")
+            }
+        } else {
+            input.setDataPosition(start)
+            0
+        }
         videoId = input.readString()
         imdbId = input.readString()
         title = input.readString()
@@ -50,6 +62,7 @@ abstract class Media : Parcelable {
                 put(key, input.readString().orEmpty())
             }
         }
+        if (version >= 1) ageRating = input.readString()
     }
 
     @ProviderManager.ProviderType
@@ -57,6 +70,8 @@ abstract class Media : Parcelable {
     override fun describeContents() = 0
 
     override fun writeToParcel(dest: Parcel, flags: Int) {
+        dest.writeInt(PARCEL_MAGIC)
+        dest.writeInt(PARCEL_VERSION)
         dest.writeString(videoId)
         dest.writeString(imdbId)
         dest.writeString(title)
@@ -72,6 +87,13 @@ abstract class Media : Parcelable {
         val values = subtitles
         dest.writeInt(values?.size ?: 0)
         values?.forEach { (key, value) -> dest.writeString(key); dest.writeString(value) }
+        dest.writeString(ageRating)
+    }
+
+    private companion object {
+        // Outside the valid range of a Parcel String length and distinct from null (-1).
+        const val PARCEL_MAGIC = Int.MIN_VALUE
+        const val PARCEL_VERSION = 1
     }
 
     class Torrent : Parcelable {

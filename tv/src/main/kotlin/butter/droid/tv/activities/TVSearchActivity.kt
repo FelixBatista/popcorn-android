@@ -18,7 +18,8 @@ class TVSearchActivity : TVBaseActivity() {
         TVButterApplication.getAppContext().component.inject(this)
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_search)
-        val fragment = supportFragmentManager.findFragmentById(R.id.search_fragment) as? TVSearchFragment
+        @Suppress("DEPRECATION")
+        val fragment = fragmentManager.findFragmentById(R.id.search_fragment) as? TVSearchFragment
         findViewById<Button>(R.id.search_filters).apply {
             visibility = if (intent.hasExtra(EXTRA_SIMILAR)) View.GONE else View.VISIBLE
             setOnClickListener {

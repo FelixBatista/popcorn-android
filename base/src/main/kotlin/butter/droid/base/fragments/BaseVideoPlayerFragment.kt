@@ -1368,15 +1368,15 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         if (!SmartDownloads.enabled(host) || LibraryStore.activeProfileId(host) != profile) return
         val episode = nextEpisode() ?: return
         val show = mCallback?.getShow() ?: return
-        if (!LibraryStore.allows(host, episode, profile)) return
+        if (!LibraryStore.allowsEpisode(host, show, episode, profile)) return
         val session = remoteSession
         prefetchStarted = true
         fun enqueue(streams: Map<String, Media.Torrent>) {
-            if (!isAdded || session != remoteSession || !SmartDownloads.enabled(host) ||
-                !LibraryStore.allows(host, episode, profile) || LibraryStore.activeProfileId(host) != profile) return
+            if (!isAdded || session != remoteSession || profileId != profile || !SmartDownloads.enabled(host) ||
+                !LibraryStore.allowsEpisode(host, show, episode, profile)) return
             val selected = StreamRecommendations.recommended(host, streams.entries.toList(), { it.value }, { it.key }) ?: return
             val info = StreamInfo(episode, show, selected.value.url, selected.value.file, null, selected.key)
-            service.enqueueSmartDownload(DownloadItem.fromStreamInfo(info, selected.value), profile)
+            service.enqueueSmartDownload(DownloadItem.fromStreamInfo(info, selected.value), profile, show, episode)
         }
         val existing = episode.torrents.orEmpty()
         if (existing.isNotEmpty()) { enqueue(existing); return }
@@ -1438,15 +1438,17 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         val host = context ?: return
         val show = mCallback?.getShow() ?: return
         val profile = profileId ?: return
-        if (!LibraryStore.allows(host, episode, profile)) return
+        if (!LibraryStore.allowsEpisode(host, show, episode, profile)) return
         val session = remoteSession
         val request = ++episodeRequest
+        fun authorized() = isAdded && isResumed && request == episodeRequest && session == remoteSession &&
+            profileId == profile && LibraryStore.allowsEpisode(host, show, episode, profile)
         fun open(streams: Map<String, Media.Torrent>) {
-            if (!isAdded || !isResumed || request != episodeRequest || session != remoteSession ||
-                !LibraryStore.allows(host, episode, profile)) return
+            if (!authorized()) return
             val entries = StreamRecommendations.order(host, streams.entries.toList(), { it.value }, { it.key })
             if (entries.isEmpty()) { Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show(); return }
             fun launch(index: Int) {
+                if (!authorized()) return
                 val entry = entries[index]
                 val info = StreamInfo(episode, show, entry.value.url, entry.value.file, null, entry.key)
                 startNextEpisode(info, show)
@@ -1465,8 +1467,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
             }
             override fun onFailure(e: Exception) {
                 handler.post {
-                    if (isAdded && request == episodeRequest && session == remoteSession)
-                        Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show()
+                    if (authorized()) Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show()
                 }
             }
         })

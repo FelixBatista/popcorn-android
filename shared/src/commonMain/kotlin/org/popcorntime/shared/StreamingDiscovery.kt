@@ -42,27 +42,36 @@ object SourceSelectionPolicy {
         return (bytes.toDouble() * 8 / duration).toLong().takeIf { it > 0 }
     }
 
+    private fun isEligible(source: SourceOption, environment: SourceEnvironment): Boolean {
+        val codec = source.codec?.lowercase()
+        val supported = environment.supportedCodecs?.map { it.lowercase() }
+        val codecCompatible = codec == null || supported == null || codec in supported
+        val fitsDisk = source.sizeBytes == null || environment.freeBytes == null ||
+            source.sizeBytes <= environment.freeBytes
+        val rate = bitrate(source)
+        val withinLimit = rate == null || environment.maximumKbps == null || rate <= environment.maximumKbps
+        return codecCompatible && fitsDisk && withinLimit
+    }
+
+    private fun ranking(environment: SourceEnvironment): Comparator<SourceOption> =
+        compareBy<SourceOption> { if (it.seeds == 0) 1 else 0 }
+            .thenBy { if (bitrate(it) != null && environment.availableKbps != null &&
+                bitrate(it)!! > environment.availableKbps) 1 else 0 }
+            .thenBy { resolutionCost(it.height, environment) }
+            .thenByDescending { languageMatches(it.audioLanguages, environment.preferredAudio) }
+            .thenByDescending { languageMatches(it.subtitleLanguages, environment.preferredSubtitle) }
+            .thenByDescending { it.seeds ?: -1 }
+            .thenBy { it.id }
+
+    /** Rank eligible sources once, then retain the input order of incompatible sources. */
+    fun order(options: List<SourceOption>, environment: SourceEnvironment): List<SourceOption> {
+        val (eligible, incompatible) = options.partition { isEligible(it, environment) }
+        return eligible.sortedWith(ranking(environment)) + incompatible
+    }
+
     fun recommend(options: List<SourceOption>, environment: SourceEnvironment): SourceRecommendation? {
-        val eligible = options.filter { source ->
-            val codec = source.codec?.lowercase()
-            val supported = environment.supportedCodecs?.map { it.lowercase() }
-            val codecCompatible = codec == null || supported == null || codec in supported
-            val fitsDisk = source.sizeBytes == null || environment.freeBytes == null ||
-                source.sizeBytes <= environment.freeBytes
-            val rate = bitrate(source)
-            val withinLimit = rate == null || environment.maximumKbps == null || rate <= environment.maximumKbps
-            codecCompatible && fitsDisk && withinLimit
-        }
-        val best = eligible.sortedWith(
-            compareBy<SourceOption> { if (it.seeds == 0) 1 else 0 }
-                .thenBy { if (bitrate(it) != null && environment.availableKbps != null &&
-                    bitrate(it)!! > environment.availableKbps) 1 else 0 }
-                .thenBy { resolutionCost(it.height, environment) }
-                .thenByDescending { languageMatches(it.audioLanguages, environment.preferredAudio) }
-                .thenByDescending { languageMatches(it.subtitleLanguages, environment.preferredSubtitle) }
-                .thenByDescending { it.seeds ?: -1 }
-                .thenBy { it.id }
-        ).firstOrNull() ?: return null
+        val best = options.asSequence().filter { isEligible(it, environment) }
+            .minWithOrNull(ranking(environment)) ?: return null
         val reasons = buildList {
             if (best.height != null) add("resolution")
             if (best.codec != null && environment.supportedCodecs != null) add("decoder")

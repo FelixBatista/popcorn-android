@@ -22,6 +22,7 @@ import butter.droid.activities.base.ButterBaseActivity
 import butter.droid.base.providers.media.AndroidCatalogDiscovery
 import butter.droid.base.providers.media.DiscoveryFiltersDialog
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.utils.LibraryStore
 import butter.droid.fragments.SearchResultsFragment
 import butter.droid.utils.ToolbarUtils
 import org.popcorntime.shared.DiscoveryFilter
@@ -32,6 +33,7 @@ class SearchActivity : ButterBaseActivity() {
     private var search: SearchView? = null
     private var filters = DiscoveryFilter()
     private var suggestions: SimpleCursorAdapter? = null
+    private var suggestionProfile: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         MobileButterApplication.getAppContext().component.inject(this)
@@ -82,14 +84,28 @@ class SearchActivity : ButterBaseActivity() {
             }
             override fun onQueryTextChange(query: String?): Boolean {
                 val value = query.orEmpty()
-                val cursor = MatrixCursor(arrayOf(BaseColumns._ID, "suggest_text_1"))
-                if (value.isNotBlank()) AndroidCatalogDiscovery.search(this@SearchActivity, value, filters)
-                    .mapNotNull { it.title }.distinct().take(6).forEachIndexed { index, title -> cursor.addRow(arrayOf(index, title)) }
-                suggestions?.changeCursor(cursor)
+                updateSuggestions(value)
                 fragment?.submit(value, filters)
                 return true
             }
         })
+    }
+
+    private fun updateSuggestions(value: String) {
+        val adapter = suggestions ?: return
+        val profile = LibraryStore.activeProfileId(this)
+        suggestionProfile = profile
+        val cursor = MatrixCursor(arrayOf(BaseColumns._ID, "suggest_text_1"))
+        if (value.isNotBlank()) AndroidCatalogDiscovery.search(this, value, filters, profile)
+            .mapNotNull { it.title }.distinct().take(6).forEachIndexed { index, title -> cursor.addRow(arrayOf(index, title)) }
+        adapter.changeCursor(cursor)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (suggestions != null && suggestionProfile != LibraryStore.activeProfileId(this)) {
+            updateSuggestions(search?.query?.toString().orEmpty())
+        }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {

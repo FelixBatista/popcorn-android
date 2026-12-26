@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -51,6 +52,8 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
     private var endReached = false
     private var page = 1
     private var profileId: String? = null
+    private var generation = 0
+    private var waitingForMore = false
     private val filters = MediaProvider.Filters()
 
     private class Views(val root: View) {
@@ -58,47 +61,65 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         val recycler: RecyclerView = root.findViewById(R.id.recyclerView)
         val empty: SharedMessageView = root.findViewById(R.id.emptyView)
         val progressText: TextView = root.findViewById(R.id.progress_textview)
+        val more: Button = root.findViewById(R.id.catalog_load_more)
     }
 
-    private val callback: MediaProvider.Callback = object : MediaProvider.Callback {
-        override fun onSuccess(filters: MediaProvider.Filters?, incoming: ArrayList<Media>?) {
-            val host = context ?: return
-            val received = incoming.orEmpty()
-            val profile = LibraryStore.activeProfile(host)
-            val result = ArrayList(received.filter { LibraryStore.allows(host, it, profile) })
-            ThreadUtils.runOnUiThread {
-                val grid = adapter ?: return@runOnUiThread
-                if (!isAdded) return@runOnUiThread
-                result.removeAll(items.toSet())
-                endReached = received.isEmpty()
-                if (result.isEmpty() && !endReached && items.isEmpty() && page < 10) {
-                    page++
-                    this@MediaListFragment.filters.page = page
-                    providerManager.currentMediaProvider.getList(items, MediaProvider.Filters(this@MediaListFragment.filters), callback)
-                    return@runOnUiThread
-                }
-                if (!endReached) {
+    /** Each page owns its profile and generation, including callbacks arriving after a reset. */
+    private fun loadPage(emptyPages: Int = 0) {
+        val host = context?.applicationContext ?: return
+        val root = views?.root ?: return
+        val profile = LibraryStore.activeProfile(host)
+        if (profile.id != profileId) return
+        val token = ++generation
+        val requestedPage = page
+        val requestFilters = MediaProvider.Filters(filters).apply { page = requestedPage }
+        val provider = providerManager.currentMediaProvider
+        fun currentRequest() = isAdded && !isDetached && views?.root === root && token == generation &&
+            profileId == profile.id && LibraryStore.activeProfileId(host) == profile.id &&
+            providerManager.currentMediaProvider === provider
+
+        provider.getList(requestFilters, object : MediaProvider.Callback {
+            override fun onSuccess(filters: MediaProvider.Filters?, incoming: ArrayList<Media>?) {
+                val received = incoming.orEmpty()
+                val allowed = received.filter { LibraryStore.allows(host, it, profile) }
+                ThreadUtils.runOnUiThread {
+                    if (!currentRequest()) return@runOnUiThread
+                    val grid = adapter ?: return@runOnUiThread
+                    val known = items.mapTo(HashSet(), ::itemKey)
+                    val result = allowed.filter { known.add(itemKey(it)) }
+                    endReached = received.isEmpty()
+                    page = requestedPage + 1
+                    if (result.isEmpty() && !endReached) {
+                        if (emptyPages < 9) {
+                            loadPage(emptyPages + 1)
+                            return@runOnUiThread
+                        }
+                        waitingForMore = true
+                    }
                     items.addAll(result)
-                    page++
                     grid.setItems(items)
+                    setState(State.LOADED)
                 }
-                setState(State.LOADED)
             }
-        }
 
-        override fun onFailure(error: Exception?) {
-            ThreadUtils.runOnUiThread {
-                val current = views ?: return@runOnUiThread
-                if (!isAdded || isDetached) return@runOnUiThread
-                endReached = true
-                adapter?.takeIf { it.isLoading }?.removeLoading()
-                if (error?.message != "Canceled") {
-                    Snackbar.make(current.root, R.string.unknown_error, Snackbar.LENGTH_SHORT).show()
+            override fun onFailure(error: Exception?) {
+                ThreadUtils.runOnUiThread {
+                    if (!currentRequest()) return@runOnUiThread
+                    val current = views ?: return@runOnUiThread
+                    endReached = true
+                    adapter?.takeIf { it.isLoading }?.removeLoading()
+                    if (error?.message != "Canceled") {
+                        Snackbar.make(current.root, R.string.unknown_error, Snackbar.LENGTH_SHORT).show()
+                    }
+                    setState(State.LOADED)
                 }
-                setState(State.LOADED)
             }
-        }
+        })
     }
+
+    private fun itemKey(media: Media): Any = media.videoId?.takeIf(String::isNotBlank)?.let {
+        "${media.getProviderType()}:$it"
+    } ?: media
 
     private val scrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -107,16 +128,20 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
             val grid = adapter ?: return
             val count = layout.itemCount - if (grid.isLoading) 1 else 0
             val first = layout.findFirstVisibleItemPosition()
-            if (!endReached && state !in setOf(State.SEARCHING, State.LOADING_PAGE, State.LOADING) &&
+            if (!endReached && !waitingForMore && state !in setOf(State.SEARCHING, State.LOADING_PAGE, State.LOADING) &&
                 count - layout.childCount <= first + loadingThreshold) {
-                filters.page = page
                 setState(State.LOADING_PAGE)
-                providerManager.currentMediaProvider.getList(items, MediaProvider.Filters(filters), callback)
+                loadPage()
             }
         }
     }
 
     private val itemClick = MediaGridAdapter.OnItemClickListener { view, item, position ->
+        val host = context ?: return@OnItemClickListener
+        val profile = profileId ?: return@OnItemClickListener
+        if (profile != LibraryStore.activeProfileId(host) || !LibraryStore.allows(host, item, profile)) {
+            return@OnItemClickListener
+        }
         if (mode == Mode.RECENT) {
             recentEntries.getOrNull(position)?.info?.let { info ->
                 if (info.getTorrentUrl().isNullOrEmpty() && !info.getVideoLocation().isNullOrEmpty()) {
@@ -126,13 +151,13 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         } else {
             val holder = views?.recycler?.getChildViewHolder(view) as? MediaGridAdapter.ViewHolder
             val bitmap = (holder?.coverImage?.drawable as? BitmapDrawable)?.bitmap
-            if (bitmap == null) showLoadingDialog(position)
+            if (bitmap == null) showLoadingDialog(position, item, profile)
             else Palette.Builder(bitmap).generate { palette ->
                 if (!isAdded || views == null) return@generate
                 val fallback = ContextCompat.getColor(requireContext(), R.color.primary)
                 item.color = palette?.getVibrantColor(-1)?.takeUnless { it == -1 }
                     ?: palette?.getMutedColor(fallback) ?: fallback
-                showLoadingDialog(position)
+                showLoadingDialog(position, item, profile)
             }
         }
     }
@@ -163,7 +188,15 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        if (profileId == null) profileId = LibraryStore.activeProfileId(requireContext())
+        val active = LibraryStore.activeProfileId(requireContext())
+        if (profileId != active) resetListing(active)
+        views?.more?.setOnClickListener {
+            if (!waitingForMore || profileId != LibraryStore.activeProfileId(requireContext())) return@setOnClickListener
+            waitingForMore = false
+            setState(if (items.isEmpty()) State.LOADING else State.LOADING_PAGE)
+            updateUi()
+            loadPage()
+        }
         val recycler = views?.recycler ?: return
         recycler.addOnScrollListener(scrollListener)
         adapter = MediaGridAdapter(requireContext(), items, columns).also {
@@ -177,10 +210,17 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         super.onActivityCreated(savedInstanceState)
         when {
             mode == Mode.RECENT -> reloadRecentEntries()
-            mode == Mode.SEARCH -> views?.empty?.setText(getString(R.string.no_search_results))
+            mode == Mode.SEARCH -> {
+                views?.empty?.setText(getString(R.string.no_search_results))
+                if (!filters.keywords.isNullOrBlank() && items.isEmpty()) {
+                    setState(State.SEARCHING)
+                    loadPage()
+                } else updateUi()
+            }
+            waitingForMore -> updateUi()
             adapter?.itemCount == 0 -> {
                 setState(State.LOADING)
-                providerManager.currentMediaProvider.getList(MediaProvider.Filters(filters), callback)
+                loadPage()
             }
             else -> updateUi()
         }
@@ -188,25 +228,35 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     override fun onResume() {
         super.onResume()
-        val grid = adapter ?: return
+        if (adapter == null) return
         val active = LibraryStore.activeProfileId(requireContext())
         val changed = profileId != active
-        profileId = active
+        if (changed) resetListing(active)
         if (mode == Mode.RECENT) reloadRecentEntries()
         else if (changed) {
-            items.clear()
-            grid.clearItems()
-            page = 1
-            filters.page = 1
-            endReached = false
-            if (mode == Mode.NORMAL) {
+            if (mode == Mode.NORMAL || !filters.keywords.isNullOrBlank()) {
                 setState(State.LOADING)
-                providerManager.currentMediaProvider.getList(MediaProvider.Filters(filters), callback)
+                loadPage()
             } else setState(State.LOADED)
         }
     }
 
+    private fun resetListing(profile: String) {
+        generation++
+        profileId = profile
+        items.clear()
+        recentEntries.clear()
+        adapter?.clearItems()
+        page = 1
+        filters.page = 1
+        endReached = false
+        waitingForMore = false
+        state = State.UNINITIALISED
+    }
+
     override fun onDestroyView() {
+        generation++
+        if (!waitingForMore) state = if (items.isEmpty()) State.UNINITIALISED else State.LOADED
         views?.recycler?.removeOnScrollListener(scrollListener)
         views?.recycler?.adapter = null
         views = null
@@ -237,37 +287,29 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     fun changeGenre(genre: String?) {
         if (mode != Mode.NORMAL || (filters.genre ?: "") == (genre ?: "")) return
-        val grid = adapter ?: return
-        items.clear()
-        grid.clearItems()
+        if (adapter == null) return
+        resetListing(LibraryStore.activeProfileId(requireContext()))
         filters.genre = genre
-        filters.page = 1
-        page = 1
-        endReached = false
         setState(State.LOADING)
-        providerManager.currentMediaProvider.getList(MediaProvider.Filters(filters), callback)
+        loadPage()
     }
 
     fun triggerSearch(searchQuery: String) {
         if (mode == Mode.RECENT || !isAdded) return
-        val grid = adapter ?: return
+        if (adapter == null) return
         if (!NetworkUtils.isNetworkConnected(requireContext())) {
             Toast.makeText(context, R.string.network_message, Toast.LENGTH_SHORT).show()
             return
         }
         providerManager.currentMediaProvider.cancel()
-        endReached = false
-        items.clear()
-        grid.clearItems()
+        resetListing(LibraryStore.activeProfileId(requireContext()))
+        filters.keywords = searchQuery.takeIf(String::isNotEmpty)
         if (searchQuery.isEmpty()) {
             setState(State.LOADED)
             return
         }
         setState(State.SEARCHING)
-        page = 1
-        filters.page = page
-        filters.keywords = searchQuery
-        providerManager.currentMediaProvider.getList(MediaProvider.Filters(filters), callback)
+        loadPage()
     }
 
     private fun setState(value: State) {
@@ -281,6 +323,7 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         if (!isAdded) return
         val current = views ?: return
         val grid = adapter ?: return
+        current.more.visibility = if (waitingForMore) View.VISIBLE else View.GONE
         when (state) {
             State.LOADING_DETAIL -> loadingMessage = R.string.loading_details
             State.SEARCHING -> loadingMessage = R.string.searching
@@ -312,9 +355,12 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
     }
 
     @Suppress("DEPRECATION")
-    private fun showLoadingDialog(position: Int) {
+    private fun showLoadingDialog(position: Int, item: Media, profile: String) {
         if (!isAdded || parentFragmentManager.isStateSaved) return
-        LoadingDetailDialogFragment.newInstance(position).apply {
+        val host = context ?: return
+        if (profile != profileId || profile != LibraryStore.activeProfileId(host) ||
+            items.getOrNull(position) !== item || !LibraryStore.allows(host, item, profile)) return
+        LoadingDetailDialogFragment.newInstance(position, profile).apply {
             setTargetFragment(this@MediaListFragment, LOADING_DIALOG_FRAGMENT)
             show(parentFragmentManager, DIALOG_LOADING_DETAIL)
         }
@@ -328,7 +374,10 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     override fun onDetailLoadSuccess(item: Media?) {
         ThreadUtils.runOnUiThread {
-            if (isAdded && item != null) MediaDetailActivity.startActivity(requireContext(), item)
+            val host = context ?: return@runOnUiThread
+            val profile = profileId ?: return@runOnUiThread
+            if (isAdded && item != null && profile == LibraryStore.activeProfileId(host) &&
+                LibraryStore.allows(host, item, profile)) MediaDetailActivity.startActivity(host, item)
         }
     }
 

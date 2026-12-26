@@ -27,6 +27,7 @@ import butter.droid.base.providers.media.models.Show
 import butter.droid.base.torrent.DownloadItem
 import butter.droid.base.torrent.Magnet
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.ThreadUtils
@@ -34,6 +35,7 @@ import butter.droid.ui.StreamPicker
 import butter.droid.ui.SubtitleSelector
 import butter.droid.widget.BottomSheetScrollView
 import com.squareup.picasso.Picasso
+import okhttp3.Call
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -50,6 +52,8 @@ class EpisodeDialogFragment : DialogFragment() {
     private var closing = false
     private var touching = false
     private var streamRequest = false
+    private var streamCall: Call? = null
+    private var streamRequestId = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +85,9 @@ class EpisodeDialogFragment : DialogFragment() {
         val current = episode ?: return
         val currentShow = show ?: return
         val context = view.context
+        val profile = LibraryStore.activeProfileId(context)
+        fun canUseCurrent() = profile == LibraryStore.activeProfileId(context) &&
+            LibraryStore.allows(context, currentShow, profile) && LibraryStore.allows(context, current, profile)
         val scroll = view.findViewById<BottomSheetScrollView>(R.id.scrollview)
         val placeholder = view.findViewById<View>(R.id.placeholder)
         placeholder.layoutParams = placeholder.layoutParams.apply { height = PixelUtils.getScreenHeight(requireActivity()) }
@@ -120,11 +127,12 @@ class EpisodeDialogFragment : DialogFragment() {
             current, currentShow, choice.torrent.url, choice.torrent.file, subtitle, choice.key
         )
         fun playChoice(choice: StreamPicker.Choice) {
+            if (!canUseCurrent()) return
             val activity = activity as? MediaDetailActivity ?: return
             smoothDismiss()
             activity.playEpisodeStream(info(choice), currentShow)
         }
-        val streams = StreamPicker(view, ::select, ::playChoice) { choice ->
+        val streams = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent) { choice ->
             val service = (activity as? MediaDetailActivity)?.getTorrentService()
             if (service == null) Toast.makeText(context, R.string.download_service_unavailable, Toast.LENGTH_SHORT).show()
             else {
@@ -133,19 +141,21 @@ class EpisodeDialogFragment : DialogFragment() {
             }
         }
         picker = streams
+        streams.onRequestStreams = {
+            if (!streamRequest) loadStreams(view, currentShow, current, streams)
+        }
         play.setOnClickListener {
             streams.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
         }
-        openMagnet.setOnClickListener { activity?.let { magnet?.open(it) } }
+        openMagnet.setOnClickListener { if (canUseCurrent()) activity?.let { magnet?.open(it) } }
         SubtitleSelector(this, view, providers) { subtitle = it }.load(current)
         if (!current.torrents.isNullOrEmpty()) streams.setChoices(current.torrents)
-        else loadStreams(view, currentShow, current, streams)
 
         val threshold = PixelUtils.getPixelsFromDp(requireActivity(), 220)
         scroll.setListener(object : BottomSheetScrollView.Listener {
             override fun onScroll(scrollY: Int, direction: BottomSheetScrollView.Direction) = Unit
-            override fun onTouch(value: Boolean) {
-                touching = value
+            override fun onTouch(touching: Boolean) {
+                this@EpisodeDialogFragment.touching = touching
                 if (!touching && opened && scroll.scrollY <= threshold) smoothDismiss()
             }
             override fun onScrollStart() = Unit
@@ -161,20 +171,29 @@ class EpisodeDialogFragment : DialogFragment() {
         }, 250)
     }
 
-    private fun loadStreams(view: View, show: Show, episode: Episode, streams: StreamPicker) {
+    private fun loadStreams(view: View, show: Show, episode: Episode, streamPicker: StreamPicker) {
         val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
         if (provider == null) {
-            streams.setChoices(emptyMap())
+            streamPicker.setLoadError()
             return
         }
-        streams.setLoading(true)
+        streamPicker.setLoading(true)
         streamRequest = true
-        fun update() = ThreadUtils.runOnUiThread {
-            if (this.view === view && isAdded) streams.setChoices(episode.torrents)
-        }
-        provider.getEpisodeStreams(show, episode, object : TVProvider.EpisodeStreamsCallback {
-            override fun onSuccess(streams: Map<String, Media.Torrent>) = update()
-            override fun onFailure(e: Exception) = update()
+        val requestId = ++streamRequestId
+        streamCall = provider.getEpisodeStreams(show, episode, object : TVProvider.EpisodeStreamsCallback {
+            override fun onSuccess(streams: Map<String, Media.Torrent>) = ThreadUtils.runOnUiThread {
+                if (requestId != streamRequestId) return@runOnUiThread
+                streamRequest = false
+                streamCall = null
+                if (this@EpisodeDialogFragment.view === view && isAdded) streamPicker.setChoices(streams)
+            }
+
+            override fun onFailure(e: Exception) = ThreadUtils.runOnUiThread {
+                if (requestId != streamRequestId) return@runOnUiThread
+                streamRequest = false
+                streamCall = null
+                if (this@EpisodeDialogFragment.view === view && isAdded) streamPicker.setLoadError()
+            }
         })
     }
 
@@ -193,13 +212,19 @@ class EpisodeDialogFragment : DialogFragment() {
     }
 
     override fun onDismiss(dialog: DialogInterface) {
-        if (::providers.isInitialized && streamRequest) {
-            providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW)?.cancel()
-        }
+        cancelStreamRequest()
         super.onDismiss(dialog)
     }
 
+    private fun cancelStreamRequest() {
+        streamRequestId++
+        streamCall?.cancel()
+        streamCall = null
+        streamRequest = false
+    }
+
     override fun onDestroyView() {
+        cancelStreamRequest()
         view?.findViewById<BottomSheetScrollView>(R.id.scrollview)?.setListener(null)
         view?.findViewById<ImageView>(R.id.header_image)?.let { Picasso.get().cancelRequest(it) }
         picker = null

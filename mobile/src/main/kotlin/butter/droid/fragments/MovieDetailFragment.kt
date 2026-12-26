@@ -18,7 +18,11 @@ import butter.droid.activities.MediaDetailActivity
 import butter.droid.activities.VideoPlayerActivity
 import butter.droid.base.ButterApplication
 import butter.droid.base.content.preferences.Prefs
+import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.manager.youtube.YouTubeManager
+import butter.droid.base.providers.media.MoviesProvider
+import butter.droid.base.providers.media.StreamOptions
+import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.torrent.DownloadItem
 import butter.droid.base.torrent.Magnet
@@ -28,12 +32,14 @@ import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.ThreadUtils
 import butter.droid.fragments.base.BaseDetailFragment
 import butter.droid.fragments.dialog.SynopsisDialogFragment
 import butter.droid.ui.StreamPicker
 import butter.droid.ui.SubtitleSelector
 import com.google.android.material.snackbar.Snackbar
 import com.squareup.picasso.Picasso
+import okhttp3.Call
 
 class MovieDetailFragment : BaseDetailFragment() {
     private var movie: Movie? = null
@@ -41,6 +47,7 @@ class MovieDetailFragment : BaseDetailFragment() {
     private var subtitle: String? = null
     private var magnet: Magnet? = null
     private var magnetUrl: String? = null
+    private var streamCall: Call? = null
     private val youtube = YouTubeManager()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +65,8 @@ class MovieDetailFragment : BaseDetailFragment() {
         super.onViewCreated(view, savedInstanceState)
         val current = movie ?: return
         val context = view.context
+        val profile = LibraryStore.activeProfileId(context)
+        fun canUseCurrent() = profile == LibraryStore.activeProfileId(context) && LibraryStore.allows(context, current, profile)
         view.findViewById<TextView>(R.id.title).text = current.title
         val rating = view.findViewById<RatingBar>(R.id.rating)
         val score = current.rating?.toDoubleOrNull()?.takeIf { it >= 0 }?.toInt()
@@ -93,7 +102,7 @@ class MovieDetailFragment : BaseDetailFragment() {
         val trailer = view.findViewById<Button>(R.id.watch_trailer)
         trailer.visibility = if (current.trailer.isNullOrEmpty()) View.GONE else View.VISIBLE
         trailer.setOnClickListener {
-            if (!LibraryStore.allows(context, current)) return@setOnClickListener
+            if (!canUseCurrent()) return@setOnClickListener
             val url = current.trailer ?: return@setOnClickListener
             if (youtube.isYouTubeUrl(url)) youtube.openVideo(context, url)
             else VideoPlayerActivity.startActivity(requireContext(), StreamInfo(current, null, null, "", null, "", url))
@@ -102,11 +111,13 @@ class MovieDetailFragment : BaseDetailFragment() {
         play.background = PixelUtils.changeDrawableColor(context, R.drawable.play_button_circle, current.color)
         val health = view.findViewById<ImageView>(R.id.health)
         val openMagnet = view.findViewById<ImageButton>(R.id.magnet)
+        fun streamHealth(torrent: Media.Torrent) =
+            if (StreamOptions.isHealthy(torrent)) TorrentHealth.GOOD else TorrentHealth.BAD
         fun select(choice: StreamPicker.Choice?) {
             val torrent = choice?.torrent
             health.visibility = if (torrent == null) View.GONE else View.VISIBLE
             if (torrent != null) {
-                health.setImageResource(TorrentHealth.calculate(torrent.seeds ?: 0, torrent.peers ?: 0).getImageResource())
+                health.setImageResource(streamHealth(torrent).getImageResource())
                 if (magnetUrl != torrent.url) {
                     magnetUrl = torrent.url
                     magnet = Magnet(context, torrent.url)
@@ -118,18 +129,18 @@ class MovieDetailFragment : BaseDetailFragment() {
             val torrent = picker?.current()?.torrent ?: return@setOnClickListener
             val seeds = torrent.seeds ?: 0
             val peers = torrent.peers ?: 0
-            val status = TorrentHealth.calculate(seeds, peers)
+            val status = streamHealth(torrent)
             Snackbar.make(view, getString(R.string.health_info, getString(status.getStringResource()), seeds, peers), Snackbar.LENGTH_LONG)
                 .setAction(R.string.close) { }.show()
         }
-        openMagnet.setOnClickListener { magnet?.open(requireActivity()) }
+        openMagnet.setOnClickListener { if (canUseCurrent()) magnet?.open(requireActivity()) }
         fun info(choice: StreamPicker.Choice) = StreamInfo(
             current, null, choice.torrent.url, choice.torrent.file, subtitle, choice.key
         )
         fun playChoice(choice: StreamPicker.Choice) {
-            (activity as? FragmentListener)?.playStream(info(choice))
+            if (canUseCurrent()) (activity as? FragmentListener)?.playStream(info(choice))
         }
-        val streams = StreamPicker(view, ::select, ::playChoice) { choice ->
+        val streamPicker = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent) { choice ->
             val service = (activity as? MediaDetailActivity)?.getTorrentService()
             if (service == null) Toast.makeText(context, R.string.download_service_unavailable, Toast.LENGTH_SHORT).show()
             else {
@@ -137,20 +148,52 @@ class MovieDetailFragment : BaseDetailFragment() {
                 Toast.makeText(context, R.string.download_queued, Toast.LENGTH_SHORT).show()
             }
         }
-        picker = streams
+        picker = streamPicker
+        var loadingStreams = false
+        streamPicker.onRequestStreams = {
+            if (canUseCurrent() && !loadingStreams) {
+                val provider = MobileButterApplication.getAppContext().component.providerManager()
+                    .getMediaProvider(ProviderManager.PROVIDER_TYPE_MOVIE) as? MoviesProvider
+                if (provider == null) {
+                    streamPicker.setLoadError()
+                } else {
+                    loadingStreams = true
+                    streamPicker.setLoading(true)
+                    streamCall = provider.getMovieStreams(current, object : MoviesProvider.MovieStreamsCallback {
+                        override fun onSuccess(streams: Map<String, Media.Torrent>) = ThreadUtils.runOnUiThread {
+                            loadingStreams = false
+                            if (this@MovieDetailFragment.view === view && isAdded) {
+                                streamCall = null
+                                streamPicker.setChoices(streams)
+                            }
+                        }
+
+                        override fun onFailure(e: Exception) = ThreadUtils.runOnUiThread {
+                            loadingStreams = false
+                            if (this@MovieDetailFragment.view === view && isAdded) {
+                                streamCall = null
+                                streamPicker.setLoadError()
+                            }
+                        }
+                    })
+                }
+            }
+        }
         play.setOnClickListener {
-            streams.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+            streamPicker.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
         }
         val language = PrefUtils.get(context, Prefs.LOCALE, ButterApplication.getSystemLanguage())
         val contentLanguage = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, language)).language
         val choices = current.torrents?.get(contentLanguage)
             ?: current.torrents?.get("en") ?: current.torrents?.values?.firstOrNull()
-        streams.setChoices(choices)
+        choices?.takeIf { it.isNotEmpty() }?.let(streamPicker::setChoices)
         SubtitleSelector(this, view, MobileButterApplication.getAppContext().component.providerManager()) { subtitle = it }.load(current)
         view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).fit().centerCrop().into(it) }
     }
 
     override fun onDestroyView() {
+        streamCall?.cancel()
+        streamCall = null
         picker = null
         magnet = null
         magnetUrl = null

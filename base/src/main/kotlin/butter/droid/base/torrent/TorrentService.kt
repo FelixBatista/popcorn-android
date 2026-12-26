@@ -3,6 +3,8 @@
 package butter.droid.base.torrent
 
 import butter.droid.base.utils.LibraryStore
+import butter.droid.base.providers.media.models.Episode
+import butter.droid.base.providers.media.models.Show
 import butter.droid.base.utils.SmartDownloads
 import org.popcorntime.shared.SmartDownloadDecision
 import android.app.NotificationChannel
@@ -349,8 +351,11 @@ open class TorrentService : Service(), TorrentServerListener, SharedPreferences.
     }
 
     /** Automatic requests are admitted only for the active, authorized profile. */
-    fun enqueueSmartDownload(item: DownloadItem, profileId: String): Boolean {
-        if (profileId != LibraryStore.activeProfileId(this)) return false
+    fun enqueueSmartDownload(item: DownloadItem, profileId: String, show: Show, episode: Episode): Boolean {
+        if (item.getVideoId().isNullOrBlank() || item.getVideoId() != episode.videoId ||
+            episode.imdbId.isNullOrBlank() || episode.imdbId !in setOf(show.imdbId, show.videoId)) return false
+        if (!LibraryStore.allowsEpisode(this, show, episode, profileId)) return false
+        item.setShowForAuthorization(show)
         item.assignProfile(profileId, automatic = true)
         if (!downloadAllowedForProfile(item, profileId)) return false
         if (SmartDownloads.decision(this, item, profileId, downloads) != SmartDownloadDecision.QUEUE) return false

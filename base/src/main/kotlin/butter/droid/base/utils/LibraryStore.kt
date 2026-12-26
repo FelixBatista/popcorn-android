@@ -294,6 +294,12 @@ object LibraryStore {
         return ProfilePolicy.allows(profile, media?.let { rating(context, it) })
     }
 
+    /** Both the series and the episode must remain authorized for the active profile. */
+    fun allowsEpisode(context: Context, show: Show?, episode: Episode?, profileId: String): Boolean =
+        show != null && episode != null && activeProfileId(context) == profileId &&
+            allows(context, show, profileId) && allows(context, episode, profileId) &&
+            activeProfileId(context) == profileId
+
     private fun rating(context: Context, media: Media): Int? {
         val id = media.videoId?.takeIf { it.isNotBlank() } ?: return rating(media)
         val key = "rating:${media.getProviderType()}:$id"

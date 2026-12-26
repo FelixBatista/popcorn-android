@@ -34,6 +34,7 @@ class SearchResultsFragment : Fragment() {
     private var filter = DiscoveryFilter()
     private var similar: Media? = null
     private var detailRequest = 0
+    private var profileId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,12 +70,24 @@ class SearchResultsFragment : Fragment() {
         pending?.let(handler::removeCallbacks)
         val context = context ?: return
         val profile = LibraryStore.activeProfileId(context)
+        if (profileId != profile) {
+            profileId = profile
+            detailRequest++
+            adapter?.clearItems()
+            view?.findViewById<View>(R.id.emptyView)?.visibility = View.VISIBLE
+        }
         val task = Runnable {
-            if (token != generation || !isAdded) return@Runnable
+            if (token != generation || !isAdded || view == null || profile != LibraryStore.activeProfileId(context)) return@Runnable
             val selected = similar
+            if (selected != null && !LibraryStore.allows(context, selected, profile)) {
+                adapter?.clearItems()
+                view?.findViewById<View>(R.id.emptyView)?.visibility = View.VISIBLE
+                return@Runnable
+            }
             val local = if (selected == null) AndroidCatalogDiscovery.search(context, query, filter, profile)
                 else AndroidCatalogDiscovery.similar(context, selected, profile)
             adapter?.setItems(ArrayList(local))
+            view?.findViewById<View>(R.id.emptyView)?.visibility = if (local.isEmpty()) View.VISIBLE else View.GONE
             val providers = MobileButterApplication.getAppContext().component.providerManager()
             AndroidCatalogDiscovery.query(context, providers, if (selected == null) query else "", filter, profile) { results, failed ->
                 if (token != generation || !isAdded || view == null || profile != LibraryStore.activeProfileId(context)) return@query
@@ -86,6 +99,12 @@ class SearchResultsFragment : Fragment() {
         }
         pending = task
         handler.postDelayed(task, if (immediate) 0 else 300)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val context = context ?: return
+        if (profileId != LibraryStore.activeProfileId(context)) submit(query, filter, immediate = true)
     }
 
     private fun open(media: Media) {
@@ -104,7 +123,11 @@ class SearchResultsFragment : Fragment() {
                 }
             }
             override fun onFailure(e: Exception?) {
-                handler.post { if (isAdded && token == detailRequest) Toast.makeText(context, R.string.unknown_error, Toast.LENGTH_SHORT).show() }
+                handler.post {
+                    if (isAdded && token == detailRequest && profile == LibraryStore.activeProfileId(context)) {
+                        Toast.makeText(context, R.string.unknown_error, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         if (provider is TVProvider) provider.getDetailMetadata(arrayListOf(media), 0, callback)

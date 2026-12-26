@@ -43,11 +43,14 @@ import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PrefUtils
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVStreamLoadingActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
+import butter.droid.tv.ui.TVStreamPicker
+import butter.droid.tv.utils.TVStreamAccess
 import butter.droid.tv.events.*
 import de.greenrobot.event.EventBus
 
@@ -75,6 +78,7 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private var show: Show? = null
     private var next: Episode? = null
     private var previous: Episode? = null
+    private var streamPicker: TVStreamPicker? = null
     private var loadingEpisode = false
     private var keepRegistration = false
     private var ready = false
@@ -191,6 +195,12 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
         cancelSeek()
         if (EventBus.getDefault().isRegistered(this)) EventBus.getDefault().unregister(this)
         super.onDestroy()
+    }
+
+    override fun onDestroyView() {
+        streamPicker?.dismiss()
+        streamPicker = null
+        super.onDestroyView()
     }
 
     fun setKeepEventBusRegistration(value: Boolean) { keepRegistration = value }
@@ -368,52 +378,48 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
 
     private fun playEpisode(episode: Episode) {
         val host = activity ?: return
-        if (loadingEpisode) return
-        if (episode.torrents.isNullOrEmpty()) {
-            val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
-            if (provider != null) {
-                loadingEpisode = true
-                provider.getEpisodeStreams(show, episode, object : TVProvider.EpisodeStreamsCallback {
+        val currentShow = show ?: return
+        val profileId = LibraryStore.activeProfileId(host)
+        if (!TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)) return
+        streamPicker?.dismiss()
+        val picker = TVStreamPicker(
+            host, episode.title.orEmpty(), episode.torrents,
+            onRequest = { target ->
+                val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
+                if (provider == null) {
+                    target.setError()
+                    null
+                }
+                else provider.getEpisodeStreams(currentShow, episode, object : TVProvider.EpisodeStreamsCallback {
                     override fun onSuccess(streams: Map<String, Media.Torrent>) = host.runOnUiThread {
-                        loadingEpisode = false
-                        if (isAdded && !host.isFinishing) showSources(episode)
+                        target.setStreams(streams)
                     }
-                    override fun onFailure(e: Exception) = host.runOnUiThread {
-                        loadingEpisode = false
-                        if (isAdded) Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_LONG).show()
-                    }
+                    override fun onFailure(e: Exception) = host.runOnUiThread { target.setError() }
                 })
-                return
-            }
-        }
-        showSources(episode)
+            },
+            canPlay = {
+                isAdded && activity === host && show === currentShow &&
+                    TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)
+            },
+            onPlay = { choice ->
+                val torrent = choice.torrent
+                onTorrentSelected(currentShow, episode, torrent,
+                    torrent.quality?.takeIf(String::isNotBlank) ?: choice.key, profileId)
+            },
+        )
+        streamPicker = picker
+        picker.show()
     }
 
-    private fun showSources(episode: Episode) {
+    private fun onTorrentSelected(currentShow: Show, episode: Episode, torrent: Media.Torrent, quality: String,
+                                  profileId: String) {
         val host = activity ?: return
-        val entries = DefaultQuality.prioritize(host, episode.torrents.orEmpty().entries.sortedBy { it.key }) {
-            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
-        }
-        val dialog = AlertDialog.Builder(host).setTitle(episode.title)
-        when (entries.size) {
-            0 -> dialog.setMessage(R.string.no_video_found).show()
-            1 -> dialog.setPositiveButton(R.string.play) { _, _ ->
-                onTorrentSelected(episode, entries[0].value, entries[0].key)
-            }.show()
-            else -> dialog.setSingleChoiceItems(entries.map { it.key }.toTypedArray(), 0) { choice, index ->
-                onTorrentSelected(episode, entries[index].value, entries[index].key)
-                choice.dismiss()
-            }.show()
-        }
-    }
-
-    private fun onTorrentSelected(episode: Episode, torrent: Media.Torrent, quality: String) {
-        val host = activity ?: return
+        if (show !== currentShow || !TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)) return
         (host as? TorrentActivity)?.getTorrentService()?.stopStreaming()
         val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
-        val stream = StreamInfo(episode, show, torrent.url, torrent.file, subtitle, quality)
-        if (host is TVVideoPlayerActivity) host.skipTo(stream, show)
-        else TVStreamLoadingActivity.startActivity(host, stream, show)
+        val stream = StreamInfo(episode, currentShow, torrent.url, torrent.file, subtitle, quality)
+        if (host is TVVideoPlayerActivity) host.skipTo(stream, currentShow)
+        else TVStreamLoadingActivity.startActivity(host, stream, currentShow)
     }
 
     private class DescriptionPresenter : AbstractDetailsDescriptionPresenter() {

@@ -43,6 +43,8 @@ class DownloadItem private constructor(
     private var profileId: String? = null
     private var automatic = false
     private var ageRating: String? = null
+    private var showPolicyId = ""
+    private var showAgeRating: String? = null
 
     fun getId() = id
     fun getTitle() = title
@@ -83,10 +85,26 @@ class DownloadItem private constructor(
 
     fun isFinishedFileAvailable() = currentStatus == COMPLETED && path.isNotEmpty() && File(path).isFile
 
+    /** Retain the series certification alongside the episode for future policy checks. */
+    internal fun setShowForAuthorization(show: Show) {
+        showPolicyId = show.videoId.orEmpty().ifBlank { show.imdbId.orEmpty() }
+        showAgeRating = show.ageRating
+    }
+
+    private fun showForAuthorization(): Show = Show().apply {
+        videoId = showPolicyId.ifBlank { showId }
+        imdbId = showId
+        ageRating = showAgeRating
+        title = showName
+    }
+
     /** Queue entries are playable only by their owner and under the current rating policy. */
-    fun isAuthorizedFor(context: Context, profile: String = LibraryStore.activeProfileId(context)): Boolean =
-        profile == LibraryStore.activeProfileId(context) && profileId == profile &&
-            LibraryStore.allows(context, toStreamInfo(null).getMedia(), profile)
+    fun isAuthorizedFor(context: Context, profile: String = LibraryStore.activeProfileId(context)): Boolean {
+        if (profile != LibraryStore.activeProfileId(context) || profileId != profile) return false
+        val media = toStreamInfo(null).getMedia()
+        return if (episode) LibraryStore.allowsEpisode(context, showForAuthorization(), media as? Episode, profile)
+        else LibraryStore.allows(context, media, profile)
+    }
 
     fun toJson(): JSONObject {
         val json = JSONObject()
@@ -119,6 +137,8 @@ class DownloadItem private constructor(
             json.put("profileId", profileId)
             json.put("automatic", automatic)
             json.put("ageRating", ageRating)
+            json.put("showPolicyId", showPolicyId)
+            json.put("showAgeRating", showAgeRating)
         } catch (_: JSONException) {
             // Preserve the readable fields if a legacy record contains a non-finite number.
         }
@@ -139,10 +159,7 @@ class DownloadItem private constructor(
                 season = this@DownloadItem.season
                 episode = episodeNumber
             }
-            show = Show().apply {
-                videoId = showId
-                imdbId = showId
-                title = showName
+            show = showForAuthorization().apply {
                 image = this@DownloadItem.image
                 headerImage = this@DownloadItem.headerImage
             }
@@ -221,6 +238,8 @@ class DownloadItem private constructor(
             profileId = json.optString("profileId", "").takeIf(String::isNotBlank)
             automatic = json.optBoolean("automatic", false)
             ageRating = json.optString("ageRating", "").takeIf(String::isNotBlank)
+            showPolicyId = json.optString("showPolicyId", "").ifBlank { showId }
+            showAgeRating = json.optString("showAgeRating", "").takeIf(String::isNotBlank)
         }
     }
 }

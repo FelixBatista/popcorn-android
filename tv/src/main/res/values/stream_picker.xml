@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_stream_watch_quality">Watch in %1$s ▾</string>
+    <string name="tv_stream_other_quality">Other</string>
+    <string name="tv_stream_load_failed">Could not load streams.</string>
+    <string name="tv_stream_quality_unavailable">No streams are available for this quality.</string>
+    <string name="tv_stream_retry">Try again</string>
+    <string name="tv_stream_expanded">Expanded</string>
+    <string name="tv_stream_collapsed">Collapsed</string>
+    <string name="tv_stream_number">Stream %1$d</string>
+    <string name="tv_stream_counts">%1$d seeds · %2$d peers</string>
+</resources>

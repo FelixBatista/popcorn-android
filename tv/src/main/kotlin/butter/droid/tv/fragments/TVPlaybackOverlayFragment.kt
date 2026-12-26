@@ -3,14 +3,12 @@
 package butter.droid.tv.fragments
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
-import android.widget.Toast
 import androidx.core.content.res.ResourcesCompat
 import androidx.leanback.app.PlaybackSupportFragment
 import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
@@ -32,7 +30,6 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import butter.droid.base.activities.TorrentActivity
-import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.fragments.BaseVideoPlayerFragment
 import butter.droid.base.manager.provider.ProviderManager
@@ -48,6 +45,7 @@ import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVStreamLoadingActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
 import butter.droid.tv.events.*
+import butter.droid.tv.ui.TVStreamPicker
 import de.greenrobot.event.EventBus
 
 /** Leanback transport controls, including remote seek and episode navigation. */
@@ -72,7 +70,7 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private var show: Show? = null
     private var next: Episode? = null
     private var previous: Episode? = null
-    private var loadingEpisode = false
+    private var streamPicker: TVStreamPicker? = null
     private var keepRegistration = false
     private var ready = false
     private var subtitlesEnabled = true
@@ -178,6 +176,12 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
         cancelSeek()
         if (EventBus.getDefault().isRegistered(this)) EventBus.getDefault().unregister(this)
         super.onDestroy()
+    }
+
+    override fun onDestroyView() {
+        streamPicker?.dismiss()
+        streamPicker = null
+        super.onDestroyView()
     }
 
     fun setKeepEventBusRegistration(value: Boolean) { keepRegistration = value }
@@ -334,43 +338,30 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
 
     private fun playEpisode(episode: Episode) {
         val host = activity ?: return
-        if (loadingEpisode) return
-        if (episode.torrents.isNullOrEmpty()) {
-            val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
-            if (provider != null) {
-                loadingEpisode = true
-                provider.getEpisodeStreams(show, episode, object : TVProvider.EpisodeStreamsCallback {
+        val currentShow = show
+        streamPicker?.dismiss()
+        val picker = TVStreamPicker(
+            host, episode.title.orEmpty(), episode.torrents,
+            onRequest = { target ->
+                val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
+                if (provider == null) {
+                    target.setError()
+                    null
+                }
+                else provider.getEpisodeStreams(currentShow, episode, object : TVProvider.EpisodeStreamsCallback {
                     override fun onSuccess(streams: Map<String, Media.Torrent>) = host.runOnUiThread {
-                        loadingEpisode = false
-                        if (isAdded && !host.isFinishing) showSources(episode)
+                        target.setStreams(streams)
                     }
-                    override fun onFailure(e: Exception) = host.runOnUiThread {
-                        loadingEpisode = false
-                        if (isAdded) Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_LONG).show()
-                    }
+                    override fun onFailure(e: Exception) = host.runOnUiThread { target.setError() }
                 })
-                return
-            }
-        }
-        showSources(episode)
-    }
-
-    private fun showSources(episode: Episode) {
-        val host = activity ?: return
-        val entries = DefaultQuality.prioritize(host, episode.torrents.orEmpty().entries.sortedBy { it.key }) {
-            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
-        }
-        val dialog = AlertDialog.Builder(host).setTitle(episode.title)
-        when (entries.size) {
-            0 -> dialog.setMessage(R.string.no_video_found).show()
-            1 -> dialog.setPositiveButton(R.string.play) { _, _ ->
-                onTorrentSelected(episode, entries[0].value, entries[0].key)
-            }.show()
-            else -> dialog.setSingleChoiceItems(entries.map { it.key }.toTypedArray(), 0) { choice, index ->
-                onTorrentSelected(episode, entries[index].value, entries[index].key)
-                choice.dismiss()
-            }.show()
-        }
+            },
+            onPlay = { choice ->
+                val torrent = choice.torrent
+                onTorrentSelected(episode, torrent, torrent.quality?.takeIf(String::isNotBlank) ?: choice.key)
+            },
+        )
+        streamPicker = picker
+        picker.show()
     }
 
     private fun onTorrentSelected(episode: Episode, torrent: Media.Torrent, quality: String) {

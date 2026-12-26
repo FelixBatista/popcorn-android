@@ -7,30 +7,32 @@ import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
-import butter.droid.base.ButterApplication
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.manager.youtube.YouTubeManager
 import butter.droid.base.providers.media.MediaProvider
+import butter.droid.base.providers.media.MoviesProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.torrent.StreamInfo
-import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVStreamLoadingActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
 import butter.droid.tv.presenters.MovieDetailsDescriptionPresenter
+import butter.droid.tv.ui.TVStreamPicker
 import javax.inject.Inject
 
 class TVMovieDetailsFragment : TVBaseDetailsFragment() {
     @Inject lateinit var providers: ProviderManager
     @Inject lateinit var youtube: YouTubeManager
     private val movie get() = mediaItem as Movie
+    private var streamPicker: TVStreamPicker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,33 +48,20 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
 
     override fun onDetailLoaded() {
         val host = activity ?: return
-        val language = PrefUtils.get(host, Prefs.LOCALE, ButterApplication.getSystemLanguage())
-        val content = PrefUtils.get(host, Prefs.CONTENT_LOCALE, language)
-        val locale = LocaleUtils.toLocale(content).language
-        val sources = movie.torrents.orEmpty().let { it[locale] ?: it.values.firstOrNull() }.orEmpty()
-        val ordered = DefaultQuality.prioritize(host, sources.entries.sortedBy { it.key }) {
-            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
-        }
-        ordered.forEachIndexed { index, (quality, torrent) ->
-            addAction(WatchAction(index.toLong(), getString(R.string.watch), quality, torrent))
+        val qualities = DefaultQuality.prioritize(host, TVStreamPicker.DEFAULT_QUALITIES) { it }
+        qualities.forEachIndexed { index, quality ->
+            val label = TVStreamPicker.qualityLabel(host, quality)
+            addAction(WatchAction(index.toLong(), getString(R.string.tv_stream_watch_quality, label), quality))
         }
         if (!movie.trailer.isNullOrBlank()) {
-            addAction(TrailerAction(sources.size.toLong() + 1, getString(R.string.watch), getString(R.string.trailer)))
+            addAction(TrailerAction(qualities.size.toLong(), getString(R.string.watch), getString(R.string.trailer)))
         }
     }
 
     override fun onActionClicked(action: Action) {
         val host = activity ?: return
         when (action) {
-            is WatchAction -> {
-                if (!NetworkUtils.isNetworkConnected(host)) {
-                    Toast.makeText(host, R.string.network_message, Toast.LENGTH_SHORT).show()
-                    return
-                }
-                val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
-                val info = StreamInfo(movie, null, action.torrent.url, action.torrent.file, subtitle, action.label2.toString())
-                TVStreamLoadingActivity.startActivity(host, info)
-            }
+            is WatchAction -> openQuality(action.quality)
             is TrailerAction -> {
                 val trailer = movie.trailer ?: return
                 if (youtube.isYouTubeUrl(trailer)) youtube.openVideo(host, trailer)
@@ -81,8 +70,48 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
         }
     }
 
-    class WatchAction(id: Long, label: CharSequence, quality: CharSequence, val torrent: Media.Torrent) :
-        Action(id, label, quality)
+    private fun openQuality(quality: String) {
+        val host = activity ?: return
+        val current = movie
+        streamPicker?.dismiss()
+        val picker = TVStreamPicker(
+            host, current.title.orEmpty(),
+            onRequest = { target ->
+                val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_MOVIE) as? MoviesProvider
+                if (provider == null) {
+                    target.setError()
+                    null
+                }
+                else provider.getMovieStreams(current, object : MoviesProvider.MovieStreamsCallback {
+                    override fun onSuccess(streams: Map<String, Media.Torrent>) = ThreadUtils.runOnUiThread {
+                        target.setStreams(streams)
+                    }
+                    override fun onFailure(e: Exception) = ThreadUtils.runOnUiThread { target.setError() }
+                })
+            },
+            onPlay = { choice ->
+                if (!NetworkUtils.isNetworkConnected(host)) {
+                    Toast.makeText(host, R.string.network_message, Toast.LENGTH_SHORT).show()
+                } else {
+                    val torrent = choice.torrent
+                    val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
+                    val qualityLabel = torrent.quality?.takeIf(String::isNotBlank) ?: choice.key
+                    val info = StreamInfo(current, null, torrent.url, torrent.file, subtitle, qualityLabel)
+                    TVStreamLoadingActivity.startActivity(host, info)
+                }
+            },
+        )
+        streamPicker = picker
+        picker.show(quality)
+    }
+
+    override fun onDestroyView() {
+        streamPicker?.dismiss()
+        streamPicker = null
+        super.onDestroyView()
+    }
+
+    class WatchAction(id: Long, label: CharSequence, val quality: String) : Action(id, label)
     class TrailerAction(id: Long, label: CharSequence, subtitle: CharSequence) : Action(id, label, subtitle)
 
     companion object {

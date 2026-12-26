@@ -16,6 +16,7 @@ import butter.droid.base.providers.media.response.models.shows.Show as ShowDto
 import butter.droid.base.providers.media.response.models.shows.ShowDetails
 import butter.droid.base.providers.subs.SubsProvider
 import com.fasterxml.jackson.databind.ObjectMapper
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -64,12 +65,13 @@ class TVProvider(
         fun onFailure(e: Exception)
     }
 
-    fun getEpisodeStreams(show: Show?, episode: Episode?, callback: EpisodeStreamsCallback) {
+    /** Returns an independently cancelable call, or null after synchronous validation failure. */
+    fun getEpisodeStreams(show: Show?, episode: Episode?, callback: EpisodeStreamsCallback): Call? {
         if (show?.imdbId.isNullOrEmpty() || episode == null || episode.season <= 0 || episode.episode <= 0) {
             callback.onFailure(IOException("Missing episode stream identity"))
-            return
+            return null
         }
-        streams.getEpisodeStreams(show?.imdbId, episode.season, episode.episode, object : TorrentioProvider.Callback {
+        return streams.getEpisodeStreams(show?.imdbId, episode.season, episode.episode, object : TorrentioProvider.Callback {
             override fun onSuccess(streams: List<TorrentioProvider.Stream>) {
                 val torrents = streams.toTorrents()
                 if (torrents.isEmpty()) {

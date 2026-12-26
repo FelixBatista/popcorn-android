@@ -17,6 +17,7 @@ import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.PrefUtils
 import com.fasterxml.jackson.databind.ObjectMapper
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.IOException
 
@@ -51,18 +52,34 @@ class MoviesProvider(
         streams.cancel()
     }
 
-    override fun enrichDetails(formattedData: ArrayList<Media>, callback: Callback) {
-        val movie = formattedData.firstOrNull() as? Movie ?: return super.enrichDetails(formattedData, callback)
-        streams.getMovieStreams(movie.imdbId, object : TorrentioProvider.Callback {
+    interface MovieStreamsCallback {
+        fun onSuccess(streams: Map<String, Media.Torrent>)
+        fun onFailure(e: Exception)
+    }
+
+    /**
+     * Resolves streams on demand and retains successful results on the movie.
+     * The returned call can be canceled independently. Cached results and invalid
+     * requests invoke the callback synchronously and return null.
+     */
+    fun getMovieStreams(movie: Movie, callback: MovieStreamsCallback): Call? {
+        val locale = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, ButterApplication.getSystemLanguage())).language
+        val cached = movie.torrents?.get(locale)
+        if (!cached.isNullOrEmpty()) {
+            callback.onSuccess(cached)
+            return null
+        }
+        return streams.getMovieStreams(movie.imdbId, object : TorrentioProvider.Callback {
             override fun onSuccess(streams: List<TorrentioProvider.Stream>) {
                 val torrents = streams.toTorrents()
-                if (torrents.isNotEmpty()) {
-                    val locale = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, ButterApplication.getSystemLanguage())).language
-                    movie.torrents = (movie.torrents ?: HashMap()).apply { clear(); put(locale, torrents) }
+                if (torrents.isEmpty()) {
+                    callback.onFailure(IOException("Torrentio returned no movie streams"))
+                    return
                 }
-                callback.onSuccess(null, formattedData)
+                movie.torrents = (movie.torrents ?: HashMap()).apply { put(locale, torrents) }
+                callback.onSuccess(torrents)
             }
-            override fun onFailure(e: Exception) = callback.onSuccess(null, formattedData)
+            override fun onFailure(e: Exception) = callback.onFailure(e)
         })
     }
 

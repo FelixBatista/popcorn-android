@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_watch_in">Watch in</string>
+    <string name="stream_watch_quality">Watch in %1$s</string>
+    <string name="stream_expanded">Expanded</string>
+    <string name="stream_collapsed">Collapsed</string>
+    <string name="stream_load_more">Load more</string>
+    <string name="stream_retry">Retry loading streams</string>
+    <string name="stream_other_quality">Other</string>
+    <item name="stream_torrent_row" type="id" />
+    <item name="stream_health_indicator" type="id" />
+    <item name="stream_load_more" type="id" />
+    <item name="stream_retry" type="id" />
+    <string name="stream_size_unknown">Unknown size</string>
+    <string name="stream_seed_count">%1$d seeds</string>
+    <string name="stream_peer_count">%1$d peers</string>
+</resources>

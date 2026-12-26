@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="tv_stream_quality_buttons" />
+    <item type="id" name="tv_stream_rows" />
+    <item type="id" name="tv_stream_row" />
+    <item type="id" name="tv_stream_health" />
+    <item type="id" name="tv_stream_retry" />
+</resources>

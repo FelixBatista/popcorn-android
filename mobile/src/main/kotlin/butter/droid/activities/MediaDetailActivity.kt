@@ -105,7 +105,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         }
         val url = if (tablet || !PixelUtils.screenIsPortrait(this)) current.headerImage else current.image
         background?.let { image ->
-            Picasso.get().load(url).into(image, object : Callback {
+            Picasso.get().load(url).fit().centerCrop().into(image, object : Callback {
                 override fun onSuccess() {
                     if (!isFinishing && !isDestroyed) {
                         AnimUtils.fadeIn(image)

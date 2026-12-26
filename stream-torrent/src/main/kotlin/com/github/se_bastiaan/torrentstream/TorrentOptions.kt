@@ -17,6 +17,7 @@ class TorrentOptions private constructor() {
     @JvmField var maxConnections: Int? = 200
     @JvmField var maxDht: Int? = 88
     @JvmField var listeningPort: Int? = -1
+    @JvmField var listenInterfaces: String? = null
     @JvmField var removeFiles: Boolean? = false
     @JvmField var anonymousMode: Boolean? = false
     @JvmField var autoDownload: Boolean? = true
@@ -33,6 +34,7 @@ class TorrentOptions private constructor() {
         maxConnections = other.maxConnections
         maxDht = other.maxDht
         listeningPort = other.listeningPort
+        listenInterfaces = other.listenInterfaces
         removeFiles = other.removeFiles
         anonymousMode = other.anonymousMode
         autoDownload = other.autoDownload
@@ -56,6 +58,7 @@ class TorrentOptions private constructor() {
         fun removeFilesAfterStop(value: Boolean?) = apply { options.removeFiles = value }
         fun prepareSize(value: Long?) = apply { options.prepareSize = value }
         fun listeningPort(value: Int?) = apply { options.listeningPort = value }
+        fun listenInterfaces(value: String?) = apply { options.listenInterfaces = value }
         fun proxy(host: String?, username: String?, password: String?) = apply {
             options.proxyHost = host
             options.proxyUsername = username

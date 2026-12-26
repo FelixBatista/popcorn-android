@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.test'
+    id 'org.jetbrains.kotlin.android'
+}
+def target = providers.gradleProperty('benchmarkTarget').orElse('mobile').get()
+if (!(target in ['mobile', 'tv'])) throw new GradleException('benchmarkTarget must be mobile or tv')
+android {
+    namespace 'org.popcorntime.macro'
+    compileSdk rootProject.ext.compileSdk
+    targetProjectPath = target == 'tv' ? ':tv' : ':mobile'
+    experimentalProperties['android.experimental.self-instrumenting'] = true
+    defaultConfig {
+        minSdk 23
+        targetSdk rootProject.ext.targetSdk
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        testInstrumentationRunnerArguments targetPackage: target == 'tv' ?
+            'org.popcorntime.android.modern.tv.dev' : 'org.popcorntime.android.modern'
+    }
+    buildTypes {
+        benchmark {
+            debuggable true
+            signingConfig signingConfigs.debug
+            matchingFallbacks = [providers.gradleProperty('profileJourney').orElse('false').get().toBoolean() ?
+                'benchmark' : 'optimized', 'release']
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+dependencies {
+    implementation 'androidx.benchmark:benchmark-macro-junit4:1.4.1'
+    implementation 'androidx.test:runner:1.6.2'
+    implementation 'androidx.test.ext:junit:1.2.1'
+    implementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}

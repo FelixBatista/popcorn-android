@@ -6,17 +6,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.ServiceConnection
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import butter.droid.base.BuildConfig
@@ -29,6 +32,7 @@ import butter.droid.base.utils.FileUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StorageUtils
+import butter.droid.base.utils.StreamCache
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstream.TorrentOptions
@@ -39,6 +43,7 @@ import org.json.JSONArray
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.net.Inet6Address
 import java.text.DecimalFormat
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -74,11 +79,27 @@ open class TorrentService : Service(), TorrentServerListener {
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentActivityClass: Class<*>? = null
     private var stateFile: File? = null
+    private var streamCache: File? = null
+    private var lastStorageCleanupAt: Long? = null
     private var foregroundBinding: Foreground.Binding? = null
     private val binder = ServiceBinder()
 
-    private val networkReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = startNextDownload()
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = refreshNetwork()
+        override fun onLost(network: Network) = refreshNetwork()
+        override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) = refreshNetwork()
+    }
+
+    private fun refreshNetwork() {
+        main.post {
+            if (instance !== this || !::server.isInitialized) return@post
+            val interfaces = listenInterfaces()
+            if (interfaces != server.getOptions().listenInterfaces) {
+                server.setTorrentOptions(server.getOptions().toBuilder().listenInterfaces(interfaces).build())
+            }
+            startNextDownload()
+        }
     }
 
     private val foregroundListener = object : Foreground.Listener {
@@ -114,7 +135,13 @@ open class TorrentService : Service(), TorrentServerListener {
             setTorrentOptions(torrentOptions())
             startTorrentStream()
         }
-        registerReceiver(networkReceiver, IntentFilter("android.net.conn.CONNECTIVITY_CHANGE"))
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) connectivity?.registerDefaultNetworkCallback(networkCallback)
+            else connectivity?.registerNetworkCallback(NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), networkCallback)
+            networkCallbackRegistered = connectivity != null
+        } catch (error: RuntimeException) { Timber.w(error, "Could not register network callback") }
         startNextDownload()
     }
 
@@ -142,7 +169,11 @@ open class TorrentService : Service(), TorrentServerListener {
             it.setStatus(DownloadItem.QUEUED)
             persistDownloads()
         }
-        unregisterReceiver(networkReceiver)
+        if (networkCallbackRegistered) {
+            try { (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(networkCallback) }
+            catch (_: RuntimeException) { }
+            networkCallbackRegistered = false
+        }
         foregroundBinding?.unbind()
         foregroundBinding = null
         stopCurrentTorrent()
@@ -170,11 +201,26 @@ open class TorrentService : Service(), TorrentServerListener {
     private fun torrentOptions(directory: File = StorageUtils.getDownloadDirectory(this)): TorrentOptions =
         TorrentOptions.Builder()
             .saveLocation(directory)
+            .listenInterfaces(listenInterfaces())
             .removeFilesAfterStop(false)
             .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
             .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
             .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
             .build()
+
+    /** Android restricts native interface enumeration. Use the active network's addresses. */
+    private fun listenInterfaces(): String? {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val network = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) connectivity.activeNetwork
+        else connectivity.allNetworks.firstOrNull { connectivity.getNetworkInfo(it)?.isConnected == true }
+        if (network == null) return null
+        val addresses = connectivity.getLinkProperties(network)?.linkAddresses.orEmpty()
+            .map { it.address }
+            .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isAnyLocalAddress && !it.isMulticastAddress }
+            .map { if (it is Inet6Address) "[${it.hostAddress?.substringBefore('%')}]:0" else "${it.hostAddress}:0" }
+            .distinct().sorted()
+        return addresses.takeIf { it.isNotEmpty() }?.joinToString(",")
+    }
 
     /** Isolate new queue items so deleting one never removes a sibling's files. */
     private fun downloadDirectory(item: DownloadItem): File {
@@ -485,9 +531,21 @@ open class TorrentService : Service(), TorrentServerListener {
         wakeLock?.takeIf { it.isHeld }?.release()
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PCT:TorrentService_WakeLock").also { it.acquire() }
+        val directory = if (activeDownload == null) {
+            try {
+                val reuse = if (PrefUtils.get(this, Prefs.REMOVE_CACHE, true)) null else torrentUrl
+                StreamCache.acquire(File(ButterApplication.getStreamDir()), reuse).also { streamCache = it }
+            } catch (error: IOException) {
+                wakeLock?.takeIf { it.isHeld }?.release()
+                wakeLock = null
+                listeners.forEach { it.onStreamError(null, error) }
+                return
+            }
+        } else null
         val options = activeDownload?.let { torrentOptions(downloadDirectory(it)) } ?: TorrentOptions.Builder()
-            .saveLocation(ButterApplication.getStreamDir())
-            .removeFilesAfterStop(true)
+            .saveLocation(checkNotNull(directory))
+            .listenInterfaces(listenInterfaces())
+            .removeFilesAfterStop(false)
             .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
             .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
             .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
@@ -518,6 +576,8 @@ open class TorrentService : Service(), TorrentServerListener {
         wakeLock = null
         if (inForeground || notificationScheduled) stopServiceNotification()
         server.stopStream()
+        StreamCache.release(streamCache, PrefUtils.get(this, Prefs.REMOVE_CACHE, true))
+        streamCache = null
         ready = false
         currentTorrent = null
         currentStreamUrl = null
@@ -530,6 +590,15 @@ open class TorrentService : Service(), TorrentServerListener {
     }
 
     fun stopEphemeralStreaming() = stopStreaming()
+    /** Keep the existing download and ask the native session to reconnect. */
+    fun retryStreaming() {
+        server.resumeSession()
+        try {
+            server.getCurrentTorrent()?.torrentHandle?.forceReannounce(0, -1,
+                org.libtorrent4j.TorrentHandle.IGNORE_MIN_INTERVAL)
+        }
+        catch (error: RuntimeException) { Timber.w(error, "Could not reannounce stream") }
+    }
     fun isStreaming() = server.isStreaming()
     fun isReady() = ready
     fun checkStopped(): Boolean = stopped.also { stopped = false }
@@ -545,10 +614,18 @@ open class TorrentService : Service(), TorrentServerListener {
                 try {
                     val handle = torrent.torrentHandle
                     val status = handle.status()
+                    val session = com.github.se_bastiaan.torrentstream.TorrentStream.getInstance().getSessionManager()
+                    Timber.d("Session paused=%s interfaces=%s endpoints=%s alertError=%s", session?.isPaused,
+                        session?.listenInterfaces(), session?.listenEndpoints(), session?.lastAlertError())
                     Timber.d(
-                        "Torrent state=%s peers=%d trackers=%d error=%s announcing=%s",
+                        "Torrent state=%s peers=%d trackers=%d error=%s announcing=%s paused=%s flags=%d endpoints=%s",
                         status.state(), status.numPeers(), handle.trackers().size,
                         status.errorCode().isError, status.announcingToTrackers(),
+                        status.flags().and_(org.libtorrent4j.TorrentFlags.PAUSED).non_zero(), status.flags().to_int(),
+                        handle.trackers().flatMap { it.endpoints() }.map { endpoint ->
+                            val info = endpoint.infohashV1()
+                            "enabled=${endpoint.enabled()},working=${info.isWorking},fails=${info.fails()},message=${info.message()}"
+                        },
                     )
                 } catch (error: RuntimeException) {
                     Timber.d(error, "Torrent status unavailable")
@@ -590,6 +667,17 @@ open class TorrentService : Service(), TorrentServerListener {
     }
 
     override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
+        if (status.storageSuspended) {
+            val now = SystemClock.elapsedRealtime()
+            val last = lastStorageCleanupAt
+            if (last == null || now - last >= 30_000) {
+                lastStorageCleanupAt = now
+                StreamCache.reclaim(File(ButterApplication.getStreamDir()), onlyIfLow = true,
+                    volume = File(torrent.torrentHandle.savePath()))
+            }
+        } else {
+            lastStorageCleanupAt = null
+        }
         var completedDownload = false
         val item = activeDownload
         if (item != null) {

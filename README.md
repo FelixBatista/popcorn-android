@@ -4,6 +4,8 @@ Cliente para Android, Android TV e desktop em desenvolvimento. A base veio de [p
 
 O Plano 0 migra o código próprio para Kotlin, compartilha regras com Kotlin Multiplatform e acrescenta uma aplicação Compose Desktop para Linux e Windows. Os aplicativos Android preservam a navegação e os identificadores existentes. A arquitetura e os limites de validação estão em [docs/plan-0.md](docs/plan-0.md).
 
+O Plano 1 aprimora a reprodução, o streaming por torrent e a medição de desempenho no Android e Android TV. Consulte [a validação](docs/plan-1-validation.md) e [os testes reproduzíveis](benchmarks/README.md).
+
 ## Estrutura
 
 | Módulo | Responsabilidade |

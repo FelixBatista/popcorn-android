@@ -25,7 +25,10 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix = '.dev' }
-        release { minifyEnabled = false }
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', rootProject.file('scripts/android-keep-rules.pro')
+        }
         optimized {
             initWith release
             applicationIdSuffix = '.dev'
@@ -33,7 +36,19 @@ android {
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']
             debuggable false
+            minifyEnabled = providers.gradleProperty('enableR8').orElse('true').get().toBoolean()
         }
+    }
+    buildTypes {
+        benchmark {
+            initWith optimized
+            minifyEnabled = providers.gradleProperty('benchmarkR8').orElse('false').get().toBoolean()
+            matchingFallbacks = ['optimized', 'release']
+        }
+    }
+    sourceSets {
+        release.setRoot('src/optimized')
+        benchmark.java.srcDir rootProject.file('benchmarks/journeys/src/main/kotlin')
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -48,6 +63,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 kapt { correctErrorTypes = true }
 
 dependencies {
+    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
     implementation project(':base')
     implementation 'androidx.leanback:leanback:1.0.0'
     implementation 'androidx.work:work-runtime:2.9.1'

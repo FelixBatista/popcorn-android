@@ -1,4 +1,8 @@
 <resources>
     <string name="youtube_open_failed">Could not open this YouTube video on this device.</string>
     <string name="modernization_changelog">Android and Android TV build modernization. Updated playback and torrent libraries, build tools and platform compatibility.</string>
+    <string name="playback_engine">Playback engine</string>
+    <string name="playback_statistics">Playback statistics</string>
+    <string name="export_diagnostics">Export diagnostics</string>
+    <string name="diagnostics_export_failed">Could not export diagnostics</string>
 </resources>

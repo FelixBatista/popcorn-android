@@ -19,7 +19,29 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix = '.dev' }
-        release { minifyEnabled = false }
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', rootProject.file('scripts/android-keep-rules.pro')
+        }
+        optimized {
+            initWith release
+            versionNameSuffix '-optimized'
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+            debuggable false
+            minifyEnabled = providers.gradleProperty('enableR8').orElse('true').get().toBoolean()
+        }
+    }
+    buildTypes {
+        benchmark {
+            initWith optimized
+            minifyEnabled = providers.gradleProperty('benchmarkR8').orElse('false').get().toBoolean()
+            matchingFallbacks = ['optimized', 'release']
+        }
+    }
+    sourceSets {
+        release.setRoot('src/optimized')
+        benchmark.java.srcDir rootProject.file('benchmarks/journeys/src/main/kotlin')
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -32,13 +54,13 @@ android {
 dependencies {
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
     implementation project(':base')
     implementation project(':shared-ui')
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'androidx.mediarouter:mediarouter:1.7.0'
     implementation 'de.hdodenhof:circleimageview:3.1.0'
     implementation 'com.larswerkman:HoloColorPicker:1.5'
-    implementation 'net.rdrei.android.dirchooser:library:3.0@aar'
     implementation 'com.sothree.slidinguppanel:library:3.4.0'
     kapt "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
     kapt "org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.21"

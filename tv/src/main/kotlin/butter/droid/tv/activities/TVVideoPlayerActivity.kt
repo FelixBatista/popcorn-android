@@ -92,11 +92,11 @@ class TVVideoPlayerActivity : TVBaseActivity(), BaseVideoPlayerFragment.Callback
 
     override fun onTorrentServiceConnected() {
         super.onTorrentServiceConnected()
-        player?.let { mService?.addListener(it) }
+        player?.bindTorrentService(mService)
     }
 
     override fun onTorrentServiceDisconnected() {
-        player?.let { mService?.removeListener(it) }
+        player?.bindTorrentService(null)
         super.onTorrentServiceDisconnected()
     }
 

@@ -5,7 +5,7 @@ package com.github.se_bastiaan.torrentstream
 
 import com.github.se_bastiaan.torrentstream.listeners.TorrentListener
 import java.io.File
-import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -21,8 +21,11 @@ import org.libtorrent4j.alerts.HashFailedAlert
 import org.libtorrent4j.alerts.PieceFinishedAlert
 import org.libtorrent4j.alerts.TorrentAlert
 import org.popcorntime.shared.BufferProgress
+import org.popcorntime.shared.AdaptiveBufferPolicy
+import org.popcorntime.shared.StorageReserve
 import org.popcorntime.shared.ContiguousPieces
 import org.popcorntime.shared.TorrentFiles
+import org.popcorntime.shared.TorrentPieceBudget
 
 /** Controls the selected file and exposes only verified torrent pieces to readers. */
 class Torrent(
@@ -51,11 +54,20 @@ class Torrent(
     private var lastProgressUpdateNanos = 0L
     private var preparePieces: MutableList<Int>? = null
     private var hasPieces: BooleanArray? = null
-    private var urgentPieces: BooleanArray? = null
+    private val urgentPieces = mutableSetOf<Int>()
     private var priorityCursor = 0
     private var contiguousPieces: ContiguousPieces? = null
     private var lastPublishedContiguousBytes = -1L
-    private val streams = mutableListOf<WeakReference<TorrentInputStream>>()
+    private val streams = mutableListOf<WeakReference<VerifiedTorrentReader>>()
+    private var readGeneration = 0L
+    private var verifiedBytes = 0L
+    private var readPosition = 0L
+    private var bufferPolicy = AdaptiveBufferPolicy()
+    private var bitrateBytesPerSecond: Long? = null
+    private var manuallyPaused = false
+    private var storageSuspended = false
+    private var availableStorage = 0L
+    private var priorityWindowBytes = PRIORITY_WINDOW_BYTES
 
     val videoFile: File
         get() = File(torrentHandle.savePath(), torrentHandle.torrentFile().files().filePath(selectedFileIndex))
@@ -84,15 +96,57 @@ class Torrent(
     @Synchronized internal fun getPieceEnd(offset: Long): Long =
         TorrentFiles.pieceEnd(selectedFileOffset, selectedFileSize, pieceLength, offset)
 
-    @Synchronized @Throws(FileNotFoundException::class)
-    fun getVideoStream(): InputStream {
-        val stream = TorrentInputStream(this, FileInputStream(videoFile))
+    /** A short probe at the file end must not move the main playback window. */
+    @JvmOverloads @Synchronized @Throws(FileNotFoundException::class)
+    fun getVideoStream(start: Long = 0, length: Long = videoSize - start, probe: Boolean = false): VerifiedTorrentReader {
+        require(start in 0..selectedFileSize && length >= 0)
+        val generation = if (probe) readGeneration else ++readGeneration
+        if (!probe) setInterestedBytes(start)
+        val stream = VerifiedTorrentReader(RandomAccessFile(videoFile, "r"), selectedFileSize, start, length,
+            ::getPieceEnd, ::hasBytes) { offset ->
+            synchronized(this) {
+                if (!probe && generation == readGeneration && !closed) {
+                    readPosition = offset
+                    val index = if (pieceLength > 0) ((selectedFileOffset + offset) / pieceLength).toInt() - firstPieceIndex else -1
+                    if (index != interestedPieceIndex && offset < selectedFileSize) setInterestedBytes(offset)
+                }
+            }
+        }
         streams.add(WeakReference(stream))
         return stream
     }
 
-    fun resume() = torrentHandle.resume()
-    fun pause() = torrentHandle.pause()
+    @Synchronized fun resume() {
+        manuallyPaused = false
+        if (checkStorage()) torrentHandle.resume()
+    }
+    @Synchronized fun pause() {
+        manuallyPaused = true
+        torrentHandle.pause()
+    }
+
+    /** Called on the torrent worker before starting and periodically while streaming. */
+    @Synchronized fun checkStorage(): Boolean {
+        if (closed) return false
+        availableStorage = try { File(torrentHandle.savePath()).usableSpace } catch (_: SecurityException) { 0 }
+        val low = !StorageReserve.canWrite(availableStorage)
+        if (low && !storageSuspended) {
+            storageSuspended = true
+            torrentHandle.pause()
+        } else if (!low && storageSuspended) {
+            storageSuspended = false
+            if (!manuallyPaused) torrentHandle.resume()
+        }
+        return !low
+    }
+
+    @Synchronized fun setPlaybackBitrate(bytesPerSecond: Long?) {
+        bitrateBytesPerSecond = bytesPerSecond?.takeIf { it > 0 }
+    }
+
+    @Synchronized fun recordPlaybackStall() {
+        bufferPolicy.stall(System.nanoTime() / 1_000_000)
+    }
 
     fun getFileIndexByName(file: String): Int {
         val files = torrentHandle.torrentFile().files()
@@ -110,6 +164,11 @@ class Torrent(
         val selected = TorrentFiles.select(names, sizes, requestedIndex, false)
         require(selected >= 0) { "Torrent has no non-empty files" }
         val restart = selectedFileIndex != selected && (state == State.STARTING || state == State.STREAMING)
+        if (selectedFileIndex != selected) {
+            bitrateBytesPerSecond = null
+            bufferPolicy = AdaptiveBufferPolicy()
+            priorityWindowBytes = PRIORITY_WINDOW_BYTES
+        }
         val priorities = Priority.array(Priority.IGNORE, files.numFiles())
         priorities[selected] = Priority.DEFAULT
         torrentHandle.prioritizeFiles(priorities)
@@ -124,8 +183,7 @@ class Torrent(
         lastPieceIndex = ((selectedFileOffset + selectedFileSize - 1) / pieceLength).toInt()
         interestedPieceIndex = 0
         val count = lastPieceIndex - firstPieceIndex + 1
-        val target = ((prepareSize ?: 0L) / pieceLength).coerceIn(2L, 20L).toInt()
-        piecesToPrepare = minOf(target, maxOf(1, count / 2))
+        piecesToPrepare = initialPieceCount(count)
         if (restart) {
             state = State.RETRIEVING_META
             startDownload()
@@ -142,15 +200,19 @@ class Torrent(
         if (state == State.STREAMING || state == State.STARTING) return
         state = State.STARTING
         val count = lastPieceIndex - firstPieceIndex + 1
+        // A resumed session may already have a measured duration and bitrate.
+        piecesToPrepare = initialPieceCount(count)
         val present = BooleanArray(count)
         hasPieces = present
-        urgentPieces = BooleanArray(count)
+        urgentPieces.clear()
         priorityCursor = 0
         val completed = torrentHandle.status(TorrentHandle.QUERY_PIECES).pieces()
         for (i in present.indices) {
             val piece = firstPieceIndex + i
             present[i] = if (piece < completed.size()) completed.getBit(piece) else torrentHandle.havePiece(piece)
         }
+        verifiedBytes = present.indices.filter { present[it] }.sumOf { bytesInSelectedPiece(it) }
+        readPosition = 0
         contiguousPieces = ContiguousPieces(present, pieceLength, selectedFileOffset, selectedFileSize)
         lastPublishedContiguousBytes = -1
         val pending = mutableListOf<Int>()
@@ -168,14 +230,21 @@ class Torrent(
         }
         prioritizeFileEnd()
         lastProgressUpdateNanos = 0
-        torrentHandle.resume()
+        if (checkStorage() && !manuallyPaused) torrentHandle.resume()
         listener?.onStreamStarted(this)
         if (pending.isEmpty()) finishPreparation() else sendStreamProgress()
     }
 
+    private fun initialPieceCount(filePieces: Int): Int {
+        val nowMs = System.nanoTime() / 1_000_000
+        val target = bufferPolicy.targetBytes(nowMs, bitrateBytesPerSecond, prepareSize ?: 0L)
+        val pieces = TorrentPieceBudget.count(target, pieceLength, 2, 20)
+        return minOf(pieces, maxOf(1, filePieces / 2))
+    }
+
     private fun finishPreparation() {
         resetPriorities()
-        urgentPieces?.fill(false)
+        urgentPieces.clear()
         priorityCursor = interestedPieceIndex
         prioritizeWindow()
         prioritizeFileEnd()
@@ -187,7 +256,13 @@ class Torrent(
     /** Recover if a piece-finished alert was dropped or arrived before registration. */
     @Synchronized
     fun reconcilePreparation() {
-        if (closed || state != State.STARTING) return
+        if (closed) return
+        checkStorage()
+        if (state == State.STREAMING) {
+            sendStreamProgressIfDue()
+            return
+        }
+        if (state != State.STARTING) return
         val pending = preparePieces ?: return
         try {
             var changed = false
@@ -195,13 +270,17 @@ class Torrent(
             while (iterator.hasNext()) {
                 val piece = iterator.next()
                 if (torrentHandle.havePiece(piece)) {
-                    hasPieces?.set(piece - firstPieceIndex, true)
+                    val index = piece - firstPieceIndex
+                    if (hasPieces?.get(index) == false) {
+                        hasPieces?.set(index, true)
+                        verifiedBytes += bytesInSelectedPiece(index)
+                    }
                     bufferProgress?.pieceFinished(piece)
                     iterator.remove()
                     changed = true
                 }
             }
-            if (pending.isEmpty()) finishPreparation() else if (changed) sendStreamProgress()
+            if (pending.isEmpty()) finishPreparation() else if (changed) sendStreamProgress() else sendStreamProgressIfDue()
         } catch (error: RuntimeException) {
             state = State.UNKNOWN
             if (!closed) listener?.onStreamError(this, error)
@@ -214,8 +293,23 @@ class Torrent(
         if (bytes < 0 || bytes >= selectedFileSize) return false
         val index = ((selectedFileOffset + bytes) / pieceLength).toInt() - firstPieceIndex
         if (index !in present.indices) return false
-        if (!present[index] && !closed && torrentHandle.havePiece(index + firstPieceIndex)) present[index] = true
+        if (!present[index] && !closed && torrentHandle.havePiece(index + firstPieceIndex)) markPresent(index)
         return present[index]
+    }
+
+    private fun markPresent(index: Int) {
+        val present = hasPieces ?: return
+        if (!present[index]) {
+            present[index] = true
+            verifiedBytes += bytesInSelectedPiece(index)
+        }
+        urgentPieces.remove(index)
+    }
+
+    private fun bytesInSelectedPiece(index: Int): Long {
+        val start = (firstPieceIndex.toLong() + index) * pieceLength
+        return (minOf(start + pieceLength, selectedFileOffset + selectedFileSize) -
+            maxOf(start, selectedFileOffset)).coerceAtLeast(0)
     }
 
     @Synchronized
@@ -224,9 +318,22 @@ class Torrent(
         if (closed || bytes < 0 || bytes >= selectedFileSize) return
         val index = ((selectedFileOffset + bytes) / pieceLength).toInt() - firstPieceIndex
         if (index !in present.indices) return
+        if (index != interestedPieceIndex) {
+            val iterator = urgentPieces.iterator()
+            while (iterator.hasNext()) {
+                val i = iterator.next()
+                if (i < present.size - 2) {
+                    torrentHandle.resetPieceDeadline(i + firstPieceIndex)
+                    torrentHandle.piecePriority(i + firstPieceIndex, Priority.DEFAULT)
+                    iterator.remove()
+                }
+            }
+        }
+        readPosition = bytes
         interestedPieceIndex = index
         priorityCursor = index
         prioritizeWindow()
+        prioritizeFileEnd()
     }
 
     @JvmOverloads @Synchronized
@@ -238,25 +345,35 @@ class Torrent(
 
     private fun prioritizePiece(index: Int, deadlineMs: Int) {
         val present = hasPieces ?: return
-        val urgent = urgentPieces ?: return
-        if (urgent[index] || present[index]) return
+        if (index in urgentPieces || present[index]) return
         val piece = index + firstPieceIndex
         torrentHandle.piecePriority(piece, Priority.TOP_PRIORITY)
         torrentHandle.setPieceDeadline(piece, deadlineMs)
-        urgent[index] = true
+        urgentPieces.add(index)
     }
 
     private fun prioritizeWindow() {
         val present = hasPieces ?: return
         while (priorityCursor < present.size && present[priorityCursor]) priorityCursor++
-        val window = (PRIORITY_WINDOW_BYTES / pieceLength).coerceIn(4L, 24L).toInt()
-        var pending = 0
+        val window = TorrentPieceBudget.count(priorityWindowBytes, pieceLength, 4, 24)
+        val wanted = ArrayList<Int>(window)
         for (i in priorityCursor until present.size) {
             if (!present[i]) {
-                prioritizePiece(i, 1000 + pending * 200)
-                if (++pending >= window) break
+                wanted.add(i)
+                if (wanted.size >= window) break
             }
         }
+        // Keep the file-end probes urgent while releasing abandoned window pieces.
+        val iterator = urgentPieces.iterator()
+        while (iterator.hasNext()) {
+            val index = iterator.next()
+            if (index < present.size - 2 && index !in wanted) {
+                torrentHandle.resetPieceDeadline(index + firstPieceIndex)
+                torrentHandle.piecePriority(index + firstPieceIndex, Priority.DEFAULT)
+                iterator.remove()
+            }
+        }
+        wanted.forEachIndexed { order, index -> prioritizePiece(index, 1000 + order * 200) }
     }
 
     private fun prioritizeFileEnd() {
@@ -271,7 +388,7 @@ class Torrent(
         val pending = preparePieces ?: return
         val index = alert.pieceIndex() - firstPieceIndex
         if (index !in present.indices) return
-        present[index] = true
+        markPresent(index)
         if (state == State.STARTING && pending.remove(alert.pieceIndex())) {
             bufferProgress?.pieceFinished(alert.pieceIndex())
             if (pending.isEmpty()) finishPreparation() else sendStreamProgressIfDue()
@@ -306,12 +423,34 @@ class Torrent(
         val progress = bufferProgress ?: return
         val target = listener ?: return
         val status = torrentHandle.status()
-        val percent = (status.progress() * 100).let { if (it.isNaN()) 0f else it.coerceIn(0f, 100f) }
+        val nowMs = System.nanoTime() / 1_000_000
+        bufferPolicy.verified(nowMs, verifiedBytes)
+        val targetWindow = bufferPolicy.targetBytes(nowMs, bitrateBytesPerSecond, PRIORITY_WINDOW_BYTES)
+        if (targetWindow != priorityWindowBytes) {
+            priorityWindowBytes = targetWindow
+            if (state == State.STREAMING) prioritizeWindow()
+        }
+        val percent = if (selectedFileSize > 0) (100.0 * verifiedBytes / selectedFileSize).toFloat().coerceIn(0f, 100f) else 0f
         lastProgressUpdateNanos = System.nanoTime()
         val contiguous = contiguousPieces?.bytes() ?: 0
         lastPublishedContiguousBytes = contiguous
         target.onStreamProgress(this, StreamStatus(percent, progress.percent(), status.numSeeds(),
-            status.downloadPayloadRate(), contiguous, selectedFileSize))
+            status.downloadPayloadRate(), contiguous, selectedFileSize, verifiedBytes, readableFrom(readPosition), storageSuspended, availableStorage))
+    }
+
+    /** Consecutive verified bytes starting at the current reader, including partial pieces. */
+    @Synchronized fun readableFrom(offset: Long): Long {
+        val present = hasPieces ?: return 0
+        if (offset !in 0 until selectedFileSize || pieceLength <= 0) return 0
+        var index = ((selectedFileOffset + offset) / pieceLength).toInt() - firstPieceIndex
+        if (index !in present.indices) return 0
+        val start = offset
+        var end = offset
+        while (index < present.size && present[index]) {
+            end = getPieceEnd(end)
+            index++
+        }
+        return end - start
     }
 
     override fun types() = intArrayOf(AlertType.PIECE_FINISHED.swig(), AlertType.BLOCK_FINISHED.swig(),
@@ -326,8 +465,8 @@ class Torrent(
     }
 
     @Synchronized
-    private fun activeStreams(): List<TorrentInputStream> {
-        val result = mutableListOf<TorrentInputStream>()
+    private fun activeStreams(): List<VerifiedTorrentReader> {
+        val result = mutableListOf<VerifiedTorrentReader>()
         val iterator = streams.iterator()
         while (iterator.hasNext()) {
             val stream = iterator.next().get()
@@ -347,7 +486,7 @@ class Torrent(
             }
         }
         // Readers may call hasBytes while holding the stream lock.
-        if (alert.type() == AlertType.PIECE_FINISHED) activeStreams().forEach { it.alert(alert) }
+        if (alert.type() == AlertType.PIECE_FINISHED) activeStreams().forEach { it.wake() }
     }
 
     private companion object {

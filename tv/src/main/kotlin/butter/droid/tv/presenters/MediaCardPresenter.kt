@@ -5,6 +5,7 @@ package butter.droid.tv.presenters
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +33,7 @@ class MediaCardPresenter(context: Context) : Presenter() {
             override fun setSelected(selected: Boolean) {
                 setInfoAreaBackgroundColor(if (selected) customSelectedSwatch?.rgb ?: selectedBackground else this@MediaCardPresenter.background)
                 super.setSelected(selected)
+                if (selected) (mainImageView.drawable as? BitmapDrawable)?.bitmap?.let { requestPalette(this, it) }
             }
         }
         card.setInfoAreaBackgroundColor(background)
@@ -45,6 +47,7 @@ class MediaCardPresenter(context: Context) : Presenter() {
         val card = viewHolder.view as CustomImageCardView
         cancel(card)
         card.customSelectedSwatch = null
+        card.paletteRequested = false
         card.setMainImageDimensions(width, height)
         val media = overview.media
         if (overview.isLoading || media == null) {
@@ -73,12 +76,7 @@ class MediaCardPresenter(context: Context) : Presenter() {
                 if (card.target !== this) return
                 card.mainImageView.setImageBitmap(bitmap)
                 AnimUtils.fadeIn(card.mainImageView)
-                Palette.from(bitmap).maximumColorCount(16).generate { palette ->
-                    if (card.target === this) {
-                        card.customSelectedSwatch = palette?.darkMutedSwatch
-                        if (card.isSelected) card.setInfoAreaBackgroundColor(card.customSelectedSwatch?.rgb ?: selectedBackground)
-                    }
-                }
+                if (card.isSelected) requestPalette(card, bitmap)
             }
 
             override fun onBitmapFailed(error: Exception, drawable: Drawable?) {
@@ -89,6 +87,18 @@ class MediaCardPresenter(context: Context) : Presenter() {
         }
         card.target = target
         Picasso.get().load(url).resize(width, height).centerCrop().into(target)
+    }
+
+    private fun requestPalette(card: CustomImageCardView, bitmap: Bitmap) {
+        val target = card.target ?: return
+        if (card.paletteRequested) return
+        card.paletteRequested = true
+        Palette.from(bitmap).maximumColorCount(16).generate { palette ->
+            if (card.target === target) {
+                card.customSelectedSwatch = palette?.darkMutedSwatch
+                if (card.isSelected) card.setInfoAreaBackgroundColor(card.customSelectedSwatch?.rgb ?: selectedBackground)
+            }
+        }
     }
 
     private fun placeholder(card: CustomImageCardView) {
@@ -117,6 +127,7 @@ class MediaCardPresenter(context: Context) : Presenter() {
         constructor(context: Context, attrs: AttributeSet?, style: Int) : super(context, attrs, style)
 
         var customSelectedSwatch: Palette.Swatch? = null
+        var paletteRequested = false
         var target: Target? = null
 
         init { setInfoVisibility(BaseCardView.CARD_REGION_VISIBLE_ALWAYS) }

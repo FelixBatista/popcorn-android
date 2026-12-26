@@ -49,7 +49,7 @@ object StorageUtils {
     }
 
     @JvmStatic fun getIdealCacheDirectory(context: Context): File =
-        writable(context.externalCacheDir) ?: context.cacheDir
+        writable(context.cacheDir) ?: writable(context.externalCacheDir) ?: context.cacheDir
 
     @JvmStatic fun getDownloadDirectory(context: Context): File {
         val external = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)

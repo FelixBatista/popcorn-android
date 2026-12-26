@@ -142,7 +142,7 @@ class MovieDetailFragment : BaseDetailFragment() {
             ?: current.torrents?.get("en") ?: current.torrents?.values?.firstOrNull()
         streams.setChoices(choices)
         SubtitleSelector(this, view, MobileButterApplication.getAppContext().component.providerManager()) { subtitle = it }.load(current)
-        view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).into(it) }
+        view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).fit().centerCrop().into(it) }
     }
 
     override fun onDestroyView() {

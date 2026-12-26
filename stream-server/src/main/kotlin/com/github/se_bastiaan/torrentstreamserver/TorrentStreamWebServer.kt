@@ -67,24 +67,15 @@ class TorrentStreamWebServer(host: String?, port: Int) : SimpleWebServer(host, p
         val start = range?.start ?: 0L
         val length = range?.length ?: size
         return try {
-            torrent.setInterestedBytes(start)
-            val input = torrent.getVideoStream()
-            try {
-                var skipped = 0L
-                while (skipped < start) {
-                    val count = input.skip(start - skipped)
-                    if (count <= 0) throw IOException("Cannot seek")
-                    skipped += count
-                }
-                val status = if (range == null) Response.Status.OK else Response.Status.PARTIAL_CONTENT
-                NanoHTTPD.newFixedLengthResponse(status, type.mimeType, input, length).also {
-                    it.addHeader("Accept-Ranges", "bytes")
-                    it.addHeader("ETag", etag)
-                    if (range != null) it.addHeader("Content-Range", "bytes ${range.start}-${range.endInclusive}/$size")
-                }
-            } catch (error: IOException) {
-                input.close()
-                throw error
+            // Demuxers often open a short end-of-file index probe alongside the
+            // main stream. Keep that probe from replacing playback priorities.
+            val probe = start > 0 && size - start <= 8 * 1024 * 1024L && length <= 8 * 1024 * 1024L
+            val input = torrent.getVideoStream(start, length, probe)
+            val status = if (range == null) Response.Status.OK else Response.Status.PARTIAL_CONTENT
+            NanoHTTPD.newFixedLengthResponse(status, type.mimeType, input, length).also {
+                it.addHeader("Accept-Ranges", "bytes")
+                it.addHeader("ETag", etag)
+                if (range != null) it.addHeader("Content-Range", "bytes ${range.start}-${range.endInclusive}/$size")
             }
         } catch (_: IOException) {
             NanoHTTPD.newFixedLengthResponse(Response.Status.FORBIDDEN, NanoHTTPD.MIME_PLAINTEXT, "Forbidden")

@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.AlertListener
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
@@ -33,6 +34,12 @@ import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.Vectors
 import org.libtorrent4j.alerts.AddTorrentAlert
+import org.libtorrent4j.alerts.Alert
+import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.TrackerErrorAlert
+import org.libtorrent4j.alerts.TrackerReplyAlert
+import org.libtorrent4j.alerts.ListenFailedAlert
+import org.libtorrent4j.alerts.PeerBlockedAlert
 import org.libtorrent4j.swig.add_torrent_params
 import org.libtorrent4j.swig.error_code
 import org.libtorrent4j.swig.settings_pack
@@ -47,6 +54,7 @@ class TorrentStream private constructor(options: TorrentOptions) {
     @Volatile private var streaming = false
     @Volatile private var generation = 0L
     @Volatile private var initializationError: Exception? = null
+    @Volatile private var metadataConnection: HttpURLConnection? = null
 
     private val listeners = CopyOnWriteArrayList<TorrentListener>()
     private val initialized = CountDownLatch(1)
@@ -68,6 +76,21 @@ class TorrentStream private constructor(options: TorrentOptions) {
         override fun stats(totalDhtNodes: Int) { dhtNodes = totalDhtNodes }
     }
 
+    private val networkListener = object : AlertListener {
+        override fun types() = intArrayOf(AlertType.TRACKER_ERROR.swig(), AlertType.TRACKER_REPLY.swig(),
+            AlertType.PEER_BLOCKED.swig(), AlertType.LISTEN_FAILED.swig(), AlertType.TORRENT_ERROR.swig())
+        override fun alert(alert: Alert<*>) {
+            when (alert) {
+                is TrackerErrorAlert -> Log.w(TAG, "Tracker error ${alert.error().value}: ${alert.error().message}")
+                is TrackerReplyAlert -> Log.d(TAG, "Tracker returned ${alert.numPeers()} peers")
+                is ListenFailedAlert -> Log.w(TAG, "Listen failed: ${alert.operation()} ${alert.error().message}")
+                is PeerBlockedAlert -> if (Log.isLoggable(TAG, Log.DEBUG))
+                    Log.d(TAG, "Peer blocked: ${alert.message()}")
+                else -> Log.w(TAG, "Network alert ${alert.type()}")
+            }
+        }
+    }
+
     init {
         sessionHandler.post {
             try {
@@ -75,6 +98,7 @@ class TorrentStream private constructor(options: TorrentOptions) {
                 val native = checkNotNull(session)
                 applyOptions(configuration)
                 native.addListener(dhtListener)
+                native.addListener(networkListener)
                 native.startDht()
             } catch (error: Exception) {
                 initializationError = error
@@ -135,11 +159,14 @@ class TorrentStream private constructor(options: TorrentOptions) {
                     if (request != generation) return@post
                     initializationError?.let { throw it }
                     val native = checkNotNull(session)
+                    // A foreground transition may have paused the session before streaming began.
+                    native.resume()
                     val directory = File(configuration.saveLocation)
                     if (!directory.isDirectory && !directory.mkdirs()) throw DirectoryModifyException()
-                    val params = getTorrentParams(torrentUrl, directory, native)
+                    val params = getTorrentParams(torrentUrl, directory, native, request)
                     params.setSavePath(directory.absolutePath)
-                    params.setFlags(params.flags.or_(TorrentFlags.SEQUENTIAL_DOWNLOAD))
+                    params.setFlags(params.flags.and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED)
+                        .or_(TorrentFlags.SEQUENTIAL_DOWNLOAD))
                     val expectedHash = checkNotNull(params.torrentInfo).infoHashes().best.toString()
                     synchronized(this) {
                         if (request != generation) return@post
@@ -205,6 +232,8 @@ class TorrentStream private constructor(options: TorrentOptions) {
     fun stopStream() {
         generation++
         streaming = false
+        metadataConnection?.disconnect()
+        metadataConnection = null
         sessionHandler.removeCallbacks(preparationCheck)
         streamingHandler?.removeCallbacksAndMessages(null)
         streamingHandler = null
@@ -235,16 +264,10 @@ class TorrentStream private constructor(options: TorrentOptions) {
         notifyListeners { it.onStreamStopped() }
     }
 
-    private fun getTorrentParams(url: String, directory: File, native: SessionManager): AddTorrentParams {
+    private fun getTorrentParams(url: String, directory: File, native: SessionManager, request: Long): AddTorrentParams {
         val data = when {
             url.startsWith("magnet:") -> native.fetchMagnet(url, 30, directory)
-            url.startsWith("https://") || url.startsWith("http://") -> {
-                val connection = URL(url).openConnection() as HttpURLConnection
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                connection.instanceFollowRedirects = true
-                try { connection.inputStream.use(::readMetadata) } finally { connection.disconnect() }
-            }
+            url.startsWith("https://") || url.startsWith("http://") -> fetchMetadata(url, request)
             url.startsWith("file:") -> FileInputStream(File(checkNotNull(Uri.parse(url).path))).use(::readMetadata)
             else -> throw IOException("Unsupported torrent location")
         }
@@ -254,6 +277,34 @@ class TorrentStream private constructor(options: TorrentOptions) {
         val params = AddTorrentParams(add_torrent_params.load_torrent_buffer(Vectors.bytes2byte_vector(data), error))
         if (error.value() != 0) throw IOException(error.message())
         return params
+    }
+
+    private fun fetchMetadata(url: String, request: Long): ByteArray {
+        var failure: IOException? = null
+        repeat(3) { attempt ->
+            if (request != generation) throw java.io.InterruptedIOException("Request cancelled")
+            val connection = URL(url).openConnection() as HttpURLConnection
+            connection.connectTimeout = 8000
+            connection.readTimeout = 15000
+            connection.instanceFollowRedirects = true
+            metadataConnection = connection
+            try {
+                val code = connection.responseCode
+                if (code in 400..499 && code != 408 && code != 429)
+                    throw java.io.FileNotFoundException("Torrent metadata HTTP $code")
+                if (code !in 200..299) throw IOException("Torrent metadata HTTP $code")
+                return connection.inputStream.use(::readMetadata)
+            } catch (error: java.io.FileNotFoundException) {
+                throw error
+            } catch (error: IOException) {
+                failure = error
+            } finally {
+                connection.disconnect()
+                if (metadataConnection === connection) metadataConnection = null
+            }
+            if (attempt < 2) Thread.sleep(500L shl attempt)
+        }
+        throw failure ?: IOException("Torrent metadata unavailable")
     }
 
     private fun readMetadata(input: InputStream): ByteArray {
@@ -275,8 +326,16 @@ class TorrentStream private constructor(options: TorrentOptions) {
             .downloadRateLimit(options.maxDownloadSpeed ?: 0)
             .uploadRateLimit(options.maxUploadSpeed ?: 0)
             .activeDhtLimit(options.maxDht ?: 88)
+        // Android blocks the native netlink notifier. The service supplies network changes.
+        settings.setBoolean(settings_pack.bool_types.enable_ip_notifier.swigValue(), false)
+        // Avoid retaining large mapped media files in the app's resident set.
+        // The cutoff is expressed in 16 KiB blocks by libtorrent.
+        settings.setInteger(settings_pack.int_types.mmap_file_size_cutoff.swigValue(), Int.MAX_VALUE)
+        settings.setInteger(settings_pack.int_types.disk_write_mode.swigValue(),
+            settings_pack.mmap_write_mode_t.always_pwrite.swigValue())
         val port = options.listeningPort ?: -1
-        if (port != -1) settings.setString(settings_pack.string_types.listen_interfaces.swigValue(), "0.0.0.0:$port")
+        val interfaces = options.listenInterfaces ?: if (port != -1) "0.0.0.0:$port" else null
+        if (interfaces != null) settings.setString(settings_pack.string_types.listen_interfaces.swigValue(), interfaces)
         options.proxyHost?.let {
             settings.setString(settings_pack.string_types.proxy_hostname.swigValue(), it)
             options.proxyUsername?.let { user ->

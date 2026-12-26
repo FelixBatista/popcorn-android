@@ -3,41 +3,48 @@
  */
 package com.github.se_bastiaan.torrentstream
 
-import java.io.FilterInputStream
-import java.io.IOException
 import java.io.InputStream
-import org.libtorrent4j.AlertListener
-import org.libtorrent4j.alerts.Alert
-import org.libtorrent4j.alerts.AlertType
+import java.io.InterruptedIOException
+import java.io.IOException
+import java.io.RandomAccessFile
 
-/** Reads only verified pieces. Closing the stream wakes any blocked reader. */
-internal class TorrentInputStream(
-    private val torrent: Torrent,
-    input: InputStream,
-) : FilterInputStream(input), AlertListener {
+/**
+ * Seekable, cancellable access to verified bytes. A sparse file's length alone never
+ * establishes availability. The same reader can be used by HTTP and direct data sources.
+ */
+class VerifiedTorrentReader internal constructor(
+    private val file: RandomAccessFile,
+    val size: Long,
+    start: Long,
+    length: Long,
+    private val pieceEnd: (Long) -> Long,
+    private val verified: (Long) -> Boolean,
+    private val onPosition: (Long) -> Unit,
+) : InputStream() {
     private val monitor = Object()
-    private val fileSize = torrent.videoSize
-    private var stopped = false
-    private var location = 0L
-    private var verifiedStart = -1L
-    private var verifiedEnd = -1L
+    private val end = start + minOf(length, size - start)
+    private var position = start
+    private var verifiedEnd = start
+    private var closed = false
 
-    private fun waitForPiece(offset: Long): Boolean {
-        if (offset >= verifiedStart && offset < verifiedEnd) return true
-        while (!Thread.currentThread().isInterrupted && !stopped) {
-            if (torrent.hasBytes(offset)) {
-                verifiedStart = offset
-                verifiedEnd = torrent.getPieceEnd(offset)
-                return true
-            }
-            try {
-                monitor.wait(1000)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-        }
-        return false
+    init { require(start in 0..size && length >= 0) }
+
+    fun position(): Long = synchronized(monitor) { position }
+
+    fun seek(offset: Long) = synchronized(monitor) {
+        require(offset in 0..end)
+        check(!closed)
+        position = offset
+        verifiedEnd = offset
+        onPosition(offset)
+        monitor.notifyAll()
     }
+
+    private fun checkOpen() {
+        if (closed || Thread.currentThread().isInterrupted) throw InterruptedIOException("Torrent reader cancelled")
+    }
+
+    internal fun wake() = synchronized(monitor) { monitor.notifyAll() }
 
     override fun read(): Int {
         val single = ByteArray(1)
@@ -47,44 +54,57 @@ internal class TorrentInputStream(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = synchronized(monitor) {
         if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
         if (length == 0) return@synchronized 0
-        val remaining = fileSize - location
-        if (remaining <= 0 || stopped || !waitForPiece(location)) return@synchronized -1
-        val count = minOf(length.toLong(), remaining, verifiedEnd - location).toInt()
-        repeat(250) {
-            if (stopped) return@synchronized -1
-            val read = super.read(buffer, offset, count)
-            if (read >= 0) {
-                location += read
+        checkOpen()
+        if (position == end) return@synchronized -1
+        while (position >= verifiedEnd) {
+            checkOpen()
+            if (verified(position)) {
+                verifiedEnd = minOf(end, pieceEnd(position))
+                break
+            }
+            try { monitor.wait(250) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                checkOpen()
+            }
+        }
+        val count = minOf(length.toLong(), end - position, verifiedEnd - position).toInt()
+        if (count <= 0) throw IOException("Invalid verified range")
+        // A verification alert may precede the disk flush. Retry briefly without
+        // ever reporting EOF for an incomplete piece.
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (true) {
+            checkOpen()
+            file.seek(position)
+            val read = file.read(buffer, offset, count)
+            if (read > 0) {
+                val previous = position
+                position += read
+                if (position >= verifiedEnd && position != previous && position < end) onPosition(position)
                 return@synchronized read
             }
-            try {
-                monitor.wait(20)
-            } catch (_: InterruptedException) {
+            if (System.nanoTime() >= deadline) throw IOException("Verified torrent data was not written")
+            try { monitor.wait(20) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return@synchronized -1
+                checkOpen()
             }
         }
-        if (stopped) -1 else throw IOException("Torrent data was not written to disk")
-    }
-
-    @Throws(IOException::class)
-    override fun close() {
-        synchronized(monitor) {
-            stopped = true
-            monitor.notifyAll()
-        }
-        super.close()
+        @Suppress("UNREACHABLE_CODE") -1
     }
 
     override fun skip(count: Long): Long = synchronized(monitor) {
-        val skipped = super.skip(count.coerceIn(0, (fileSize - location).coerceAtLeast(0)))
-        location += skipped
+        checkOpen()
+        val skipped = count.coerceIn(0, end - position)
+        seek(position + skipped)
         skipped
     }
 
-    override fun markSupported() = false
-    override fun types() = intArrayOf(AlertType.PIECE_FINISHED.swig())
-    override fun alert(alert: Alert<*>) {
-        if (alert.type() == AlertType.PIECE_FINISHED) synchronized(monitor) { monitor.notifyAll() }
+    override fun close() = synchronized(monitor) {
+        if (!closed) {
+            closed = true
+            monitor.notifyAll()
+            file.close()
+        }
     }
+
+    override fun markSupported() = false
 }

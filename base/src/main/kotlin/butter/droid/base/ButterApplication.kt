@@ -66,11 +66,7 @@ open class ButterApplication : Application(), ButterUpdateManager.Listener {
         val path = File(PrefUtils.get(this, Prefs.STORAGE_LOCATION, StorageUtils.getIdealCacheDirectory(this).toString()))
         val directory = File(path, "torrents")
         if (PrefUtils.get(this, Prefs.REMOVE_CACHE, true)) {
-            // Older installations may contain user files in the same directory.
-            StreamCache.clearOwned(directory)
-        } else {
-            val status = File(directory, "status.json")
-            if (!status.delete()) Timber.w("Could not delete file: %s", status.absolutePath)
+            StreamCache.reclaim(directory, onlyIfLow = false)
         }
         Timber.d("Storage locations: %s", StorageUtils.getAllStorageLocations(this))
         Timber.i("Chosen cache location: %s", directory)
@@ -103,7 +99,7 @@ open class ButterApplication : Application(), ButterUpdateManager.Listener {
         @JvmStatic fun getStreamDir(): String {
             val context = getAppContext()
             val path = File(PrefUtils.get(context, Prefs.STORAGE_LOCATION, StorageUtils.getIdealCacheDirectory(context).toString()))
-            return StreamCache.prepare(File(path, "torrents")).toString()
+            return File(path, "torrents").absolutePath
         }
     }
 }

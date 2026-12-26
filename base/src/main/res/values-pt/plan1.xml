@@ -1,0 +1,23 @@
+<resources>
+    <string name="playback_engine">Motor de reprodução</string>
+    <string name="playback_statistics">Estatísticas de reprodução</string>
+    <string name="export_diagnostics">Exportar diagnóstico</string>
+    <string name="diagnostics_export_failed">Não foi possível exportar o diagnóstico</string>
+    <string name="initial_wait_data">Aguardando dados</string>
+    <string name="initial_wait_network">Rede desconectada</string>
+    <string name="initial_wait_storage">Espaço insuficiente</string>
+    <string name="initial_wait_storage_space">Espaço insuficiente. Espaço disponível: %1$s</string>
+    <string name="initial_wait_retry">Tentar novamente</string>
+    <string name="initial_wait_back">Voltar</string>
+    <string name="playback_wait_message">A reprodução está aguardando dados.</string>
+    <string name="stats_engine">Motor</string>
+    <string name="stats_codec">Codec</string>
+    <string name="stats_decoder">Decodificador</string>
+    <string name="stats_position">Posição (ms)</string>
+    <string name="stats_displayed">Quadros exibidos</string>
+    <string name="stats_lost">Quadros perdidos</string>
+    <string name="stats_download">Download (bytes)</string>
+    <string name="stats_rate">Taxa (bytes/s)</string>
+    <string name="stats_wait">Espera</string>
+    <string name="stats_space">Espaço livre (bytes)</string>
+</resources>

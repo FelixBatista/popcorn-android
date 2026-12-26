@@ -9,3 +9,9 @@ rootProject.name = 'PopcornTime'
 include ':shared', ':base', ':mobile', ':tv', ':connectsdk', ':stream-server', ':stream-torrent'
 
 include ':shared-ui', ':torrent-engine', ':desktop'
+
+include ':benchmark-harness'
+project(':benchmark-harness').projectDir = file('benchmarks/harness')
+
+include ':macrobenchmark'
+project(':macrobenchmark').projectDir = file('benchmarks/macro')

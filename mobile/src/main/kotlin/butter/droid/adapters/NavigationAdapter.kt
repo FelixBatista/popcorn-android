@@ -26,7 +26,7 @@ class NavigationAdapter(context: Context, private val callback: Callback, initia
     }
 
     private val normal = ContextCompat.getColor(context, R.color.nav_drawer_deselected)
-    private val selected = ContextCompat.getColor(context, R.color.cinema_text)
+    private val selected = ContextCompat.getColor(context, R.color.cinema_accent)
     private var items = initialItems.toList()
     private var listener: OnItemClickListener? = null
 
@@ -47,9 +47,9 @@ class NavigationAdapter(context: Context, private val callback: Callback, initia
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         if (holder is HeaderHolder) {
-            holder.background.setBackgroundResource(R.color.primary_dark)
+            holder.background.setBackgroundResource(R.color.cinema_sidebar)
             holder.profile.visibility = View.VISIBLE
-            holder.profile.setImageResource(R.drawable.butter_profile)
+            holder.profile.setImageResource(R.drawable.web_mark)
             return
         }
         holder as ItemRowHolder

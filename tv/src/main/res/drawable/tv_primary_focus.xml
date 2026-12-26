@@ -2,10 +2,15 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape>
-            <solid android:color="@color/cinema_accent" />
-            <stroke android:width="2dp" android:color="@color/cinema_primary" />
-            <corners android:radius="22dp" />
+            <solid android:color="#B5C3FF" />
+            <stroke android:width="2dp" android:color="#E5EAFF" />
+            <corners android:radius="10dp" />
         </shape>
     </item>
-    <item android:drawable="@drawable/cinema_primary_button" />
+    <item>
+        <shape>
+            <solid android:color="@color/cinema_accent" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
 </selector>

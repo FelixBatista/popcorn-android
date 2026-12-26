@@ -5,11 +5,15 @@ package butter.droid.tv.presenters
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.BitmapDrawable
 import android.util.AttributeSet
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -29,39 +33,43 @@ import com.squareup.picasso.Target
 class MediaCardPresenter(context: Context) : Presenter() {
     private val width = context.resources.getDimensionPixelSize(R.dimen.card_width)
     private val height = context.resources.getDimensionPixelSize(R.dimen.card_height)
-    private val background = ContextCompat.getColor(context, R.color.cinema_surface)
-    private val selectedBackground = ContextCompat.getColor(context, R.color.cinema_glass)
+    private val border = ContextCompat.getColor(context, R.color.tv_poster_border)
 
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val card = object : CustomImageCardView(parent.context) {
-            private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = parent.resources.displayMetrics.density * 3
-                color = ContextCompat.getColor(parent.context, R.color.cinema_accent)
-            }
+            private val imageBounds = Rect()
+            private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-            // Draw the focus ring above the artwork on every supported Android version.
+            // Keep the focus outline on the poster while its title stays on the page background.
             override fun dispatchDraw(canvas: Canvas) {
                 super.dispatchDraw(canvas)
-                if (hasFocus()) {
-                    val inset = focusPaint.strokeWidth / 2
-                    val radius = resources.displayMetrics.density * 12
-                    canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, focusPaint)
-                }
+                val image = mainImageView
+                image.getDrawingRect(imageBounds)
+                offsetDescendantRectToMyCoords(image, imageBounds)
+                val density = resources.displayMetrics.density
+                val stroke = density * if (hasFocus()) 3 else 1
+                borderPaint.strokeWidth = stroke
+                borderPaint.color = if (hasFocus()) ContextCompat.getColor(context, R.color.cinema_accent) else border
+                val half = stroke / 2
+                val radius = density * 12
+                canvas.drawRoundRect(
+                    imageBounds.left + half, imageBounds.top + half,
+                    imageBounds.right - half, imageBounds.bottom - half, radius, radius, borderPaint
+                )
             }
 
             override fun setSelected(selected: Boolean) {
-                setInfoAreaBackgroundColor(if (selected) selectedBackground else this@MediaCardPresenter.background)
                 super.setSelected(selected)
                 if (selected) (mainImageView.drawable as? BitmapDrawable)?.bitmap?.let { requestPalette(this, it) }
             }
         }
-        card.setInfoAreaBackgroundColor(background)
-        card.background = GradientDrawable().apply {
-            setColor(background)
+        card.setInfoAreaBackgroundColor(Color.TRANSPARENT)
+        card.background = null
+        card.mainImageView.background = GradientDrawable().apply {
+            setColor(ContextCompat.getColor(parent.context, R.color.cinema_surface))
             cornerRadius = parent.resources.displayMetrics.density * 12
         }
-        card.clipToOutline = true
+        card.mainImageView.clipToOutline = true
         card.onFocusChangeListener = View.OnFocusChangeListener { view, _ -> view.invalidate() }
         card.isFocusable = true
         card.isFocusableInTouchMode = true
@@ -95,19 +103,22 @@ class MediaCardPresenter(context: Context) : Presenter() {
         ).joinToString("  ·  ")
         card.findViewById<TextView>(androidx.leanback.R.id.title_text)?.apply {
             setTextColor(ContextCompat.getColor(card.context, R.color.cinema_text))
-            textSize = 17f
+            textSize = 16f
+            gravity = Gravity.START
+            typeface = Typeface.DEFAULT_BOLD
         }
         card.findViewById<TextView>(androidx.leanback.R.id.content_text)?.apply {
             setTextColor(ContextCompat.getColor(card.context, R.color.cinema_secondary))
             textSize = 13f
+            gravity = Gravity.START
         }
         card.mainImageView.setPadding(0, 0, 0, 0)
         card.mainImageView.alpha = 1f
         card.mainImageView.scaleType = ImageView.ScaleType.CENTER_CROP
         card.mainImageView.visibility = View.INVISIBLE
-        val url = media.headerImage?.takeIf(String::isNotBlank)
-            ?: media.fullImage?.takeIf(String::isNotBlank)
+        val url = media.fullImage?.takeIf(String::isNotBlank)
             ?: media.image?.takeIf(String::isNotBlank)
+            ?: media.headerImage?.takeIf(String::isNotBlank)
         if (url == null) {
             placeholder(card)
             return
@@ -137,14 +148,15 @@ class MediaCardPresenter(context: Context) : Presenter() {
         Palette.from(bitmap).maximumColorCount(16).generate { palette ->
             if (card.target === target) {
                 card.customSelectedSwatch = palette?.darkMutedSwatch
-                if (card.isSelected) card.setInfoAreaBackgroundColor(selectedBackground)
             }
         }
     }
 
     private fun placeholder(card: CustomImageCardView) {
         card.mainImageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
-        card.mainImageView.alpha = 0.4f
+        card.mainImageView.alpha = 0.65f
+        val padding = (card.resources.displayMetrics.density * 28).toInt()
+        card.mainImageView.setPadding(padding, padding, padding, padding)
         card.setMainImage(ContextCompat.getDrawable(card.context, R.drawable.placeholder_inset))
         AnimUtils.fadeIn(card.mainImageView)
     }

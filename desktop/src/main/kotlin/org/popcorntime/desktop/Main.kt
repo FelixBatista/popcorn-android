@@ -17,6 +17,13 @@ import androidx.compose.material.Slider
 import androidx.compose.material.darkColors
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,13 +61,19 @@ private val accent = CinemaColors.accent
 private val foreground = CinemaColors.text
 private val muted = CinemaColors.secondary
 
+private enum class CatalogSection(val label: String, val type: TitleType) {
+    EXPLORE("Explorar", TitleType.MOVIE),
+    MOVIES("Filmes", TitleType.MOVIE),
+    SERIES("Séries", TitleType.SERIES),
+}
+
 fun main() = application {
     val controller = remember { AppController(AppStore(AppStore.defaultDirectory())) }
     LaunchedEffect(controller) { controller.initialize() }
     Window(
         onCloseRequest = { controller.close(); exitApplication() },
         title = "Popcorn Time",
-        state = rememberWindowState(width = 1120.dp, height = 760.dp),
+        state = rememberWindowState(width = 1280.dp, height = 800.dp),
         onPreviewKeyEvent = {
             if (it.key == Key.Escape && it.type == KeyEventType.KeyDown) {
                 controller.back()
@@ -82,10 +95,12 @@ private fun Label(text: String, size: Int = 16, color: Color = foreground, bold:
 
 @Composable
 private fun Action(text: String, onClick: () -> Unit, selected: Boolean = false) {
-    Box(Modifier.clip(RoundedCornerShape(12.dp))
-        .background(if (selected) CinemaColors.primary else surface)
+    val shape = RoundedCornerShape(10.dp)
+    Box(Modifier.clip(shape)
+        .background(if (selected) CinemaColors.primary else CinemaColors.raised)
+        .border(1.dp, if (selected) CinemaColors.primary else Color(0xFF3C4964), shape)
         .clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 10.dp)) {
-        Label(text, 14, if (selected) CinemaColors.primaryText else muted, true)
+        Label(text, 14, if (selected) CinemaColors.primaryText else foreground, true)
     }
 }
 
@@ -100,11 +115,29 @@ private fun Field(value: String, onChange: (String) -> Unit, placeholder: String
 
 @Composable
 private fun App(c: AppController) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
-        val compact = maxWidth < 920.dp
+    val searchFocus = remember { FocusRequester() }
+    var searchFocused by remember { mutableStateOf(false) }
+    var section by remember { mutableStateOf(CatalogSection.EXPLORE) }
+    fun openSection(value: CatalogSection) {
+        val keepSearch = c.screen == Screen.CATALOG && c.query.isNotBlank() && value != CatalogSection.EXPLORE
+        section = value
+        c.navigate(Screen.CATALOG)
+        if (keepSearch) {
+            if (c.type != value.type) c.changeType(value.type) else c.loadCatalog()
+        } else c.browseCatalog(value.type)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(background).onPreviewKeyEvent {
+        if (c.screen == Screen.CATALOG && !searchFocused && it.key == Key.Slash && it.type == KeyEventType.KeyDown) {
+            searchFocus.requestFocus()
+            true
+        } else false
+    }) {
+        val compact = maxWidth <= 1050.dp
         Row(Modifier.fillMaxSize()) {
-            CinemaNavigation(c, compact)
-            Column(Modifier.fillMaxHeight().weight(1f).padding(horizontal = 22.dp, vertical = 18.dp)) {
+            CinemaNavigation(c, compact, section, ::openSection)
+            Column(Modifier.fillMaxHeight().weight(1f)) {
+                WebTopBar(c, section, searchFocus, searchFocused, { searchFocused = it })
+                Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 32.dp, vertical = 26.dp)) {
                 if (c.screen in setOf(Screen.DETAILS, Screen.STREAMS, Screen.PLAYER, Screen.DISCOVERY)) {
                     Action("‹  Voltar", { c.back() })
                     Spacer(Modifier.height(12.dp))
@@ -116,7 +149,7 @@ private fun App(c: AppController) {
                     Spacer(Modifier.height(8.dp))
                 }
                 when (c.screen) {
-                    Screen.CATALOG -> CatalogScreen(c)
+                    Screen.CATALOG -> CatalogScreen(c, section, ::openSection)
                     Screen.DETAILS -> DetailsScreen(c)
                     Screen.STREAMS -> StreamsScreen(c)
                     Screen.PLAYER -> PlayerScreen(c)
@@ -127,88 +160,180 @@ private fun App(c: AppController) {
                     Screen.OPEN -> OpenScreen(c)
                     Screen.SETTINGS -> SettingsScreen(c)
                 }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CinemaNavigation(c: AppController, compact: Boolean) {
+private fun WebTopBar(c: AppController, catalogSection: CatalogSection, searchFocus: FocusRequester, focused: Boolean, onFocus: (Boolean) -> Unit) {
+    val section = when (c.screen) {
+        Screen.CATALOG -> if (c.query.isBlank()) catalogSection.label else "Busca"
+        Screen.DETAILS -> c.selected?.title ?: "Detalhes"
+        Screen.STREAMS -> "Fontes"
+        Screen.PLAYER -> "Reprodução"
+        Screen.DOWNLOADS -> "Downloads"
+        Screen.LIBRARY -> "Biblioteca"
+        Screen.PROFILES -> "Perfis"
+        Screen.DISCOVERY -> "Similares"
+        Screen.OPEN -> "Abrir mídia"
+        Screen.SETTINGS -> "Configurações"
+    }
+    Row(Modifier.fillMaxWidth().height(76.dp).background(Color(0xFF121622)).drawBehind {
+        drawLine(CinemaColors.border, Offset(0f, size.height - .5f), Offset(size.width, size.height - .5f))
+    }.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label("Biblioteca", 14, CinemaColors.subtle)
+        Spacer(Modifier.width(6.dp))
+        CinemaIcon("chevron", CinemaColors.subtle, Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        BasicText(section, style = TextStyle(color = foreground, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(16.dp))
+        Row(Modifier.width(300.dp).height(42.dp).clip(RoundedCornerShape(12.dp))
+            .background(surface).border(1.dp, if (focused) accent else CinemaColors.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            CinemaIcon("search", muted, Modifier.size(19.dp))
+            BasicTextField(
+                value = if (c.screen == Screen.CATALOG) c.query else "",
+                onValueChange = {
+                    if (c.screen != Screen.CATALOG) c.navigate(Screen.CATALOG)
+                    c.search(it)
+                },
+                modifier = Modifier.weight(1f).focusRequester(searchFocus).onFocusChanged { onFocus(it.isFocused) },
+                singleLine = true,
+                textStyle = TextStyle(color = foreground, fontSize = 14.sp),
+                cursorBrush = SolidColor(accent),
+                decorationBox = { input ->
+                    Box {
+                        if (c.screen != Screen.CATALOG || c.query.isEmpty()) Label("Buscar filmes e séries", 14, muted)
+                        input()
+                    }
+                },
+            )
+            Box(Modifier.clip(RoundedCornerShape(5.dp)).background(CinemaColors.raised)
+                .padding(horizontal = 6.dp, vertical = 2.dp)) { Label("/", 12, CinemaColors.subtle) }
+        }
+    }
+}
+
+@Composable
+private fun CinemaNavigation(c: AppController, compact: Boolean, section: CatalogSection, openSection: (CatalogSection) -> Unit) {
+    data class Item(val screen: Screen, val icon: String, val label: String, val section: CatalogSection? = null)
     val items = listOf(
-        Triple(Screen.CATALOG, "catalog", "Catálogo"),
-        Triple(Screen.LIBRARY, "library", "Biblioteca"),
-        Triple(Screen.PROFILES, "profiles", "Perfis"),
-        Triple(Screen.OPEN, "open", "Abrir mídia"),
-        Triple(Screen.DOWNLOADS, "download", "Downloads"),
-        Triple(Screen.SETTINGS, "settings", "Configurações"),
+        Item(Screen.CATALOG, "catalog", "Explorar", CatalogSection.EXPLORE),
+        Item(Screen.CATALOG, "movie", "Filmes", CatalogSection.MOVIES),
+        Item(Screen.CATALOG, "series", "Séries", CatalogSection.SERIES),
+        Item(Screen.LIBRARY, "library", "Biblioteca"),
+        Item(Screen.OPEN, "open", "Abrir mídia"),
+        Item(Screen.PROFILES, "profiles", "Perfis"),
+        Item(Screen.DOWNLOADS, "download", "Downloads"),
+        Item(Screen.SETTINGS, "settings", "Configurações"),
     )
-    Column(Modifier.fillMaxHeight().width(if (compact) 72.dp else 184.dp)
-        .background(surface).padding(horizontal = 10.dp, vertical = 20.dp),
+    Column(Modifier.fillMaxHeight().width(if (compact) 76.dp else 228.dp)
+        .background(CinemaColors.sidebar).drawBehind {
+            drawLine(CinemaColors.border, Offset(size.width - .5f, 0f), Offset(size.width - .5f, size.height))
+        }.padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (compact) Arrangement.Center else Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(CinemaColors.glass),
-                contentAlignment = Alignment.Center) {
-                CinemaIcon("brand", accent, Modifier.size(25.dp).semantics { contentDescription = "Popcorn Time" })
+            horizontalArrangement = if (compact) Arrangement.Center else Arrangement.spacedBy(11.dp)) {
+            val mark = DesktopBrand.mark
+            if (mark != null) Image(mark, "Popcorn Time", Modifier.size(42.dp))
+            else CinemaIcon("brand", accent, Modifier.size(36.dp).semantics { contentDescription = "Popcorn Time" })
+            if (!compact) Column {
+                Label("Popcorn Time", 19, foreground, true)
+                Label("DESKTOP", 10, CinemaColors.subtle, true)
             }
-            if (!compact) Label("Popcorn Time", 17, foreground, true)
         }
-        Spacer(Modifier.height(36.dp))
-        items.forEach { (screen, icon, label) ->
-            val selected = c.screen == screen || screen == Screen.CATALOG &&
-                c.screen in setOf(Screen.DETAILS, Screen.STREAMS, Screen.PLAYER, Screen.DISCOVERY)
-            val color = if (selected) foreground else muted
-            Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(13.dp))
-                .background(if (selected) CinemaColors.glass else Color.Transparent)
-                .clickable { c.navigate(screen); if (screen == Screen.CATALOG) c.loadCatalog() }
-                .semantics { contentDescription = label },
+        Spacer(Modifier.height(39.dp))
+        if (!compact) {
+            Box(Modifier.fillMaxWidth().padding(start = 12.dp)) { Label("BIBLIOTECA", 10, CinemaColors.subtle, true) }
+            Spacer(Modifier.height(12.dp))
+        }
+        items.forEach { item ->
+            val catalogActive = c.screen in setOf(Screen.CATALOG, Screen.DETAILS, Screen.STREAMS, Screen.PLAYER, Screen.DISCOVERY)
+            val selected = if (item.section != null) catalogActive && section == item.section else c.screen == item.screen
+            val color = if (selected) CinemaColors.accent else muted
+            Box(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(11.dp))
+                .background(if (selected) CinemaColors.selected else Color.Transparent)
+                .clickable { item.section?.let(openSection) ?: c.navigate(item.screen) }
+                .semantics { contentDescription = item.label },
                 contentAlignment = if (compact) Alignment.Center else Alignment.CenterStart) {
                 Row(Modifier.padding(horizontal = if (compact) 0.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    CinemaIcon(icon, color, Modifier.size(22.dp))
-                    if (!compact) Label(label, 14, color, selected)
+                    CinemaIcon(item.icon, color, Modifier.size(22.dp))
+                    if (!compact) Label(item.label, 14, color, selected)
                 }
             }
             Spacer(Modifier.height(5.dp))
         }
         Spacer(Modifier.weight(1f))
-        if (!compact) Label(c.library.activeProfile().name, 13, muted, true)
+        if (!compact) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(CinemaColors.border))
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth().clickable { c.navigate(Screen.PROFILES) }.padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.size(9.dp).clip(RoundedCornerShape(50)).background(Color(0xFF57D69F)))
+                Column {
+                    Label("Perfil ativo", 13, foreground, true)
+                    Label(c.library.activeProfile().name, 12, muted)
+                }
+            }
+        }
     }
 }
 
-/** Use a provider backdrop when available and keep posters as an offline fallback. */
 @Composable
-private fun TitleArtwork(title: CatalogTitle, modifier: Modifier = Modifier, featured: Boolean = false) {
+private fun PosterArtwork(title: CatalogTitle, modifier: Modifier = Modifier) {
     val backgroundUrl = DesktopArtwork.background(title.id)
-    val result by produceState<Pair<ImageBitmap?, Boolean>>(null to false, backgroundUrl, title.poster) {
-        value = null to false
-        val backdrop = backgroundUrl?.let { withContext(Dispatchers.IO) { PosterLoader.load(it) } }
-        if (backdrop != null) value = backdrop to true
-        else if (title.poster.isNotBlank()) {
-            value = withContext(Dispatchers.IO) { PosterLoader.load(title.poster) } to false
+    val image by produceState<ImageBitmap?>(null, backgroundUrl, title.poster) {
+        value = withContext(Dispatchers.IO) {
+            val poster = title.poster.takeIf(String::isNotBlank)?.let { PosterLoader.load(it) }
+            poster ?: backgroundUrl?.let { PosterLoader.load(it) }
         }
     }
-    Box(modifier.background(Brush.linearGradient(listOf(CinemaColors.glass, surface, background)))) {
-        val image = result.first
-        if (image != null) {
-            val imageModifier = if (featured && !result.second) Modifier.align(Alignment.CenterEnd)
-                .fillMaxHeight().fillMaxWidth(.45f) else Modifier.fillMaxSize()
-            Image(image, contentDescription = null, modifier = imageModifier, contentScale = ContentScale.Crop)
+    Box(modifier.background(Brush.linearGradient(listOf(CinemaColors.selected, surface, background))),
+        contentAlignment = Alignment.Center) {
+        if (image != null) Image(image!!, contentDescription = null, modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop)
+        else CinemaIcon("brand", CinemaColors.subtle, Modifier.size(32.dp))
+    }
+}
+
+@Composable
+private fun FeaturedArtwork(title: CatalogTitle?, content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val panelWidth = maxWidth
+        val height = (panelWidth * .34f).coerceIn(264.dp, 370.dp)
+        val posterInset = panelWidth * .08f
+        val shape = RoundedCornerShape(22.dp)
+        Box(Modifier.fillMaxWidth().height(height).clip(shape).background(CinemaColors.selected)
+            .border(1.dp, Color(0xFF43517C), shape)) {
+            DesktopBrand.feature?.let {
+                Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } ?: Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                listOf(Color(0xFF18223E), Color(0xFF283D74), Color(0xFF575193)))))
+            if (title != null) {
+                Box(Modifier.align(Alignment.CenterEnd).offset(x = -posterInset)
+                    .fillMaxHeight(if (panelWidth < 560.dp) .58f else .83f).aspectRatio(2f / 3f).rotate(5f)
+                    .shadow(18.dp, RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp))
+                    .border(1.dp, Color(0x66AEBEFF), RoundedCornerShape(13.dp))) {
+                    PosterArtwork(title, Modifier.fillMaxSize())
+                }
+            }
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.65f)
+                .padding(start = if (panelWidth < 560.dp) 18.dp else 32.dp, end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
         }
     }
 }
 
 @Composable
-private fun FeaturedArtwork(title: CatalogTitle, content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxWidth().height(315.dp).clip(RoundedCornerShape(20.dp)).background(surface)) {
-        TitleArtwork(title, Modifier.fillMaxSize(), featured = true)
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-            0f to background.copy(alpha = .99f), .38f to background.copy(alpha = .91f),
-            .67f to background.copy(alpha = .22f), 1f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            0f to Color.Transparent, .66f to Color.Transparent, 1f to background.copy(alpha = .66f))))
-        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.62f).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+private fun Eyebrow(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Box(Modifier.size(19.dp, 2.dp).clip(RoundedCornerShape(2.dp)).background(accent))
+        Label(text, 11, Color(0xFFB7C5FF), true)
     }
 }
 
@@ -224,12 +349,13 @@ private fun ArtworkCard(
     title: CatalogTitle,
     subtitle: String = title.year,
     progress: Float? = null,
-    modifier: Modifier = Modifier.width(214.dp),
+    modifier: Modifier = Modifier.width(150.dp),
     onClick: () -> Unit,
 ) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))) {
-            TitleArtwork(title, Modifier.fillMaxSize())
+    Column(modifier.clickable(onClick = onClick)) {
+        val shape = RoundedCornerShape(12.dp)
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(shape).border(1.dp, Color(0xFF343B50), shape)) {
+            PosterArtwork(title, Modifier.fillMaxSize())
             if (progress != null) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp)
                     .background(Color.White.copy(alpha = .28f))) {
@@ -238,7 +364,7 @@ private fun ArtworkCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        BasicText(title.title, style = TextStyle(color = foreground, fontSize = 16.sp,
+        BasicText(title.title, style = TextStyle(color = foreground, fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (subtitle.isNotBlank()) BasicText(subtitle, style = TextStyle(color = muted, fontSize = 13.sp),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -255,15 +381,24 @@ private fun ShelfHeading(label: String) {
 private fun TitleShelf(
     label: String,
     titles: List<CatalogTitle>,
+    description: String = "",
     onSeeAll: (() -> Unit)? = null,
     onClick: (CatalogTitle) -> Unit,
 ) {
     if (titles.isEmpty()) return
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Label(label, 22, foreground, true)
+            Column {
+                Label(label, 22, foreground, true)
+                if (description.isNotBlank()) Label(description, 14, muted)
+            }
             Spacer(Modifier.weight(1f))
-            onSeeAll?.let { Action("Ver tudo  ›", it) }
+            onSeeAll?.let {
+                Row(Modifier.clickable(onClick = it), verticalAlignment = Alignment.CenterVertically) {
+                    Label("Ver todos", 14, accent, true)
+                    CinemaIcon("chevron", accent, Modifier.size(16.dp))
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -275,16 +410,9 @@ private fun TitleShelf(
 }
 
 @Composable
-private fun CatalogControls(c: AppController) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Label("Explorar", 27, foreground, true)
-            Spacer(Modifier.weight(1f))
-            Action("Filmes", { c.changeType(TitleType.MOVIE) }, c.type == TitleType.MOVIE)
-            Action("Séries", { c.changeType(TitleType.SERIES) }, c.type == TitleType.SERIES)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field(c.query, c::search, "Buscar título, ator, diretor ou gênero", Modifier.weight(1f))
+private fun FilterControls(c: AppController) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Action("Filtros", { DesktopDialogs.filters(c.searchFilter)?.let(c::filterSearch) })
             if (c.searchFilter != DiscoveryFilter()) Action("Limpar", { c.filterSearch(DiscoveryFilter()) })
         }
@@ -297,27 +425,76 @@ private fun CatalogControls(c: AppController) {
 }
 
 @Composable
-private fun CatalogScreen(c: AppController) {
+private fun CatalogScreen(c: AppController, section: CatalogSection, openSection: (CatalogSection) -> Unit) {
     var featuredIndex by remember(c.type, c.query) { mutableStateOf(0) }
-    var showAll by remember { mutableStateOf(false) }
     val browsing = c.query.isBlank() && c.searchFilter == DiscoveryFilter()
-    val featured = if (browsing) c.titles.getOrNull(featuredIndex.coerceIn(0, (c.titles.size - 1).coerceAtLeast(0))) else null
-    val revision = c.libraryRevision
-    val continuing = remember(revision, c.library.activeId) {
+    val exploring = browsing && section == CatalogSection.EXPLORE
+    val featured = if (exploring) c.titles.getOrNull(featuredIndex.coerceIn(0, (c.titles.size - 1).coerceAtLeast(0))) else null
+    val inList = remember(c.libraryRevision, featured?.id) {
+        featured != null && c.library.entries().any { it.title.id == featured.id && it.record.watchLater }
+    }
+    val continuing = remember(c.libraryRevision, c.library.activeId) {
         c.library.entries().filter { it.record.continueWatching }.sortedByDescending { it.record.watchedAt }.take(12)
     }
-    Column(Modifier.fillMaxSize()) {
-        CatalogControls(c)
-        Spacer(Modifier.height(16.dp))
-        if (showAll || !browsing) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Label(if (browsing) "Todos os títulos" else "Resultados", 22, foreground, true)
-                Spacer(Modifier.weight(1f))
-                if (browsing) Action("Voltar aos destaques", { showAll = false })
+    if (exploring) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(28.dp)) {
+            item {
+                FeaturedArtwork(featured) {
+                    Eyebrow(if (featured == null) "CINEMA EM CASA" else "DESTAQUE DO CATÁLOGO")
+                    BasicText(featured?.title ?: "Seu catálogo no desktop",
+                        style = TextStyle(color = foreground, fontSize = 34.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    BasicText(featured?.description?.takeIf(String::isNotBlank)
+                        ?: "Explore filmes e séries, escolha uma fonte e assista na sua tela.",
+                        style = TextStyle(color = Color(0xFFD3DBF3), fontSize = 15.sp),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (featured != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("Ver detalhes", { c.details(featured) }, true)
+                            Action(if (inList) "✓ Minha lista" else "+ Minha lista", { c.mark(featured, later = !inList) })
+                            if (c.titles.size > 1) {
+                                Action("‹", { featuredIndex = (featuredIndex + c.titles.size - 1) % c.titles.size })
+                                Action("›", { featuredIndex = (featuredIndex + 1) % c.titles.size })
+                            }
+                        }
+                    }
+                }
             }
+            if (continuing.isNotEmpty()) item {
+                Column {
+                    ShelfHeading("Continuar assistindo")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(continuing, key = { it.record.key.storageId }) { entry ->
+                            val duration = entry.record.durationMs
+                            ArtworkCard(entry.title,
+                                if (duration != null && duration > 0) time(entry.record.positionMs) + " / " + time(duration)
+                                else "Retomar", duration?.takeIf { it > 0 }?.let { entry.record.positionMs.toFloat() / it }) {
+                                c.resume(entry)
+                            }
+                        }
+                    }
+                }
+            }
+            if (c.titles.isNotEmpty()) item {
+                TitleShelf("Filmes em destaque", c.titles.toList(), "Uma seleção do catálogo de filmes.",
+                    onSeeAll = { openSection(CatalogSection.MOVIES) }) { c.details(it) }
+            }
+            if (c.exploreSeries.isNotEmpty()) item {
+                TitleShelf("Séries em destaque", c.exploreSeries.toList(), "Encontre sua próxima série.",
+                    onSeeAll = { openSection(CatalogSection.SERIES) }) { c.details(it) }
+            }
+            if (c.recommendations.isNotEmpty()) item {
+                TitleShelf("Para você", c.recommendations.toList()) { c.details(it) }
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Label(if (!browsing) "Resultados" else section.label, 27, foreground, true)
             Spacer(Modifier.height(12.dp))
-            LazyVerticalGrid(columns = GridCells.Adaptive(190.dp), modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            FilterControls(c)
+            Spacer(Modifier.height(16.dp))
+            LazyVerticalGrid(columns = GridCells.Adaptive(150.dp), modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 items(c.titles, key = { it.id }) { title ->
                     ArtworkCard(title, modifier = Modifier.fillMaxWidth(), onClick = { c.details(title) })
                 }
@@ -326,49 +503,6 @@ private fun CatalogScreen(c: AppController) {
                     else Action("Carregar mais", { c.loadCatalog(next = true) })
                 }
             }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                if (featured != null) item {
-                    FeaturedArtwork(featured) {
-                        Label(if (featured.type == TitleType.MOVIE) "FILME EM DESTAQUE" else "SÉRIE EM DESTAQUE", 11, accent, true)
-                        BasicText(featured.title, style = TextStyle(color = foreground, fontSize = 34.sp,
-                            fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        TitleMeta(featured)
-                        if (featured.description.isNotBlank()) BasicText(featured.description,
-                            style = TextStyle(color = foreground, fontSize = 15.sp),
-                            maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Action("Ver detalhes", { c.details(featured) }, true)
-                            if (c.titles.size > 1) {
-                                Action("‹", { featuredIndex = (featuredIndex + c.titles.size - 1) % c.titles.size })
-                                Action("›", { featuredIndex = (featuredIndex + 1) % c.titles.size })
-                            }
-                        }
-                    }
-                }
-                if (continuing.isNotEmpty()) item {
-                    Column {
-                        ShelfHeading("Continuar assistindo")
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(continuing, key = { it.record.key.storageId }) { entry ->
-                                val duration = entry.record.durationMs
-                                ArtworkCard(entry.title,
-                                    if (duration != null && duration > 0) time(entry.record.positionMs) + " / " + time(duration)
-                                    else "Retomar", duration?.takeIf { it > 0 }?.let { entry.record.positionMs.toFloat() / it }) {
-                                    c.resume(entry)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (c.recommendations.isNotEmpty()) item {
-                    TitleShelf("Para você", c.recommendations) { c.details(it) }
-                }
-                if (c.titles.isNotEmpty()) item {
-                    TitleShelf("Em alta", c.titles.toList(), onSeeAll = { showAll = true }) { c.details(it) }
-                }
-                if (c.titles.isNotEmpty()) item { Action("Carregar mais", { c.loadCatalog(next = true) }) }
-            }
         }
     }
 }
@@ -376,25 +510,32 @@ private fun CatalogScreen(c: AppController) {
 @Composable
 private fun DetailsScreen(c: AppController) {
     val title = c.selected ?: return
+    val revision = c.libraryRevision
+    val marks = remember(revision, title.id) { c.library.entries().filter { it.title.id == title.id } }
+    val favorite = marks.any { it.record.favorite }
+    val later = marks.any { it.record.watchLater }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        FeaturedArtwork(title) {
-            Label(if (title.type == TitleType.MOVIE) "FILME" else "SÉRIE", 11, accent, true)
-            BasicText(title.title, style = TextStyle(color = foreground, fontSize = 34.sp,
-                fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            TitleMeta(title)
+        val shape = RoundedCornerShape(20.dp)
+        Row(Modifier.fillMaxWidth().clip(shape).background(Color(0xFF181D2B))
+            .border(1.dp, Color(0xFF3A435B), shape).padding(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            Box(Modifier.size(120.dp, 180.dp).clip(RoundedCornerShape(11.dp))) {
+                PosterArtwork(title, Modifier.fillMaxSize())
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                BasicText(title.title, style = TextStyle(color = foreground, fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold))
+                TitleMeta(title)
+                if (title.description.isNotBlank()) Label(title.description, 15, muted)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (title.type == TitleType.MOVIE) Action("Ver fontes", { c.findStreams(title.id) }, true)
+                    Action(if (favorite) "Remover favorito" else "Favoritar", { c.mark(title, favorite = !favorite) }, favorite)
+                    Action(if (later) "Remover da lista" else "Minha lista", { c.mark(title, later = !later) }, later)
+                    Action("Similares", { c.showSimilar(title) })
+                    Action("Coleção", { DesktopDialogs.text("Nome da coleção")?.let { c.collectTitle(it, title) } })
+                }
+            }
         }
-        val revision = c.libraryRevision
-        val marks = remember(revision, title.id) { c.library.entries().filter { it.title.id == title.id } }
-        val favorite = marks.any { it.record.favorite }
-        val later = marks.any { it.record.watchLater }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (title.type == TitleType.MOVIE) Action("Ver fontes", { c.findStreams(title.id) }, true)
-            Action(if (favorite) "Remover favorito" else "Favoritar", { c.mark(title, favorite = !favorite) }, favorite)
-            Action(if (later) "Remover da lista" else "Minha lista", { c.mark(title, later = !later) }, later)
-            Action("Similares", { c.showSimilar(title) })
-            Action("Coleção", { DesktopDialogs.text("Nome da coleção")?.let { c.collectTitle(it, title) } })
-        }
-        if (title.description.isNotBlank()) Label(title.description, 16, muted)
         if (title.type == TitleType.SERIES) {
             Label("Episódios", 22, foreground, true)
             title.episodes.sortedWith(compareBy(org.popcorntime.shared.Episode::season,

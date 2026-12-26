@@ -85,11 +85,12 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies)
                 },
                 search = { TVSearchActivity.startActivity(host()) },
+                toggleList = ::toggleFeaturedList,
             ))
             .addClassPresenter(ListRow::class.java, ListRowPresenter().apply { setShadowEnabled(false) })
         rows = ArrayObjectAdapter(presenters)
         adapter = rows
-        badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.header_logo)
+        badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.web_mark)
         title = getString(R.string.app_name)
         isHeadersTransitionOnBackEnabled = true
         brandColor = ContextCompat.getColor(activity, R.color.cinema_background)
@@ -136,6 +137,44 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         if (index >= 0) rows.replace(index, value.also { featured = it })
     }
 
+    private fun refreshFeaturedList() {
+        val context = activity?.applicationContext ?: return
+        val expected = featured
+        val media = expected.media ?: return
+        val profile = LibraryStore.activeProfileId(context)
+        libraryWorker.execute {
+            val inList = runCatching {
+                LibraryStore.record(context, StreamInfo(media, null, null, null))?.watchLater == true
+            }.getOrNull() ?: return@execute
+            activity?.runOnUiThread {
+                if (!isAdded || view == null || featured !== expected ||
+                    profile != LibraryStore.activeProfileId(context)) return@runOnUiThread
+                if (inList != expected.inList) updateFeatured(FeaturedRow(media, inList = inList))
+            }
+        }
+    }
+
+    private fun toggleFeaturedList(media: Media) {
+        val context = activity?.applicationContext ?: return
+        val profile = LibraryStore.activeProfileId(context)
+        if (profileId != profile || !LibraryStore.allows(context, media, profile)) return
+        libraryWorker.execute {
+            // A profile switch uses the same lock as library writes.
+            runCatching {
+                synchronized(LibraryStore) {
+                    if (profile != LibraryStore.activeProfileId(context)) return@synchronized
+                    val info = StreamInfo(media, null, null, null)
+                    val record = LibraryStore.record(context, info)
+                    LibraryStore.setFlags(context, info, later = record?.watchLater != true)
+                }
+            }.onFailure { timber.log.Timber.w(it, "Could not update the featured title in My list") }
+            activity?.runOnUiThread {
+                if (isAdded && view != null && featured.media === media &&
+                    profile == LibraryStore.activeProfileId(context)) refreshFeaturedList()
+            }
+        }
+    }
+
     private fun load(type: Int, sort: MediaProvider.Filters.Sort, target: ArrayObjectAdapter) {
         val root = view
         val filters = MediaProvider.Filters().apply { this.sort = sort; order = MediaProvider.Filters.Order.DESC }
@@ -151,6 +190,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     target.addAll(0, list)
                     if (type == ProviderManager.PROVIDER_TYPE_MOVIE && ::rows.isInitialized) {
                         updateFeatured(FeaturedRow(allowed.firstOrNull(), allowed.isEmpty()))
+                        refreshFeaturedList()
                     }
                 }
             }
@@ -264,6 +304,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies)
         }
         refreshContinue(host)
+        refreshFeaturedList()
         butter.droid.tv.service.WatchNextPublisher.sync(host)
     }
 

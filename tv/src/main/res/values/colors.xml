@@ -22,14 +22,15 @@
 	<color name="selectable_focused">#22FFFFFF</color>
 	<color name="selectable_pressed">#55FFFFFF</color>
 
-	<color name="primary">#FF171C25</color>
-    <color name="primary_dark">#FF0B0D12</color>
+	<color name="primary">#151927</color>
+    <color name="primary_dark">#10131D</color>
 	<color name="accent">#FFFFFF</color>
 
-    <color name="default_background">#0B0D12</color>
+    <color name="default_background">#10131D</color>
+    <color name="tv_poster_border">#343B50</color>
 
-    <color name="episode_row_background_color">#263344</color>
-    <color name="episode_row_background_color_focused">#38556A</color>
+    <color name="episode_row_background_color">#1B2030</color>
+    <color name="episode_row_background_color_focused">#303C67</color>
     <color name="leanback_track_row_separator_highlight_color">#1affffff</color>
 
     <color name="subtitle_default_text_color">#FFFFFF</color>

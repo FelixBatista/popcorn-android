@@ -1,13 +1,17 @@
-# Design Cinema
+# Design da interface web
 
-A interface usa a proposta Cinema como base visual, com painéis translúcidos inspirados em glassmorphism. A identidade Popcorn Time permanece nas marcas e nos nomes de navegação existentes.
+A interface adapta o visual do serviço web do Popcorn Time ao celular, à TV e ao desktop. A referência é a interface em `web/client`, conferida no serviço local. Os arquivos da web estavam no workspace da branch de dropdowns e ainda não faziam parte dos commits publicados.
 
 ## Aparência
 
-- Fundo quase preto `#0B0D12`, superfícies `#171C25` e painéis de vidro `#263344` com transparência.
-- Texto e ação principal `#F5F7FA`, texto secundário `#B9C4D3` e realce `#BDEBFF`.
-- Arte horizontal no destaque, com gradientes para manter títulos e ações legíveis. Quando o catálogo não oferece arte horizontal, a interface usa a imagem disponível.
-- Cartões arredondados, foco visível na TV e indicadores de progresso nas áreas de retomada.
+- Fundo `#10131D`, navegação `#151927`, superfícies `#1B2030` e painéis elevados `#22283A`.
+- Texto `#F1F3FB`, texto secundário `#A3ACC2`, realce `#9AAFFF` e seleção `#303C67`.
+- O destaque usa a arte azul da web, com arcos e pontos de luz, pôster vertical e ações arredondadas.
+- O catálogo apresenta pôsteres verticais com títulos e metadados abaixo. A TV mantém foco visível e as áreas de retomada mostram o progresso quando disponível.
+
+## Recursos visuais
+
+Os SVGs do destaque e da marca estão em `docs/design-assets`. Os PNGs usados nas interfaces são gerados com `python3 scripts/render-web-design-assets.py`, que requer Cairo e librsvg apenas para regeneração.
 
 ## Navegação e funcionalidades
 

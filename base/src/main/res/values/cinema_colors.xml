@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cinema_background">#0B0D12</color>
-    <color name="cinema_surface">#171C25</color>
-    <color name="cinema_glass">#B3263344</color>
-    <color name="cinema_border">#55C7D7E9</color>
-    <color name="cinema_text">#F5F7FA</color>
-    <color name="cinema_secondary">#B9C4D3</color>
-    <color name="cinema_accent">#BDEBFF</color>
-    <color name="cinema_primary">#F5F7FA</color>
-    <color name="cinema_primary_text">#10151C</color>
-    <color name="cinema_focus">#BDEBFF</color>
+    <color name="cinema_background">#10131D</color>
+    <color name="cinema_sidebar">#151927</color>
+    <color name="cinema_surface">#1B2030</color>
+    <color name="cinema_raised">#22283A</color>
+    <color name="cinema_selected">#303C67</color>
+    <color name="cinema_glass">#B322283A</color>
+    <color name="cinema_border">#2A3042</color>
+    <color name="cinema_hero_border">#43517C</color>
+    <color name="cinema_poster_border">#343B50</color>
+    <color name="cinema_text">#F1F3FB</color>
+    <color name="cinema_secondary">#A3ACC2</color>
+    <color name="cinema_subtle">#79849C</color>
+    <color name="cinema_accent">#9AAFFF</color>
+    <color name="cinema_primary">#9AAFFF</color>
+    <color name="cinema_primary_text">#101729</color>
+    <color name="cinema_focus">#839BFF</color>
 </resources>

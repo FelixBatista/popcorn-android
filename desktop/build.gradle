@@ -24,6 +24,12 @@ dependencies {
     runtimeOnly "org.libtorrent4j:libtorrent4j-windows:${rootProject.ext.torrentVersion}"
 }
 
+// Package the same artwork and mark used by the web and Android interfaces.
+tasks.named('processResources') {
+    from(rootProject.file('base/src/main/res/drawable-nodpi/web_feature_art.png')) { into('web') }
+    from(rootProject.file('base/src/main/res/drawable-nodpi/web_mark.png')) { into('web') }
+}
+
 compose.desktop {
     application {
         mainClass = 'org.popcorntime.desktop.MainKt'

@@ -4,31 +4,37 @@ package butter.droid.tv.presenters
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.providers.media.models.Movie
+import butter.droid.base.providers.media.models.Show
 import butter.droid.tv.R
 import com.squareup.picasso.Picasso
 
-/** A featured title above the catalog. The action participates in D-pad focus. */
-class FeaturedRow(val media: Media?, val unavailable: Boolean = false) : Row(HeaderItem(200, ""))
+/** A featured title above the catalog. Both actions participate in D-pad focus. */
+class FeaturedRow(val media: Media?, val unavailable: Boolean = false, val inList: Boolean = false) :
+    Row(HeaderItem(200, ""))
 
 class FeaturedRowPresenter(
     private val open: (Media) -> Unit,
     private val retry: () -> Unit,
     private val search: () -> Unit,
+    private val toggleList: (Media) -> Unit,
 ) : RowPresenter() {
     init { setSelectEffectEnabled(false) }
 
     private class Holder(view: View) : ViewHolder(view) {
+        val posterFrame: FrameLayout = view.findViewById(R.id.featured_poster_frame)
         val artwork: ImageView = view.findViewById(R.id.featured_artwork)
         val title: TextView = view.findViewById(R.id.featured_title)
-        val metadata: TextView = view.findViewById(R.id.featured_metadata)
+        val description: TextView = view.findViewById(R.id.featured_description)
         val action: TextView = view.findViewById(R.id.featured_action)
-        val search: TextView = view.findViewById(R.id.featured_search)
+        val secondary: TextView = view.findViewById(R.id.featured_secondary)
     }
 
     override fun createRowViewHolder(parent: ViewGroup): ViewHolder =
@@ -39,34 +45,34 @@ class FeaturedRowPresenter(
         holder as Holder
         val featured = item as FeaturedRow
         val media = featured.media
-        val density = holder.view.resources.displayMetrics.density
-        val params = holder.view.layoutParams
-        if (params != null) {
-            val height = ((if (media == null) 158 else 264) * density).toInt()
-            if (params.height != height) {
-                params.height = height
-                holder.view.layoutParams = params
-            }
-        }
-        holder.title.textSize = if (media == null) 24f else 32f
-        holder.metadata.visibility = if (media == null) View.GONE else View.VISIBLE
-        holder.title.text = media?.title ?: holder.view.context.getString(
+        val context = holder.view.context
+        holder.title.textSize = if (media == null) 24f else 34f
+        holder.title.text = media?.title ?: context.getString(
             if (featured.unavailable) butter.droid.base.R.string.movies_error else butter.droid.base.R.string.loading_movies
         )
-        holder.metadata.text = listOfNotNull(
-            media?.year?.takeIf(String::isNotBlank),
-            media?.genre?.takeIf(String::isNotBlank),
-            media?.rating?.takeIf(String::isNotBlank)?.let { "★ $it" },
-        ).joinToString("  ·  ")
+        val description = when (media) {
+            is Movie -> media.synopsis
+            is Show -> media.synopsis
+            else -> null
+        }?.takeIf { it.isNotBlank() && it != "No synopsis available" }
+        holder.description.text = description.orEmpty()
+        holder.description.visibility = if (description == null) View.GONE else View.VISIBLE
         holder.action.visibility = if (media == null && !featured.unavailable) View.GONE else View.VISIBLE
         holder.action.setText(if (featured.unavailable) R.string.tv_retry else R.string.tv_view_details)
         holder.action.setOnClickListener { if (media != null) open(media) else if (featured.unavailable) retry() }
-        holder.search.setOnClickListener { search() }
+        holder.secondary.text = if (media == null) context.getString(R.string.search)
+            else (if (featured.inList) "✓  " else "+  ") + context.getString(butter.droid.base.R.string.plan3_list)
+        holder.secondary.contentDescription = if (media == null) null else context.getString(
+            if (featured.inList) butter.droid.base.R.string.plan3_remove_list else butter.droid.base.R.string.plan3_add_list
+        )
+        holder.secondary.setOnClickListener { if (media == null) search() else toggleList(media) }
+
         Picasso.get().cancelRequest(holder.artwork)
         holder.artwork.setImageDrawable(null)
-        val url = media?.headerImage?.takeIf(String::isNotBlank)
-            ?: media?.fullImage?.takeIf(String::isNotBlank) ?: media?.image?.takeIf(String::isNotBlank)
-        if (url != null) Picasso.get().load(url).fit().centerCrop().into(holder.artwork)
+        val url = media?.fullImage?.takeIf(String::isNotBlank) ?: media?.image?.takeIf(String::isNotBlank)
+        holder.posterFrame.visibility = if (url == null) View.GONE else View.VISIBLE
+        if (url != null) Picasso.get().load(url).fit().centerCrop()
+            .placeholder(R.drawable.tv_poster_placeholder).error(R.drawable.tv_poster_placeholder).into(holder.artwork)
     }
 
     override fun onUnbindRowViewHolder(holder: ViewHolder) {
@@ -74,7 +80,7 @@ class FeaturedRowPresenter(
         Picasso.get().cancelRequest(holder.artwork)
         holder.artwork.setImageDrawable(null)
         holder.action.setOnClickListener(null)
-        holder.search.setOnClickListener(null)
+        holder.secondary.setOnClickListener(null)
         super.onUnbindRowViewHolder(holder)
     }
 }

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="cinema_featured">Featured</string>
+    <string name="cinema_featured">Catalog highlight</string>
+    <string name="cinema_feature_description">View details and available sources for this title.</string>
     <string name="cinema_details">View details</string>
     <string name="cinema_catalog">Catalog</string>
 </resources>

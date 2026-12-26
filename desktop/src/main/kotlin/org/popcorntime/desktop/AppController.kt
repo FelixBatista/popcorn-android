@@ -35,6 +35,8 @@ class AppController(private val store: AppStore) {
     var searchFilter by mutableStateOf(DiscoveryFilter()); private set
     private val catalogIndex = linkedMapOf<String, CatalogTitle>()
     val recommendations = mutableStateListOf<CatalogTitle>()
+    val exploreSeries = mutableStateListOf<CatalogTitle>()
+    private var exploreSeriesRequest: Job? = null
     val visibleDownloads: List<Download> get() = downloads.filter { it.profileId == library.activeId }
     private var target: PlaybackTarget? = null
     private var sleepJob: Job? = null
@@ -107,7 +109,32 @@ class AppController(private val store: AppStore) {
         rememberCatalog(library.entries().map { it.title })
         updateRecommendations()
         loadCatalog()
+        loadExploreSeries()
         scheduleDownload()
+    }
+
+    private fun loadExploreSeries() {
+        exploreSeriesRequest?.cancel()
+        val profile = library.activeId
+        exploreSeriesRequest = scope.launch {
+            try {
+                val result = repository().catalog(TitleType.SERIES, null)
+                if (profile != library.activeId) return@launch
+                rememberCatalog(result)
+                exploreSeries.clear()
+                exploreSeries.addAll(result.filter(library::allows))
+                updateRecommendations()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { exploreSeries.clear() }
+        }
+    }
+
+    fun browseCatalog(value: TitleType) {
+        type = value
+        query = ""
+        searchFilter = DiscoveryFilter()
+        loadCatalog()
+        if (value == TitleType.MOVIE && exploreSeries.isEmpty()) loadExploreSeries()
     }
 
     fun changeType(value: TitleType) {
@@ -196,6 +223,8 @@ class AppController(private val store: AppStore) {
         flushState()
         titles.clear()
         recommendations.clear()
+        exploreSeries.clear()
+        loadExploreSeries()
         rememberCatalog(library.entries().map { it.title })
         updateRecommendations()
         streams.clear()

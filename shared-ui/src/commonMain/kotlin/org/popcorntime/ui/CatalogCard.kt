@@ -25,22 +25,23 @@ fun CatalogMessage(message: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun CatalogCard(title: String, year: String, poster: ImageBitmap? = null, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        Modifier.fillMaxWidth().clip(shape).background(CinemaColors.surface)
-            .border(1.dp, CinemaColors.border.copy(alpha = .30f), shape)
-            .clickable(onClick = onClick).padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (poster != null) {
-            Image(poster, contentDescription = null, modifier = Modifier.size(60.dp, 88.dp)
-                .clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
-            Spacer(Modifier.width(14.dp))
+    val shape = RoundedCornerShape(12.dp)
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(shape)
+                .background(CinemaColors.raised).border(1.dp, CinemaColors.border, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (poster != null) {
+                Image(poster, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
         }
-        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            BasicText(title, style = TextStyle(color = CinemaColors.text, fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold))
-            if (year.isNotEmpty()) CatalogMessage(year)
+        Spacer(Modifier.height(9.dp))
+        BasicText(title, style = TextStyle(color = CinemaColors.text, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold))
+        if (year.isNotEmpty()) {
+            Spacer(Modifier.height(3.dp))
+            CatalogMessage(year)
         }
     }
 }

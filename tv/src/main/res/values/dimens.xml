@@ -18,9 +18,9 @@
 
 <resources>
 
-    <!-- Landscape artwork for the catalog and episode rows. -->
-    <dimen name="card_width">224dp</dimen>
-    <dimen name="card_height">126dp</dimen>
+    <!-- Portrait catalog posters and landscape episode thumbnails. -->
+    <dimen name="card_width">142dp</dimen>
+    <dimen name="card_height">213dp</dimen>
     <dimen name="card_thumbnail_width">224dp</dimen>
     <dimen name="card_thumbnail_height">126dp</dimen>
     <dimen name="card_noimage_padding">16dp</dimen>

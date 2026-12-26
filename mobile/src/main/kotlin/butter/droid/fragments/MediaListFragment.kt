@@ -239,6 +239,7 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         val active = LibraryStore.activeProfileId(requireContext())
         val changed = profileId != active
         if (changed) resetListing(active)
+        else adapter?.refreshFeatured()
         if (mode == Mode.RECENT) reloadRecentEntries()
         else if (changed) {
             if (mode == Mode.NORMAL || !filters.keywords.isNullOrBlank()) {

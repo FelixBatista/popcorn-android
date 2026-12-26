@@ -9,4 +9,5 @@
     <string name="tv_stream_collapsed">Collapsed</string>
     <string name="tv_stream_number">Stream %1$d</string>
     <string name="tv_stream_counts">%1$d seeds · %2$d peers</string>
+    <string name="tv_stream_quality_seeds">%1$s · %2$d seeds</string>
 </resources>

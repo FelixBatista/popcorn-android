@@ -4,15 +4,19 @@ package butter.droid.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -28,21 +32,25 @@ import java.util.Locale
 
 /** Shared movie and episode stream picker. All methods run on the UI thread. */
 class StreamPicker(
-    root: View,
+    private val root: View,
     private val onSelection: (Choice?) -> Unit,
     private val onPlay: (Choice) -> Unit,
     private val onDownload: (Choice) -> Unit,
 ) {
     data class Choice(val key: String, val torrent: Media.Torrent)
 
-    /** Called once on the first expansion, and again if the user retries a failed request. */
+    /** Called once on the first opening, and again if the user retries a failed request. */
     var onRequestStreams: (() -> Unit)? = null
+
+    /** The currently open, anchored menu, if any. */
+    var activeDropdown: PopupWindow? = null
+        private set
 
     private val context = root.context
     private val buttons = root.findViewById<LinearLayout>(R.id.stream_quality_buttons)
+    private val space = root.findViewById<View>(R.id.stream_dropdown_space)
     private val size = root.findViewById<SeekBar>(R.id.stream_size_filter)
     private val sizeLabel = root.findViewById<TextView>(R.id.stream_size_label)
-    private val list = root.findViewById<LinearLayout>(R.id.stream_list)
     private val play = root.findViewById<ImageButton>(R.id.play_button)
     private var groups: List<StreamOptions.Group> = emptyList()
     private var expanded: String? = null
@@ -53,30 +61,14 @@ class StreamPicker(
     private var requested = false
     private var loading = false
     private var loadError = false
-    private var lastScrollY = 0
-    private var pagePending = false
     private var trackingSize = false
-    private var observer: ViewTreeObserver? = null
-
-    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        val scroll = parentScroll() ?: return@OnScrollChangedListener
-        val y = scroll.scrollY
-        val downward = y > lastScrollY
-        lastScrollY = y
-        if (!downward || pagePending || shown >= visible.size) return@OnScrollChangedListener
-        val footer = list.findViewById<View>(R.id.stream_load_more) ?: return@OnScrollChangedListener
-        val footerPosition = IntArray(2)
-        val scrollPosition = IntArray(2)
-        footer.getLocationInWindow(footerPosition)
-        scroll.getLocationInWindow(scrollPosition)
-        if (footerPosition[1] <= scrollPosition[1] + scroll.height + dp(24)) {
-            pagePending = true
-            list.post {
-                pagePending = false
-                if (footer.parent === list && list.isAttachedToWindow) loadNextPage()
-            }
-        }
-    }
+    private var pendingPage = false
+    private var pendingLayout: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var layoutObserver: ViewTreeObserver? = null
+    private var dropdownList: LinearLayout? = null
+    private var dropdownAnchor: View? = null
+    private var maxDropdownHeight = 0
+    private var reservedHeight = 0
 
     init {
         size.progress = PrefUtils.get(context, Prefs.STREAM_MAX_SIZE_GB, 0).coerceIn(0, size.max)
@@ -85,29 +77,23 @@ class StreamPicker(
                 updateSizeLabel()
                 if (!fromUser || !trackingSize) {
                     if (fromUser) PrefUtils.save(context, Prefs.STREAM_MAX_SIZE_GB, progress)
-                    renderList()
+                    renderDropdown()
                 }
             }
-            override fun onStartTrackingTouch(bar: SeekBar) {
-                trackingSize = true
-            }
+            override fun onStartTrackingTouch(bar: SeekBar) { trackingSize = true }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 trackingSize = false
                 PrefUtils.save(context, Prefs.STREAM_MAX_SIZE_GB, bar.progress)
-                renderList()
+                renderDropdown()
             }
         })
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = observeScroll(view)
-            override fun onViewDetachedFromWindow(view: View) {
-                observer?.takeIf { it.isAlive }?.removeOnScrollChangedListener(scrollListener)
-                observer = null
-                pagePending = false
-            }
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) { closeDropdown(refreshButtons = false) }
         })
-        if (root.isAttachedToWindow) observeScroll(root)
         updateSizeLabel()
-        render()
+        syncButtons()
+        updateSelection(null)
     }
 
     fun setLoading(value: Boolean) {
@@ -117,7 +103,7 @@ class StreamPicker(
             loadError = false
         }
         size.isEnabled = !value
-        renderList()
+        renderDropdown()
     }
 
     fun setLoadError() {
@@ -126,7 +112,7 @@ class StreamPicker(
         loaded = false
         loadError = true
         size.isEnabled = true
-        render()
+        renderDropdown()
     }
 
     fun setChoices(values: Map<String, Media.Torrent>?) {
@@ -136,19 +122,149 @@ class StreamPicker(
         loading = false
         loadError = false
         size.isEnabled = true
-        render()
+        syncButtons()
+        renderDropdown()
     }
 
     fun current(): Choice? = selected
 
-    private fun observeScroll(view: View) {
-        observer?.takeIf { it.isAlive }?.removeOnScrollChangedListener(scrollListener)
-        observer = view.viewTreeObserver.also { it.addOnScrollChangedListener(scrollListener) }
-        lastScrollY = parentScroll()?.scrollY ?: 0
+    private fun requestStreams() {
+        val request = onRequestStreams ?: run { setLoadError(); return }
+        if (requested || loading) return
+        requested = true
+        loadError = false
+        loading = true
+        size.isEnabled = false
+        renderDropdown()
+        request()
+    }
+
+    private fun openDropdown(quality: String, anchor: View) {
+        if (expanded == quality) {
+            closeDropdown()
+            return
+        }
+        closeDropdown(refreshButtons = false)
+        expanded = quality
+        syncButtons()
+        updateSelection(null)
+
+        val frame = visibleFrame(anchor)
+        val width = minOf(dp(340), (frame.width() - dp(16)).coerceAtLeast(dp(120)))
+        maxDropdownHeight = minOf(dp(320), (frame.height() * 0.55f).toInt().coerceAtLeast(dp(96)))
+        val height = maxDropdownHeight
+        val list = LinearLayout(context).apply {
+            id = R.id.stream_list
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        dropdownList = list
+        val scroll = object : ScrollView(context) {
+            override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+                super.onScrollChanged(l, t, oldl, oldt)
+                val child = getChildAt(0) ?: return
+                if (t <= oldt || pendingPage || shown >= visible.size || child.height - (t + this.height) > dp(64)) return
+                pendingPage = true
+                post {
+                    pendingPage = false
+                    if (dropdownList === list) loadNextPage()
+                }
+            }
+        }.apply {
+            id = R.id.stream_dropdown_scroll
+            isFillViewport = false
+            isVerticalScrollBarEnabled = true
+            addView(list)
+        }
+        val popup = PopupWindow(scroll, width, height, true).apply {
+            isOutsideTouchable = true
+            setBackgroundDrawable(roundedBackground(color(R.color.bg_dark), color(R.color.div_white), 12))
+            elevation = dp(8).toFloat()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setTouchModal(false)
+        }
+        activeDropdown = popup
+        dropdownAnchor = anchor
+        popup.setOnDismissListener {
+            if (activeDropdown === popup) closeDropdown()
+        }
+        renderDropdown()
+        if (!loaded && !loading) requestStreams()
+    }
+
+    /** Reserve space in the page so even a low anchor can open downward. */
+    private fun reserveAndShow(popup: PopupWindow, anchor: View, height: Int) {
+        removePendingLayout()
+        val observer = root.viewTreeObserver
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            removePendingLayout()
+            if (activeDropdown !== popup || !anchor.isAttachedToWindow || !root.isAttachedToWindow) {
+                if (activeDropdown === popup) closeDropdown()
+                return@OnGlobalLayoutListener
+            }
+            val scroll = parentScroll()
+            var frame = visibleFrame(anchor)
+            var position = IntArray(2).also(anchor::getLocationOnScreen)
+            val overflow = position[1] + anchor.height + height + dp(4) - frame.bottom
+            if (overflow > 0) scroll?.scrollBy(0, overflow)
+            frame = visibleFrame(anchor)
+            position = IntArray(2).also(anchor::getLocationOnScreen)
+            val below = frame.bottom - position[1] - anchor.height - dp(2)
+            if (below <= 0) {
+                closeDropdown()
+                return@OnGlobalLayoutListener
+            }
+            val actualHeight = minOf(height, below)
+            val left = (position[0] - dp(4)).coerceIn(
+                frame.left + dp(4), (frame.right - popup.width - dp(4)).coerceAtLeast(frame.left + dp(4))
+            )
+            try {
+                if (popup.isShowing) {
+                    popup.update(anchor, left - position[0], 0, popup.width, actualHeight)
+                } else {
+                    popup.height = actualHeight
+                    popup.showAsDropDown(anchor, left - position[0], 0, Gravity.LEFT)
+                }
+            } catch (_: WindowManager.BadTokenException) {
+                closeDropdown()
+            }
+        }
+        layoutObserver = observer
+        pendingLayout = listener
+        observer.addOnGlobalLayoutListener(listener)
+        reservedHeight = height
+        space.layoutParams = space.layoutParams.apply { this.height = height + dp(16) }
+        space.visibility = View.VISIBLE
+        space.requestLayout()
+    }
+
+    private fun removePendingLayout() {
+        val listener = pendingLayout
+        if (listener != null) {
+            layoutObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(listener)
+        }
+        pendingLayout = null
+        layoutObserver = null
+    }
+
+    private fun closeDropdown(refreshButtons: Boolean = true) {
+        val popup = activeDropdown ?: return
+        activeDropdown = null
+        expanded = null
+        dropdownList = null
+        dropdownAnchor = null
+        reservedHeight = 0
+        visible = emptyList()
+        shown = 0
+        pendingPage = false
+        removePendingLayout()
+        if (popup.isShowing) popup.dismiss()
+        space.visibility = View.GONE
+        updateButtonStates()
+        if (refreshButtons) syncButtons()
     }
 
     private fun parentScroll(): ScrollView? {
-        var parent = list.parent
+        var parent = space.parent
         while (parent != null) {
             if (parent is ScrollView) return parent
             parent = (parent as? View)?.parent
@@ -156,77 +272,71 @@ class StreamPicker(
         return null
     }
 
-    private fun requestStreams() {
-        val request = onRequestStreams ?: return
-        if (requested || loading) return
-        requested = true
-        loadError = false
-        loading = true
-        size.isEnabled = false
-        renderList()
-        request()
+    private fun visibleFrame(anchor: View): Rect = Rect().also {
+        anchor.getWindowVisibleDisplayFrame(it)
+        if (it.isEmpty) it.set(0, 0, context.resources.displayMetrics.widthPixels, context.resources.displayMetrics.heightPixels)
     }
 
-    private fun toggle(quality: String) {
-        expanded = if (expanded == quality) null else quality
-        selected = null
-        render()
-        if (expanded != null && !loaded && !loading) requestStreams()
-    }
-
-    private fun render() {
-        renderButtons()
-        renderList()
-    }
-
-    private fun renderButtons() {
-        val qualities = if (loaded && groups.isNotEmpty()) {
-            (groups.map { it.quality } + listOfNotNull(expanded)).distinct().sortedWith(
-                compareByDescending<String> { it.removeSuffix("p").toIntOrNull() ?: 0 }.thenBy { it }
-            )
-        } else DEFAULT_QUALITIES
-        buttons.removeAllViews()
-        DefaultQuality.prioritize(context, qualities) { it }.forEach { quality ->
-            val isExpanded = expanded == quality
-            val label = displayQuality(quality)
+    /** Keep existing header views attached while a popup is anchored to one of them. */
+    private fun syncButtons() {
+        val qualities = if (loaded && groups.isNotEmpty()) groups.map { it.quality } else DEFAULT_QUALITIES
+        val visibleQualities = (qualities + listOfNotNull(expanded)).distinct()
+        val ordered = DefaultQuality.prioritize(context, visibleQualities) { it }
+        val existing = (0 until buttons.childCount).map { buttons.getChildAt(it).tag as String }.toSet()
+        for (index in 0 until buttons.childCount) {
+            val button = buttons.getChildAt(index)
+            val quality = button.tag as? String
+            button.visibility = if (quality != null && quality in visibleQualities) View.VISIBLE else View.GONE
+        }
+        ordered.filterNot { it in existing }.forEach { quality ->
             val button = TextView(context).apply {
-                text = label
+                tag = quality
+                text = displayQuality(quality)
                 textSize = 14f
                 setTextColor(color(R.color.text_color))
                 gravity = Gravity.CENTER
                 minHeight = dp(44)
                 setPadding(dp(12), 0, dp(10), 0)
-                background = roundedBackground(
-                    if (isExpanded) color(R.color.accent) else color(R.color.div_white),
-                    if (isExpanded) color(R.color.accent) else color(R.color.div_white)
-                )
-                setCompoundDrawablesRelativeWithIntrinsicBounds(
-                    0, 0, if (isExpanded) R.drawable.ic_stream_chevron_up else R.drawable.ic_stream_chevron_down, 0
-                )
                 compoundDrawablePadding = dp(4)
-                contentDescription = context.getString(R.string.stream_watch_quality, label)
-                isSelected = isExpanded
-                ViewCompat.setStateDescription(
-                    this, context.getString(if (isExpanded) R.string.stream_expanded else R.string.stream_collapsed)
-                )
+                contentDescription = context.getString(R.string.stream_watch_quality, displayQuality(quality))
                 isFocusable = true
-                setOnClickListener { toggle(quality) }
+                setOnClickListener { openDropdown(quality, this) }
             }
             buttons.addView(button, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8) })
         }
+        updateButtonStates()
     }
 
-    private fun renderList() {
+    private fun updateButtonStates() {
+        for (index in 0 until buttons.childCount) {
+            val button = buttons.getChildAt(index) as? TextView ?: continue
+            val isExpanded = button.tag == expanded
+            button.background = roundedBackground(
+                if (isExpanded) color(R.color.accent) else color(R.color.div_white),
+                if (isExpanded) color(R.color.accent) else color(R.color.div_white), 22
+            )
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                0, 0, if (isExpanded) R.drawable.ic_stream_chevron_up else R.drawable.ic_stream_chevron_down, 0
+            )
+            button.isSelected = isExpanded
+            ViewCompat.setStateDescription(button,
+                context.getString(if (isExpanded) R.string.stream_expanded else R.string.stream_collapsed))
+        }
+    }
+
+    private fun renderDropdown() {
+        renderDropdownContents()
+        resizeDropdown()
+    }
+
+    private fun renderDropdownContents() {
+        val list = dropdownList ?: return
+        val quality = expanded ?: return
         list.removeAllViews()
         shown = 0
         visible = emptyList()
-        val quality = expanded
-        if (quality == null) {
-            updateSelection(null)
-            return
-        }
         if (loading) {
             updateSelection(null)
             list.addView(message(R.string.loading))
@@ -237,17 +347,14 @@ class StreamPicker(
             list.addView(action(R.id.stream_retry, R.string.stream_retry) { requestStreams() })
             return
         }
-        if (!loaded) {
-            updateSelection(null)
-            return
-        }
+        if (!loaded) return
         val maxBytes = if (size.progress == 0) Long.MAX_VALUE else size.progress * 1024L * 1024 * 1024
         visible = groups.firstOrNull { it.quality == quality }?.choices.orEmpty().filter {
             it.torrent.sizeBytes <= 0L || it.torrent.sizeBytes <= maxBytes
         }
         if (visible.isEmpty()) {
             updateSelection(null)
-            list.addView(message(if (groups.isEmpty() || groups.none { it.quality == quality })
+            list.addView(message(if (groups.none { it.quality == quality })
                 R.string.no_streams_available else R.string.stream_no_matches))
             return
         }
@@ -257,43 +364,60 @@ class StreamPicker(
     }
 
     private fun loadNextPage() {
+        val list = dropdownList ?: return
         if (shown >= visible.size) return
         list.findViewById<View>(R.id.stream_load_more)?.let(list::removeView)
         val end = minOf(shown + StreamOptions.PAGE_SIZE, visible.size)
         for (index in shown until end) {
             val item = visible[index]
-            addRow(Choice(item.key, item.torrent))
+            addRow(list, Choice(item.key, item.torrent), expanded.orEmpty())
         }
         shown = end
         if (shown < visible.size) {
             list.addView(action(R.id.stream_load_more, R.string.stream_load_more) { loadNextPage() })
         }
+        resizeDropdown()
     }
 
-    private fun addRow(choice: Choice) {
+    /** Match short lists and loading states to their content, while capping long lists. */
+    private fun resizeDropdown() {
+        val popup = activeDropdown ?: return
+        val anchor = dropdownAnchor ?: return
+        val list = dropdownList ?: return
+        val width = View.MeasureSpec.makeMeasureSpec(popup.width, View.MeasureSpec.EXACTLY)
+        val height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        list.measure(width, height)
+        val desired = list.measuredHeight.coerceIn(dp(48), maxDropdownHeight)
+        if (desired != reservedHeight) reserveAndShow(popup, anchor, desired)
+    }
+
+    private fun addRow(list: LinearLayout, choice: Choice, quality: String) {
         val torrent = choice.torrent
         val row = LinearLayout(context).apply {
             id = R.id.stream_torrent_row
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(8), 0, dp(8))
-            val attr = TypedValue()
-            if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, attr, true)) {
-                setBackgroundResource(attr.resourceId)
-            }
+            minimumHeight = dp(60)
+            setPadding(dp(4), dp(6), 0, dp(6))
+            selectableBackground(this)
             isFocusable = true
-            setOnClickListener { select(choice); onPlay(choice) }
+            setOnClickListener {
+                updateSelection(choice)
+                closeDropdown()
+                onPlay(choice)
+            }
         }
-        val healthy = StreamOptions.isHealthy(torrent)
         val indicator = View(context).apply {
             id = R.id.stream_health_indicator
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (healthy) 0xff66bb6a.toInt() else 0xffef5350.toInt())
+                setColor(if (StreamOptions.isHealthy(torrent)) 0xff66bb6a.toInt() else 0xffef5350.toInt())
             }
-            contentDescription = context.getString(if (healthy) R.string.health_good else R.string.health_bad)
+            contentDescription = context.getString(
+                if (StreamOptions.isHealthy(torrent)) R.string.health_good else R.string.health_bad
+            )
         }
-        row.addView(indicator, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) })
+        row.addView(indicator, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(8) })
         val details = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         details.addView(TextView(context).apply {
             text = torrent.name?.takeIf(String::isNotEmpty)
@@ -301,31 +425,47 @@ class StreamPicker(
                 ?: choice.key
             setTextColor(color(R.color.text_color))
             textSize = 14f
-            maxLines = 3
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
         details.addView(TextView(context).apply {
             text = metadata(torrent)
             setTextColor(color(R.color.secondary_text_color))
             textSize = 12f
-            maxLines = 2
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(8)
-        })
+        row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(ImageButton(context).apply {
             setImageResource(R.drawable.ic_action_download)
             setBackgroundResource(R.drawable.selectable_background)
             contentDescription = context.getString(R.string.download)
-            setOnClickListener { select(choice); onDownload(choice) }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            setOnClickListener { updateSelection(choice); onDownload(choice) }
+        }, LinearLayout.LayoutParams(dp(36), dp(44)))
+        row.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(TextView(context).apply {
+                id = R.id.stream_seed_count_label
+                text = context.getString(R.string.stream_seed_count, torrent.seeds ?: 0)
+                setTextColor(color(R.color.text_color))
+                textSize = 13f
+                gravity = Gravity.END
+                maxLines = 1
+            })
+            addView(TextView(context).apply {
+                text = displayQuality(quality)
+                setTextColor(color(R.color.secondary_text_color))
+                textSize = 12f
+                gravity = Gravity.END
+            })
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(4)
+        })
         list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         list.addView(View(context).apply { setBackgroundColor(color(R.color.div_white)) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
     }
-
-    private fun select(choice: Choice) = updateSelection(choice)
 
     private fun updateSelection(choice: Choice?) {
         selected = choice
@@ -350,7 +490,7 @@ class StreamPicker(
     private fun message(resource: Int) = TextView(context).apply {
         setText(resource)
         setTextColor(color(R.color.secondary_text_color))
-        setPadding(0, dp(16), 0, dp(16))
+        setPadding(dp(8), dp(16), dp(8), dp(16))
     }
 
     private fun action(viewId: Int, resource: Int, click: () -> Unit) = TextView(context).apply {
@@ -360,11 +500,15 @@ class StreamPicker(
         gravity = Gravity.CENTER
         minHeight = dp(48)
         isFocusable = true
+        selectableBackground(this)
+        setOnClickListener { click() }
+    }
+
+    private fun selectableBackground(view: View) {
         val attr = TypedValue()
         if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, attr, true)) {
-            setBackgroundResource(attr.resourceId)
+            view.setBackgroundResource(attr.resourceId)
         }
-        setOnClickListener { click() }
     }
 
     private fun metadata(torrent: Media.Torrent): String {
@@ -375,16 +519,15 @@ class StreamPicker(
             else -> String.format(Locale.getDefault(), "%.0f MB", bytes / (1024.0 * 1024))
         }
         return listOf(
-            context.getString(R.string.stream_seed_count, torrent.seeds ?: 0),
             context.getString(R.string.stream_peer_count, torrent.peers ?: 0),
             sizeText,
             torrent.source?.takeIf(String::isNotEmpty) ?: "Torrentio"
         ).joinToString(" • ")
     }
 
-    private fun roundedBackground(fill: Int, stroke: Int) = GradientDrawable().apply {
+    private fun roundedBackground(fill: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = dp(22).toFloat()
+        cornerRadius = dp(radius).toFloat()
         setStroke(dp(1), stroke)
     }
 

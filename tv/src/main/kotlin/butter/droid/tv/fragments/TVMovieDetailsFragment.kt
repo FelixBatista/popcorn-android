@@ -102,7 +102,8 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
             },
         )
         streamPicker = picker
-        picker.show(quality)
+        val anchor = view?.findFocus()?.takeIf { it.isAttachedToWindow }
+        if (anchor == null || !picker.showAt(quality, anchor)) picker.show(quality)
     }
 
     override fun onDestroyView() {

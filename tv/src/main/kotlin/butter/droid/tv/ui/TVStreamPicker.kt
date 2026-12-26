@@ -5,14 +5,18 @@ package butter.droid.tv.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import butter.droid.base.content.preferences.DefaultQuality
@@ -21,7 +25,7 @@ import butter.droid.base.providers.media.models.Media
 import butter.droid.tv.R
 import okhttp3.Call
 
-/** A remote-friendly quality selector. Streams are requested only after a quality is opened. */
+/** A remote-friendly dropdown for each resolution. Requests start when a dropdown opens. */
 class TVStreamPicker(
     private val host: Activity,
     private val title: CharSequence,
@@ -33,40 +37,33 @@ class TVStreamPicker(
     private var selected: String? = null
     private var loading = false
     private var failed = false
+    private var closed = false
     private var request: Call? = null
     private var visibleCount = 0
     private var choices: List<StreamOptions.Choice> = emptyList()
     private var dialog: AlertDialog? = null
+    private var list: LinearLayout? = null
+    private var scroll: ScrollView? = null
+    private var popupWidth = 0
+    private var popupMaxHeight = 0
     private val buttons = linkedMapOf<String, TextView>()
     private val qualityBar = LinearLayout(host).apply {
         id = R.id.tv_stream_quality_buttons
         orientation = LinearLayout.HORIZONTAL
     }
-    private val list = LinearLayout(host).apply {
-        id = R.id.tv_stream_rows
-        orientation = LinearLayout.VERTICAL
-    }
-    private val scroll = ScrollView(host).apply {
-        isFillViewport = false
-        isVerticalScrollBarEnabled = true
-        addView(list)
-    }
 
+    /** The currently open dropdown, if any. Its content contains the torrent rows. */
+    var activeDropdown: PopupWindow? = null
+        private set
+
+    /** Shows resolution headers for an episode. Each header opens its own dropdown. */
     fun show(initialQuality: String? = null): AlertDialog? {
-        if (dialog != null || host.isFinishing || host.isDestroyed) return null
-        val content = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(8))
-            addView(HorizontalScrollView(host).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(qualityBar)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            val height = minOf(dp(350), (host.resources.displayMetrics.heightPixels * 0.5).toInt())
-            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
-        }
+        if (closed || dialog != null || host.isFinishing || host.isDestroyed) return null
         updateQualityButtons()
-        scroll.viewTreeObserver.addOnScrollChangedListener {
-            if (scroll.scrollY > 0 && scroll.canScrollVertically(1).not()) appendPage()
+        val content = HorizontalScrollView(host).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            addView(qualityBar)
         }
         val current = AlertDialog.Builder(host)
             .setTitle(title)
@@ -76,25 +73,116 @@ class TVStreamPicker(
         dialog = current
         current.setOnDismissListener {
             if (dialog === current) {
-                cancelRequest()
                 dialog = null
+                dismiss()
             }
         }
         current.show()
-        val width = minOf((host.resources.displayMetrics.widthPixels * 0.9).toInt(), dp(900))
-        current.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        if (initialQuality != null) {
-            selectQuality(initialQuality)
-            buttons[initialQuality]?.requestFocus()
-        } else {
-            buttons.values.firstOrNull()?.requestFocus()
+        current.window?.setLayout(
+            minOf((host.resources.displayMetrics.widthPixels * 0.9).toInt(), dp(900)),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        val target = initialQuality?.let(buttons::get) ?: buttons.values.firstOrNull()
+        target?.requestFocus()
+        if (initialQuality != null && target != null) {
+            target.post { if (!closed && dialog === current && current.isShowing) showAt(initialQuality, target) }
         }
         return current
     }
 
+    /** Opens the dropdown below an existing resolution header, such as a movie action. */
+    fun showAt(quality: String, anchor: View): Boolean {
+        if (closed || host.isFinishing || host.isDestroyed || !anchor.isAttachedToWindow) return false
+        if (anchor.height == 0) {
+            anchor.post { if (!closed) showAt(quality, anchor) }
+            return true
+        }
+        activeDropdown?.let { previous ->
+            previous.setOnDismissListener(null)
+            previous.dismiss()
+        }
+        activeDropdown = null
+        selected = quality
+        updateSelection()
+
+        val frame = Rect()
+        anchor.getWindowVisibleDisplayFrame(frame)
+        val position = IntArray(2)
+        anchor.getLocationOnScreen(position)
+        if (frame.isEmpty) frame.set(0, 0, host.resources.displayMetrics.widthPixels, host.resources.displayMetrics.heightPixels)
+        var below = frame.bottom - position[1] - anchor.height - dp(8)
+        if (below < dp(120)) {
+            anchor.requestRectangleOnScreen(Rect(0, 0, anchor.width, anchor.height + dp(200)), true)
+            anchor.getLocationOnScreen(position)
+            below = frame.bottom - position[1] - anchor.height - dp(8)
+        }
+        popupWidth = minOf(dp(420), frame.width()).coerceAtLeast(1)
+        popupMaxHeight = minOf(dp(380), below).coerceAtLeast(1)
+        val x = (position[0].coerceIn(frame.left, (frame.right - popupWidth).coerceAtLeast(frame.left)) - position[0])
+
+        val rows = LinearLayout(host).apply {
+            id = R.id.tv_stream_rows
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val scrolling = object : ScrollView(host) {
+            override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+                super.onScrollChanged(l, t, oldl, oldt)
+                if (t > oldt && scroll === this && t + height >= rows.bottom - dp(48)) {
+                    post { if (scroll === this) appendPage() }
+                }
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN &&
+                    (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                ) {
+                    val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                    navigateHeader(anchor, quality, direction)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            id = R.id.tv_stream_dropdown
+            isVerticalScrollBarEnabled = true
+            addView(rows)
+        }
+        list = rows
+        scroll = scrolling
+        val popup = PopupWindow(scrolling, popupWidth, minOf(dp(64), popupMaxHeight), true).apply {
+            setBackgroundDrawable(rounded(Color.rgb(36, 38, 48)))
+            isOutsideTouchable = true
+            isClippingEnabled = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            elevation = dp(8).toFloat()
+        }
+        activeDropdown = popup
+        popup.setOnDismissListener {
+            if (activeDropdown === popup) {
+                activeDropdown = null
+                list = null
+                scroll = null
+                val focus = buttons.entries.firstOrNull { it.value.hasFocus() }?.key ?: selected
+                selected = null
+                updateSelection()
+                if (dialog?.isShowing != true) {
+                    cancelRequest()
+                    closed = true
+                } else {
+                    updateQualityButtons()
+                    focus?.let { buttons[it]?.requestFocus() }
+                }
+            }
+        }
+        popup.showAsDropDown(anchor, x, 0, Gravity.START)
+        if (groups == null && !loading) requestStreams() else render()
+        return true
+    }
+
     /** Called on the main thread after a request succeeds. */
     fun setStreams(streams: Map<String, Media.Torrent>) {
-        if (dialog?.isShowing != true) return
+        if (closed) return
         if (streams.isEmpty()) {
             setError()
             return
@@ -103,15 +191,12 @@ class TVStreamPicker(
         request = null
         loading = false
         failed = false
-        val focusedQuality = buttons.entries.firstOrNull { it.value.hasFocus() }?.key
-        updateQualityButtons()
-        focusedQuality?.let { buttons[it]?.requestFocus() }
-        render()
+        if (activeDropdown == null) updateQualityButtons() else render()
     }
 
     /** Called on the main thread after a request fails. */
     fun setError() {
-        if (dialog?.isShowing != true) return
+        if (closed) return
         request = null
         loading = false
         failed = true
@@ -119,9 +204,15 @@ class TVStreamPicker(
     }
 
     fun dismiss() {
+        closed = true
         cancelRequest()
-        dialog?.dismiss()
+        activeDropdown?.dismiss()
+        activeDropdown = null
+        val current = dialog
         dialog = null
+        current?.dismiss()
+        list = null
+        scroll = null
     }
 
     private fun cancelRequest() {
@@ -130,29 +221,8 @@ class TVStreamPicker(
         loading = false
     }
 
-    private fun selectQuality(quality: String) {
-        if (loading) {
-            selected = quality
-            updateSelection()
-            return
-        }
-        if (selected == quality && !failed) {
-            selected = null
-            updateSelection()
-            render()
-            return
-        }
-        selected = quality
-        updateSelection()
-        if (groups == null) {
-            requestStreams()
-        } else {
-            render()
-        }
-    }
-
     private fun requestStreams() {
-        if (loading || dialog?.isShowing != true) return
+        if (loading || closed) return
         loading = true
         failed = false
         render()
@@ -163,15 +233,30 @@ class TVStreamPicker(
             null
         }
         // Cached results and validation failures can invoke the callback synchronously.
-        if (loading && dialog?.isShowing == true) request = call
-        else if (dialog?.isShowing != true) call?.cancel()
+        if (loading && !closed) request = call
+        else if (closed) call?.cancel()
+    }
+
+    private fun navigateHeader(anchor: View, quality: String, direction: Int) {
+        val headers = buttons.entries.toList()
+        val index = headers.indexOfFirst { it.key == quality }
+        val next = if (index >= 0) headers.getOrNull(index + direction) else null
+        activeDropdown?.dismiss()
+        if (next != null) {
+            // Dismissal can rebuild the headers. Resolve the new view after it completes.
+            qualityBar.post {
+                buttons[next.key]?.let { it.requestFocus(); showAt(next.key, it) }
+            }
+        } else {
+            anchor.post {
+                anchor.focusSearch(if (direction < 0) View.FOCUS_LEFT else View.FOCUS_RIGHT)?.requestFocus()
+            }
+        }
     }
 
     private fun updateQualityButtons() {
-        val availableQualities = groups?.let { available ->
-            (available.map { it.quality } + listOfNotNull(selected)).distinct()
-        } ?: DEFAULT_QUALITIES
-        val qualities = DefaultQuality.prioritize(host, availableQualities) { it }
+        val available = groups?.map { it.quality } ?: DEFAULT_QUALITIES
+        val qualities = DefaultQuality.prioritize(host, available) { it }
         qualityBar.removeAllViews()
         buttons.clear()
         qualities.forEach { quality ->
@@ -184,8 +269,7 @@ class TVStreamPicker(
                 isFocusable = true
                 isClickable = true
                 background = focusBackground()
-                setOnClickListener { selectQuality(quality) }
-                isSelected = quality == selected
+                setOnClickListener { showAt(quality, this) }
             }
             buttons[quality] = button
             qualityBar.addView(button, LinearLayout.LayoutParams(
@@ -208,12 +292,12 @@ class TVStreamPicker(
     }
 
     private fun render() {
-        list.removeAllViews()
+        val rows = list ?: return
+        rows.removeAllViews()
         visibleCount = 0
         choices = emptyList()
-        scroll.scrollTo(0, 0)
+        scroll?.scrollTo(0, 0)
         when {
-            selected == null -> return
             loading -> addMessage(host.getString(R.string.loading))
             failed -> {
                 addMessage(host.getString(R.string.tv_stream_load_failed))
@@ -225,9 +309,13 @@ class TVStreamPicker(
                 else appendPage()
             }
         }
+        val desired = if (loading || failed || choices.isEmpty()) dp(72)
+            else dp(8) + minOf(choices.size, StreamOptions.PAGE_SIZE) * dp(58)
+        activeDropdown?.update(popupWidth, minOf(desired, popupMaxHeight).coerceAtLeast(1))
     }
 
     private fun appendPage() {
+        val rows = list ?: return
         if (visibleCount >= choices.size || choices.isEmpty()) return
         val end = minOf(visibleCount + StreamOptions.PAGE_SIZE, choices.size)
         val start = visibleCount
@@ -236,27 +324,24 @@ class TVStreamPicker(
             val choice = choices[index]
             val torrent = choice.torrent
             val healthy = StreamOptions.isHealthy(torrent)
-            val name = torrent.name?.takeIf(String::isNotBlank)
+            val name = torrent.name?.takeIf(String::isNotBlank)?.substringBefore('\n')
                 ?: torrent.file?.takeIf(String::isNotBlank)
                 ?: host.getString(R.string.tv_stream_number, index + 1)
             val status = host.getString(if (healthy) R.string.health_good else R.string.health_bad)
-            val metadata = host.getString(R.string.tv_stream_counts, torrent.seeds ?: 0, torrent.peers ?: 0)
+            val quality = qualityLabel(host, torrent.quality?.takeIf(String::isNotBlank) ?: selected.orEmpty())
+            val metadata = host.getString(R.string.tv_stream_quality_seeds, quality, torrent.seeds ?: 0)
             val row = LinearLayout(host).apply {
                 id = R.id.tv_stream_row
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setPadding(dp(8), dp(6), dp(8), dp(6))
                 minimumHeight = dp(58)
                 isFocusable = true
                 isFocusableInTouchMode = true
                 isClickable = true
                 background = focusBackground()
                 contentDescription = "$name, $status, $metadata"
-                setOnClickListener {
-                    dismiss()
-                    onPlay(choice)
-                }
-                // On a TV, moving focus to the last row loads the next page.
+                setOnClickListener { dismiss(); onPlay(choice) }
                 onFocusChangeListener = View.OnFocusChangeListener { _, hasFocus ->
                     if (hasFocus && index == visibleCount - 1) appendPage()
                 }
@@ -267,44 +352,44 @@ class TVStreamPicker(
                     shape = GradientDrawable.OVAL
                     setColor(if (healthy) Color.rgb(67, 196, 112) else Color.rgb(235, 82, 82))
                 }
-            }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(12) })
-            row.addView(LinearLayout(host).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(host).apply {
-                    text = name
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                addView(TextView(host).apply {
-                    text = metadata
-                    textSize = 12f
-                    setTextColor(Color.LTGRAY)
-                })
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            list.addView(row, LinearLayout.LayoutParams(
+            }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) })
+            row.addView(TextView(host).apply {
+                text = name
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            row.addView(TextView(host).apply {
+                id = R.id.tv_stream_metadata
+                text = metadata
+                textSize = 13f
+                setTextColor(Color.LTGRAY)
+                gravity = Gravity.END
+                maxLines = 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            rows.addView(row, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(4) })
+            ))
         }
     }
 
     private fun addMessage(message: String) {
-        list.addView(TextView(host).apply {
+        list?.addView(TextView(host).apply {
             text = message
             textSize = 16f
             setTextColor(Color.LTGRAY)
-            setPadding(dp(12), dp(20), dp(12), dp(20))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         })
     }
 
     private fun addRetry() {
-        list.addView(TextView(host).apply {
+        list?.addView(TextView(host).apply {
             id = R.id.tv_stream_retry
             setText(R.string.tv_stream_retry)
             textSize = 16f
             setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             background = focusBackground()
             isFocusable = true
             isClickable = true

@@ -7,6 +7,9 @@
     <string name="stream_load_more">Load more</string>
     <string name="stream_retry">Retry loading streams</string>
     <string name="stream_other_quality">Other</string>
+    <item name="stream_list" type="id" />
+    <item name="stream_dropdown_scroll" type="id" />
+    <item name="stream_seed_count_label" type="id" />
     <item name="stream_torrent_row" type="id" />
     <item name="stream_health_indicator" type="id" />
     <item name="stream_load_more" type="id" />

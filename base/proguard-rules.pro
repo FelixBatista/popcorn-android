@@ -29,15 +29,3 @@
 -keep class com.github.se_bastiaan.torrentstream.** { *; }
 
 -keep class libcore.io.** { *; }
-
--keep class butterknife.** { *; }
--dontwarn butterknife.internal.**
--keep class **$$ViewBinder { *; }
-
--keepclasseswithmembernames class * {
-    @butterknife.* <fields>;
-}
-
--keepclasseswithmembernames class * {
-    @butterknife.* <methods>;
-}

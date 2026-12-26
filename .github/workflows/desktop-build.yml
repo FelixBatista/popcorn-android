@@ -1,0 +1,58 @@
+name: Desktop build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install build and playback dependencies
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth x11-utils libvlc5 vlc-plugin-base vlc-plugin-video-output
+      - name: Test shared code, native torrent and VLC playback
+        run: xvfb-run -a env PLAN0_VLC_SMOKE=1 ./gradlew :shared:desktopTest :torrent-engine:test :desktop:test --console=plain
+      - name: Build Debian package
+        run: ./scripts/package-deb.sh
+      - name: Check packaged application window
+        run: ./scripts/smoke-desktop.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-deb
+          path: desktop/build/compose/binaries/main/deb/*-with-vlc.deb
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Prepare VLC and WiX
+        shell: pwsh
+        run: |
+          ./scripts/prepare-vlc-windows.ps1
+          choco install wixtoolset --version=3.14.1 -y
+          'C:\Program Files (x86)\WiX Toolset v3.14\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Test and build MSI
+        shell: pwsh
+        env:
+          PLAN0_VLC_SMOKE: '1'
+        run: .\gradlew.bat :shared:desktopTest :torrent-engine:test :desktop:test :desktop:packageMsi '-PvlcResources=build/vlc-resources' --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-msi
+          path: desktop/build/compose/binaries/main/msi/*.msi

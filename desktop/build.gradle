@@ -1,0 +1,50 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.compose'
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+dependencies {
+    implementation project(':shared')
+    implementation project(':shared-ui')
+    implementation project(':torrent-engine')
+    implementation compose.desktop.currentOs
+    implementation compose.material
+    testImplementation 'junit:junit:4.13.2'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2'
+    implementation 'uk.co.caprica:vlcj:4.8.3'
+    runtimeOnly "org.libtorrent4j:libtorrent4j-linux:${rootProject.ext.torrentVersion}"
+    runtimeOnly "org.libtorrent4j:libtorrent4j-windows:${rootProject.ext.torrentVersion}"
+}
+
+compose.desktop {
+    application {
+        mainClass = 'org.popcorntime.desktop.MainKt'
+        nativeDistributions {
+            modules('jdk.httpserver', 'jdk.crypto.ec', 'jdk.unsupported', 'java.desktop', 'java.sql')
+            if (project.hasProperty('vlcResources')) {
+                appResourcesRootDir.set(project.layout.projectDirectory.dir(project.property('vlcResources').toString()))
+            }
+            packageName = 'PopcornTime'
+            packageVersion = '1.0.0'
+            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb, org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
+        }
+    }
+}
+
+// The native video smoke test requires a display and a full desktop JDK.
+tasks.withType(Test).configureEach {
+    if (System.getenv('PLAN0_VLC_SMOKE') == '1') {
+        systemProperty 'java.awt.headless', 'false'
+        if (project.hasProperty('vlcResources')) {
+            systemProperty 'compose.application.resources.dir', file(project.property('vlcResources').toString() + '/windows-x64').absolutePath
+        }
+    }
+}

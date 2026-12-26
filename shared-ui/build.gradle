@@ -1,0 +1,29 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.compose'
+    id 'com.android.library'
+}
+
+kotlin {
+    androidTarget { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+    jvm('desktop') { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+    sourceSets {
+        commonMain.dependencies {
+            api 'org.jetbrains.compose.runtime:runtime:1.9.3'
+            api 'org.jetbrains.compose.foundation:foundation:1.9.3'
+        }
+        androidMain.dependencies { api 'androidx.compose.ui:ui:1.9.3' }
+    }
+}
+
+android {
+    namespace 'org.popcorntime.sharedui'
+    compileSdk rootProject.ext.compileSdk
+    defaultConfig { minSdk rootProject.ext.minSdk }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

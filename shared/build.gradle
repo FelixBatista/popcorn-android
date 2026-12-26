@@ -1,0 +1,27 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.library'
+}
+
+kotlin {
+    androidTarget {
+        compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+    }
+    jvm('desktop') {
+        compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+    }
+    sourceSets {
+        commonMain.dependencies { api 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0' }
+    commonTest.dependencies { implementation kotlin('test') }
+    }
+}
+
+android {
+    namespace 'org.popcorntime.shared'
+    compileSdk rootProject.ext.compileSdk
+    defaultConfig { minSdk rootProject.ext.minSdk }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

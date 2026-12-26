@@ -4,8 +4,6 @@ This product includes the following libraries:
 
 * [Android Support Library](http://developer.android.com/tools/support-library/index.html) - Google's support library
 
-* [Butterknife](https://github.com/jakewharton/butterknife) - View "injection" library for Android
-
 * [google-gson](https://code.google.com/p/google-gson/) - A Java library to convert JSON to Java objects and vice-versa
 
 * [HoloColorPicker](https://github.com/LarsWerkman/HoloColorPicker) - An Android Holo themed colorpicker designed by Marie Schweiz
@@ -41,7 +39,13 @@ This product includes the following libraries:
 * [aXMLRPC](https://github.com/timroes/aXMLRPC) - XML-RPC on Android
 ## Componentes da modernização
 
-* [TorrentStreamServer-Android](https://github.com/julyworlds/TorrentStreamServer-Android) e [TorrentStream-Android](https://github.com/julyworlds/TorrentStream-Android) fornecem o código adaptado em `stream-server` e `stream-torrent`. A licença Apache 2.0 está em `third_party/Apache-2.0.txt`. Os submódulos registram as revisões de origem.
+* [TorrentStreamServer-Android](https://github.com/julyworlds/TorrentStreamServer-Android) e [TorrentStream-Android](https://github.com/julyworlds/TorrentStream-Android) fornecem o código adaptado em `stream-server` e `stream-torrent`. A licença Apache 2.0 está em `third_party/Apache-2.0.txt`. As revisões históricas de origem são preservadas no submódulo e no histórico do projeto.
 * [NanoHTTPD](https://github.com/NanoHttpd/nanohttpd) está incluído no servidor de streaming. Os avisos e as condições de redistribuição constam em `third_party/NanoHTTPD-LICENSE.txt`.
 * [libtorrent4j](https://github.com/aldenml/libtorrent4j) e [libtorrent](https://github.com/arvidn/libtorrent) fornecem o mecanismo de transferência.
 * [LibVLC para Android](https://code.videolan.org/videolan/libvlc-android) fornece a reprodução. Consulte os termos e os arquivos de licença das versões distribuídas.
+
+## Distribuição multiplataforma
+
+* As bibliotecas JNI Android são construídas a partir de [libtorrent4j 2.1.0-39](https://github.com/aldenml/libtorrent4j/tree/da7d2403f06a0939bc2c51a88e67a6c4a85512ef), libtorrent, Boost, OpenSSL e dependências incluídas. Os avisos estão em `native/android/licenses/` e o procedimento de reconstrução em `native/android/README.md`.
+* O desktop usa [vlcj](https://github.com/caprica/vlcj) e [VLC](https://www.videolan.org/vlc/). O script Windows preserva os avisos fornecidos no arquivo de distribuição do VLC.
+* Kotlin e Compose Multiplatform são distribuídos sob suas respectivas licenças nos artefatos upstream.

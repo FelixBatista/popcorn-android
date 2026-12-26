@@ -5,5 +5,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories { google(); mavenCentral() }
 }
-rootProject.name = 'PopcornTimeAndroid'
-include ':base', ':mobile', ':tv', ':connectsdk', ':stream-server', ':stream-torrent'
+rootProject.name = 'PopcornTime'
+include ':shared', ':base', ':mobile', ':tv', ':connectsdk', ':stream-server', ':stream-torrent'
+
+include ':shared-ui', ':torrent-engine', ':desktop'

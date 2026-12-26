@@ -1,70 +1,80 @@
-# Popcorn Time para Android e Android TV
+# Popcorn Time
 
-Projeto de modernização do cliente Android de código aberto [popcorn-time-ru/popcorn-android](https://github.com/popcorn-time-ru/popcorn-android), com partes aproveitadas do [fork de rajaiitp](https://github.com/rajaiitp/popcorntime). Esta versão é uma adaptação independente e ainda precisa de validação em aparelhos físicos antes de uma distribuição pública.
+Cliente para Android, Android TV e desktop em desenvolvimento. A base veio de [popcorn-time-ru/popcorn-android](https://github.com/popcorn-time-ru/popcorn-android), com contribuições do [fork de rajaiitp](https://github.com/rajaiitp/popcorntime).
 
-## Aplicativos
+O Plano 0 migra o código próprio para Kotlin, compartilha regras com Kotlin Multiplatform e acrescenta uma aplicação Compose Desktop para Linux e Windows. Os aplicativos Android preservam a navegação e os identificadores existentes. A arquitetura e os limites de validação estão em [docs/plan-0.md](docs/plan-0.md).
 
-- `mobile` contém a interface para celulares e tablets.
-- `tv` contém a interface Android TV com navegação pelo controle remoto e entrada no launcher de TV. É destinada a Mi Box e Xiaomi TV Box com Android TV ou Google TV.
-- `base` reúne catálogo, busca, reprodução, legendas e downloads.
-- `stream-server` e `stream-torrent` contêm cópias adaptadas dos submódulos de streaming e integram o libtorrent4j.
+## Estrutura
 
-Os APKs universais incluem bibliotecas para ARM de 32 e 64 bits, x86 e x86_64. O Android mínimo é 5.0 (API 21), com alvo de compilação 36 e alvo de execução 35.
+| Módulo | Responsabilidade |
+| --- | --- |
+| `shared` | Modelos, catálogo, URLs, política de reprodução, seleção de arquivos e cálculo de buffer em Kotlin multiplataforma. |
+| `shared-ui` | Componentes Compose compartilhados e integração com views Android. |
+| `mobile`, `tv` | Aplicativos Android para toque e controle remoto. |
+| `base` | Serviços e integrações Android, incluindo provedores, VLC e persistência. |
+| `stream-torrent`, `stream-server` | Transferência e servidor HTTP locais no Android. |
+| `torrent-engine` | Transferência e servidor HTTP de intervalos no desktop. |
+| `desktop` | Interface Compose Desktop, catálogo, reprodução VLC e fila de downloads. |
 
-## Preparar o ambiente
+## Ambiente
 
-Instale Git, JDK 17 e o Android SDK com a plataforma `android-36` e as ferramentas de compilação `35.0.0`. Configure `ANDROID_HOME` para o diretório do SDK ou indique-o em `local.properties`.
+Instale Git e JDK 17. Para compilar os aplicativos Android e executar o Gradle do projeto, instale o Android SDK com a plataforma `android-36` e as ferramentas `35.0.0`. Configure `ANDROID_HOME` ou o arquivo local `local.properties`. O wrapper fixa a versão do Gradle e verifica a soma de verificação.
 
-O código necessário dos antigos submódulos está incluído nos módulos de streaming. Os submódulos originais são opcionais e servem para consultar as revisões de origem.
+O Android mínimo é 5.0, API 21. As bibliotecas JNI incluem ARM de 32 e 64 bits, x86 e x86_64. A origem e o procedimento de reconstrução estão em [native/android/README.md](native/android/README.md).
+
+## Compilar e testar Android
 
 ```bash
-./gradlew :base:testDebugUnitTest :mobile:assembleDebug :tv:assembleDebug
+./gradlew :base:testDebugUnitTest :stream-torrent:testDebugUnitTest :shared:desktopTest
+./gradlew :mobile:assembleDebug :tv:assembleDebug :mobile:assembleDebugAndroidTest
+./gradlew :mobile:lintDebug :tv:lintDebug
 ```
 
-No Windows, use `gradlew.bat` no lugar de `./gradlew`. O wrapper baixa a versão fixada do Gradle e verifica sua soma SHA-256.
-
-## Instalar
-
-Os builds de depuração são assinados automaticamente com a chave de depuração. Com um dispositivo autorizado no ADB, execute o comando correspondente.
+Para executar testes instrumentados, conecte um emulador ou dispositivo autorizado ao ADB e execute `./gradlew :mobile:connectedDebugAndroidTest`. Os testes de torrent e reprodução usam dados sintéticos locais. O vídeo de teste é silencioso e pode ser regenerado com `scripts/generate-test-video.sh` e FFmpeg.
 
 ```bash
 adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 adb install -r tv/build/outputs/apk/debug/tv-debug.apk
 ```
 
-Para testar na Mi Box com Android de 32 bits, gere a versão otimizada.
+Na Mi Box com Android de 32 bits, é possível gerar uma variante otimizada para teste.
 
 ```bash
 ./gradlew -PtvAbi=armeabi-v7a :tv:assembleOptimized
 adb install -r tv/build/outputs/apk/optimized/tv-optimized.apk
 ```
 
-Essa variante usa a chave de depuração para atualizar a instalação de teste com o identificador `org.popcorntime.android.modern.tv.dev`. Ela desativa a depuração do aplicativo e mantém as otimizações do Android habilitadas. Omita `-PtvAbi` para incluir todas as arquiteturas.
+A variante otimizada usa a chave de depuração e o identificador `org.popcorntime.android.modern.tv.dev`. Para distribuição, gere `:mobile:assembleRelease` e `:tv:assembleRelease` e configure a assinatura da organização antes de instalar ou publicar os APKs de release.
 
-Na TV, habilite as opções de desenvolvedor e a depuração ADB conforme o modelo. Conecte o dispositivo pelo ADB antes de instalar. Também é possível transferir o APK da TV e instalá-lo por um gerenciador de arquivos autorizado pelo aparelho.
+## Desktop
 
-Para gerar as versões de distribuição, execute `./gradlew :mobile:assembleRelease :tv:assembleRelease`. Os arquivos em `mobile/build/outputs/apk/release/` e `tv/build/outputs/apk/release/` saem sem assinatura. Configure a chave de assinatura da sua organização antes de distribuir ou atualizar uma instalação de produção.
+Linux x64 precisa do VLC 3 e dos plugins de reprodução disponíveis no sistema. No Windows x64, prepare o runtime fixado do VLC para gerar o instalador. O aplicativo procura o VLC instalado ou o runtime incluído nos recursos da distribuição.
 
-## Serviços online
+```bash
+./gradlew :desktop:run
+./gradlew :shared:desktopTest :torrent-engine:test :desktop:test
+./scripts/package-deb.sh
+./scripts/smoke-desktop.sh
+```
 
-Em **Configurações**, abra **Serviços online** para configurar o catálogo compatível com Stremio, o resolvedor de streams compatível com Torrentio e, opcionalmente, o catálogo de anime legado. Um campo de URL vazio desativa o respectivo serviço. O padrão usa Cinemeta para metadados e um serviço público compatível com Torrentio para localizar streams. A disponibilidade depende de serviços externos e pode mudar. A busca e os identificadores de títulos são enviados aos serviços configurados.
+O script Debian adiciona as dependências do VLC aos metadados do pacote. A distribuição gerada depende das bibliotecas da versão Linux usada na compilação.
+O teste da janela empacotada exige `xvfb`, `x11-utils` e `dpkg-deb`. Em sessões Linux sem suporte OpenGL, a interface pode ser iniciada com `SKIKO_RENDER_API=SOFTWARE_COMPAT`.
 
-Os streams de episódios são consultados quando o episódio é selecionado. Trailers do YouTube são abertos no aplicativo ou navegador disponível no aparelho.
+No Windows, com PowerShell e WiX Toolset 3.14 disponíveis, execute os comandos abaixo.
 
-As legendas usam a API REST do OpenSubtitles. Informe sua chave de consumidor nas configurações para habilitá-las. A chave fica nas preferências privadas do aplicativo sem criptografia adicional. A cópia de segurança automática do aplicativo está desativada.
+```powershell
+./scripts/prepare-vlc-windows.ps1
+./gradlew.bat :desktop:packageMsi '-PvlcResources=build/vlc-resources'
+```
 
-A transferência por torrent pode compartilhar dados com outros participantes e expor seu endereço IP. Use apenas conteúdo para o qual você tenha autorização e verifique as regras aplicáveis na sua região.
+O script baixa o arquivo oficial do VLC e verifica o SHA-256 fixado. O fluxo de CI em `.github/workflows/desktop-build.yml` inclui testes nativos e empacotamento para os dois sistemas.
 
-## Validação e limites
+## Serviços e privacidade
 
-As recomendações por notificação na TV podem ser ativadas nas configurações. A exibição depende do suporte do launcher e da permissão de notificações.
+O catálogo usa serviços compatíveis com Cinemeta e Torrentio. Os endereços podem ser configurados no aplicativo. A busca e os identificadores dos títulos são enviados aos serviços configurados. A disponibilidade depende de terceiros.
 
-Os testes unitários cobrem a validação de endpoints, a montagem de URLs do catálogo, a leitura das respostas de legendas e o cálculo do trecho contínuo disponível do vídeo. A interface de celular foi exercitada em emulador Android 35, e a de TV em emulador Android TV 36 com controle direcional. A versão otimizada foi testada em uma Xiaomi Mi Box física com torrents locais de vídeo H.264 1080p e HEVC de 10 bits em 4K. A disponibilidade de decodificadores e a velocidade da rede variam entre aparelhos. O fluxo de legendas com uma chave real ainda precisa ser validado.
-
-A integração com libtorrent preserva os rastreadores e os dados de arquivos v2. O servidor usa o tamanho informado pelos metadados durante a reprodução.
-
-Ainda existem avisos de APIs deprecadas em partes herdadas, sobretudo na interface e nas bibliotecas antigas. Eles podem ser examinados com `./gradlew :mobile:lintDebug :tv:lintDebug`. O projeto mantém as integrações antigas necessárias à compatibilidade enquanto essas partes são migradas gradualmente.
+No Android, as legendas do OpenSubtitles exigem uma chave de consumidor nas configurações. A chave fica nas preferências privadas do aplicativo sem criptografia adicional. A transferência por torrent pode compartilhar dados e expor seu endereço IP aos participantes. Use conteúdo para o qual você tenha autorização.
 
 ## Licenças
 
-O código principal é distribuído sob GPLv3, conforme `LICENSE.txt`. Os submódulos e bibliotecas têm suas próprias licenças. Consulte `NOTICE.md` e os avisos nos respectivos projetos antes de redistribuir.
+O código principal é distribuído sob GPLv3 conforme `LICENSE.txt`. Consulte `NOTICE.md` e os avisos de cada dependência antes de redistribuir.

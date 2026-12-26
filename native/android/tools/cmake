@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Upstream libdatachannel invokes CMake without forwarding the Android toolchain.
+set -euo pipefail
+exec "$PLAN0_CMAKE" \
+    "-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+    "-DANDROID_ABI=$PLAN0_ANDROID_ABI" -DANDROID_PLATFORM=android-21 \
+    "-DOPENSSL_INCLUDE_DIR=$OPENSSL_ROOT/include" \
+    "-DOPENSSL_CRYPTO_LIBRARY=$OPENSSL_ROOT/lib/libcrypto.a" \
+    "-DOPENSSL_SSL_LIBRARY=$OPENSSL_ROOT/lib/libssl.a" "$@"

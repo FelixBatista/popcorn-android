@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package butter.droid.tv.fragments
+
+import android.app.AlertDialog
+import android.os.Bundle
+import android.view.View
+import android.widget.EditText
+import android.widget.Toast
+import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.ContextCompat
+import androidx.leanback.app.BrowseFragment
+import androidx.leanback.widget.ArrayObjectAdapter
+import androidx.leanback.widget.HeaderItem
+import androidx.leanback.widget.ListRow
+import androidx.leanback.widget.ListRowPresenter
+import androidx.leanback.widget.OnItemViewClickedListener
+import androidx.leanback.widget.OnItemViewSelectedListener
+import androidx.leanback.widget.Presenter
+import androidx.leanback.widget.Row
+import androidx.leanback.widget.RowPresenter
+import butter.droid.base.manager.provider.ProviderManager
+import butter.droid.base.providers.media.MediaProvider
+import butter.droid.base.providers.media.models.Media
+import butter.droid.base.providers.media.models.Movie
+import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.ThreadUtils
+import butter.droid.tv.BuildConfig
+import butter.droid.tv.R
+import butter.droid.tv.TVButterApplication
+import butter.droid.tv.activities.TVMediaDetailActivity
+import butter.droid.tv.activities.TVMediaGridActivity
+import butter.droid.tv.activities.TVPreferencesActivity
+import butter.droid.tv.activities.TVSearchActivity
+import butter.droid.tv.activities.TVVideoPlayerActivity
+import butter.droid.tv.presenters.MediaCardPresenter
+import butter.droid.tv.presenters.MorePresenter
+import butter.droid.tv.utils.BackgroundUpdater
+
+/** Leanback home screen for the movie and series catalogs. */
+@Suppress("DEPRECATION")
+class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemViewSelectedListener {
+    private lateinit var providers: ProviderManager
+    private lateinit var rows: ArrayObjectAdapter
+    private lateinit var movies: ArrayObjectAdapter
+    private lateinit var shows: ArrayObjectAdapter
+    private var background: BackgroundUpdater? = null
+    private var selectedRow = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        providers = TVButterApplication.getAppContext().component.providerManager()
+    }
+
+    override fun onActivityCreated(savedInstanceState: Bundle?) {
+        super.onActivityCreated(savedInstanceState)
+        val activity = host()
+        background = BackgroundUpdater().also { it.initialise(activity, R.color.black) }
+        rows = ArrayObjectAdapter(ListRowPresenter().apply { setShadowEnabled(false) })
+        adapter = rows
+        badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.header_logo)
+        title = getString(R.string.app_name)
+        headersState = HEADERS_ENABLED
+        isHeadersTransitionOnBackEnabled = true
+        brandColor = ContextCompat.getColor(activity, R.color.primary)
+        searchAffordanceColor = ContextCompat.getColor(activity, R.color.primary_dark)
+        setOnSearchClickedListener { TVSearchActivity.startActivity(host()) }
+        onItemViewClickedListener = this
+        onItemViewSelectedListener = this
+
+        movies = ArrayObjectAdapter(MediaCardPresenter(activity)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
+        shows = ArrayObjectAdapter(MediaCardPresenter(activity)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
+        rows.add(ListRow(HeaderItem(0, getString(R.string.top_movies)), movies))
+        rows.add(ListRow(HeaderItem(1, getString(R.string.latest_shows)), shows))
+        addNavigationRow(R.string.more_movies, ProviderManager.PROVIDER_TYPE_MOVIE)
+        addNavigationRow(R.string.more_shows, ProviderManager.PROVIDER_TYPE_SHOW)
+        val more = ArrayObjectAdapter(MorePresenter(activity))
+        if (BuildConfig.DEBUG) more.add(MorePresenter.MoreItem(R.id.more_player_tests, getString(R.string.tests), R.drawable.more_player_tests, null))
+        more.add(MorePresenter.MoreItem(R.id.more_item_settings, getString(R.string.preferences), R.drawable.ic_settings, null))
+        rows.add(ListRow(HeaderItem(4, getString(R.string.more)), more))
+
+        load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows, 1, R.string.encountered_error)
+        load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies, 0, R.string.movies_error)
+    }
+
+    private fun host() = checkNotNull(activity)
+
+    private fun addNavigationRow(label: Int, type: Int) {
+        val items = ArrayObjectAdapter(MorePresenter(host()))
+        providers.getMediaProvider(type)?.getNavigation().orEmpty().forEach { info ->
+            items.add(MorePresenter.MoreItem(info.id, info.label, info.icon, info))
+        }
+        rows.add(ListRow(HeaderItem(type.toLong() + 2, getString(label)), items))
+    }
+
+    private fun load(type: Int, sort: MediaProvider.Filters.Sort, target: ArrayObjectAdapter, row: Int, error: Int) {
+        val root = view
+        val filters = MediaProvider.Filters().apply { this.sort = sort; order = MediaProvider.Filters.Order.DESC }
+        providers.getMediaProvider(type)?.getList(null, filters, object : MediaProvider.Callback {
+            override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) {
+                val list = MediaCardPresenter.convertMediaToOverview(items.orEmpty())
+                ThreadUtils.runOnUiThread {
+                    if (view !== root || !isAdded) return@runOnUiThread
+                    target.clear()
+                    target.addAll(0, list)
+                    if (selectedRow == row) background?.updateBackgroundAsync(items?.firstOrNull()?.headerImage)
+                }
+            }
+            override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
+                if (view === root && isAdded) Toast.makeText(host(), error, Toast.LENGTH_SHORT).show()
+            }
+        })
+    }
+
+    override fun onItemClicked(itemHolder: Presenter.ViewHolder, item: Any?, rowHolder: RowPresenter.ViewHolder, row: Row) {
+        when (item) {
+            is MediaCardPresenter.MediaCardItem -> {
+                val card = itemHolder.view as? MediaCardPresenter.CustomImageCardView ?: return
+                val media = item.media ?: return
+                if (item.isLoading) return
+                card.customSelectedSwatch?.let { media.color = it.rgb }
+                val options = ActivityOptionsCompat.makeSceneTransitionAnimation(
+                    host(), card.mainImageView, TVMediaDetailActivity.SHARED_ELEMENT_NAME
+                ).toBundle()
+                TVMediaDetailActivity.startActivity(host(), options, media)
+            }
+            is MorePresenter.MoreItem -> openMore(item)
+        }
+    }
+
+    override fun onItemSelected(itemHolder: Presenter.ViewHolder?, item: Any?, rowHolder: RowPresenter.ViewHolder?, row: Row?) {
+        selectedRow = if (row == null) -1 else rows.indexOf(row)
+        when (selectedRow) {
+            0, 2 -> providers.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_MOVIE)
+            1, 3 -> providers.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_SHOW)
+        }
+        if (item is MediaCardPresenter.MediaCardItem && !item.isLoading) {
+            background?.updateBackgroundAsync(item.media?.headerImage)
+        }
+    }
+
+    private fun openMore(item: MorePresenter.MoreItem) {
+        when (item.id) {
+            R.id.more_player_tests -> openPlayerTestDialog()
+            R.id.more_item_settings -> TVPreferencesActivity.startActivity(host())
+            R.id.movie_filter_genres -> Toast.makeText(host(), "Not implemented yet", Toast.LENGTH_LONG).show()
+            else -> {
+                val type = when (item.id) {
+                    R.id.movie_filter_a_to_z, R.id.movie_filter_trending, R.id.movie_filter_release_date,
+                    R.id.movie_filter_popular_now, R.id.movie_filter_year, R.id.movie_filter_top_rated -> ProviderManager.PROVIDER_TYPE_MOVIE
+                    R.id.tvshow_filter_a_to_z, R.id.tvshow_filter_trending, R.id.tvshow_filter_last_updated,
+                    R.id.tvshow_filter_popular_now, R.id.tvshow_filter_year, R.id.tvshow_filter_top_rated -> ProviderManager.PROVIDER_TYPE_SHOW
+                    else -> return
+                }
+                val nav = item.navInfo ?: return
+                providers.setCurrentProviderType(type)
+                TVMediaGridActivity.startActivity(host(), nav.label, nav.filter, nav.order, null)
+            }
+        }
+    }
+
+    private fun openPlayerTestDialog() {
+        val activity = host()
+        val labels = resources.getStringArray(R.array.file_types)
+        val files = resources.getStringArray(R.array.files)
+        AlertDialog.Builder(activity).setTitle("Player Tests")
+            .setNegativeButton("Cancel", null)
+            .setSingleChoiceItems(labels, -1) { dialog, index ->
+                dialog.dismiss()
+                val location = files.getOrNull(index) ?: return@setSingleChoiceItems
+                if (location == "dialog") {
+                    val input = EditText(activity)
+                    AlertDialog.Builder(activity).setView(input).setPositiveButton("Start") { _, _ ->
+                        val media = Movie().apply { videoId = "dialogtestvideo"; title = "User input test video" }
+                        TVVideoPlayerActivity.startActivity(activity, StreamInfo.forVideo(media, input.text.toString().trim()), 0)
+                    }.show()
+                } else {
+                    val media = Movie().apply { videoId = "bigbucksbunny"; title = labels[index] }
+                    TVVideoPlayerActivity.startActivity(activity, StreamInfo.forVideo(media, location))
+                }
+            }.show()
+    }
+
+    override fun onDestroy() {
+        background?.destroy()
+        background = null
+        super.onDestroy()
+    }
+}

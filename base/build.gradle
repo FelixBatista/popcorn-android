@@ -1,4 +1,8 @@
-plugins { id 'com.android.library' }
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.kapt'
+}
 
 android {
     namespace = 'butter.droid.base'
@@ -29,6 +33,7 @@ android {
 }
 
 dependencies {
+    api project(':shared')
     api fileTree(dir: 'libs', include: ['*.jar'])
     api 'org.videolan.android:libvlc-all:3.7.8'
     api project(':connectsdk')
@@ -40,12 +45,17 @@ dependencies {
     api 'com.jakewharton.timber:timber:5.0.1'
     api "com.squareup.okhttp3:okhttp:${rootProject.ext.okHttpVersion}"
     api "com.squareup.picasso:picasso:${rootProject.ext.picassoVersion}"
-    api "com.jakewharton:butterknife:${rootProject.ext.butterknifeVersion}"
     api 'com.koushikdutta.async:androidasync:2.1.9'
     api "com.google.dagger:dagger:${rootProject.ext.daggerVersion}"
-    api 'com.fasterxml.jackson.core:jackson-databind:2.18.3'
-    annotationProcessor "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
-    annotationProcessor "com.jakewharton:butterknife-compiler:${rootProject.ext.butterknifeVersion}"
+    // Jackson 2.14+ requires Android 26. Keep the legacy Android path compatible with API 21.
+    api enforcedPlatform('com.fasterxml.jackson:jackson-bom:2.13.5')
+    api 'com.fasterxml.jackson.core:jackson-databind'
+    kapt "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
+    kapt "org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.21"
     compileOnly "javax.annotation:javax.annotation-api:${rootProject.ext.javaxAnnotationVersion}"
     testImplementation 'junit:junit:4.13.2'
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+kapt { correctErrorTypes = true }

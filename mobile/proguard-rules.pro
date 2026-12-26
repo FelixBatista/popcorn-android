@@ -16,9 +16,6 @@
 #   public *;
 #}
 
--keep class butterknife.** { *; }
--dontwarn butterknife.internal.**
--keep class **$$ViewBinder { *; }
 
 -keepclasseswithmembernames,includedescriptorclasses class org.libtorrent4j.swig.libtorrent_jni {
   native <methods>;
@@ -29,11 +26,3 @@
 -keep class com.github.se_bastiaan.torrentstream.** { *; }
 
 -keep class libcore.io.** { *; }
-
--keepclasseswithmembernames class * {
-    @butterknife.* <fields>;
-}
-
--keepclasseswithmembernames class * {
-    @butterknife.* <methods>;
-}

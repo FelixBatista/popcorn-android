@@ -1,4 +1,4 @@
-plugins { id 'com.android.library' }
+plugins { id 'com.android.library'; id 'org.jetbrains.kotlin.android' }
 
 android {
     namespace = 'com.github.se_bastiaan.torrentstream'
@@ -6,27 +6,42 @@ android {
     defaultConfig { minSdk = rootProject.ext.minSdk; targetSdk = rootProject.ext.targetSdk }
     sourceSets {
         main {
-            jniLibs.srcDir layout.buildDirectory.dir('generated/torrent-jni')
+            jniLibs.srcDir rootProject.file('native/android/lib')
         }
     }
+    kotlinOptions { jvmTarget = '17' }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-configurations { torrentNatives }
 dependencies {
-    api "org.libtorrent4j:libtorrent4j:${rootProject.ext.torrentVersion}"
+    implementation project(':shared')
+    api 'org.libtorrent4j:libtorrent4j:' + rootProject.ext.torrentVersion
     testImplementation 'junit:junit:4.13.2'
-    ['arm', 'arm64', 'x86', 'x86_64'].each { abi ->
-        torrentNatives("org.libtorrent4j:libtorrent4j-android-${abi}:${rootProject.ext.torrentVersion}") { transitive = false }
+}
+
+def nativeRoot = rootProject.file('native/android')
+tasks.register('verifyTorrentNatives') {
+    inputs.dir new File(nativeRoot, 'lib')
+    inputs.file new File(nativeRoot, 'SHA256SUMS')
+    inputs.property 'torrentVersion', rootProject.ext.torrentVersion
+    def marker = layout.buildDirectory.file('verified-torrent-natives.txt')
+    outputs.file marker
+    doLast {
+        if (rootProject.ext.torrentVersion != '2.1.0-39') {
+            throw new GradleException('Rebuild Android JNI libraries for the selected libtorrent4j version')
+        }
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        new File(nativeRoot, 'SHA256SUMS').readLines().each { line ->
+            def parts = line.tokenize()
+            def binary = new File(nativeRoot, parts[1])
+            if (!binary.isFile() || digest.digest(binary.bytes).encodeHex().toString() != parts[0]) {
+                throw new GradleException('Invalid native library: ' + binary)
+            }
+        }
+        marker.get().asFile.parentFile.mkdirs()
+        marker.get().asFile.text = rootProject.ext.torrentVersion
     }
 }
-tasks.register('extractTorrentNatives', Sync) {
-    from { configurations.torrentNatives.collect { zipTree(it) } }
-    include 'lib/**/*.so'
-    eachFile { details -> details.path = details.path.substring('lib/'.length()) }
-    includeEmptyDirs = false
-    into layout.buildDirectory.dir('generated/torrent-jni')
-}
-tasks.named('preBuild').configure { dependsOn 'extractTorrentNatives' }
+tasks.named('preBuild').configure { dependsOn 'verifyTorrentNatives' }

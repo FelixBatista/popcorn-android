@@ -1,4 +1,8 @@
-plugins { id 'com.android.application' }
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.kapt'
+}
 
 android {
     namespace = 'butter.droid.tv'
@@ -39,12 +43,16 @@ android {
     packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] } }
 }
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+kapt { correctErrorTypes = true }
+
 dependencies {
     implementation project(':base')
     implementation 'androidx.leanback:leanback:1.0.0'
     implementation 'androidx.work:work-runtime:2.9.1'
     implementation 'de.greenrobot:eventbus:2.4.1'
-    annotationProcessor "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
-    annotationProcessor "com.jakewharton:butterknife-compiler:${rootProject.ext.butterknifeVersion}"
+    kapt "com.google.dagger:dagger-compiler:${rootProject.ext.daggerVersion}"
+    kapt "org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.21"
     compileOnly "javax.annotation:javax.annotation-api:${rootProject.ext.javaxAnnotationVersion}"
 }

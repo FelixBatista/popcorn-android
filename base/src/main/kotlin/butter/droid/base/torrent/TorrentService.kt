@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package butter.droid.base.torrent
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.AtomicFile
+import androidx.core.app.NotificationCompat
+import butter.droid.base.BuildConfig
+import butter.droid.base.ButterApplication
+import butter.droid.base.Constants
+import butter.droid.base.R
+import butter.droid.base.activities.TorrentActivity
+import butter.droid.base.content.preferences.Prefs
+import butter.droid.base.utils.FileUtils
+import butter.droid.base.utils.NetworkUtils
+import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.StorageUtils
+import com.github.se_bastiaan.torrentstream.StreamStatus
+import com.github.se_bastiaan.torrentstream.Torrent
+import com.github.se_bastiaan.torrentstream.TorrentOptions
+import com.github.se_bastiaan.torrentstreamserver.TorrentServerListener
+import com.github.se_bastiaan.torrentstreamserver.TorrentStreamServer
+import com.sjl.foreground.Foreground
+import org.json.JSONArray
+import timber.log.Timber
+import java.io.File
+import java.io.IOException
+import java.text.DecimalFormat
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+/** Owns the Android torrent session, foreground notification, and persistent download queue. */
+open class TorrentService : Service(), TorrentServerListener {
+    fun interface DownloadListener {
+        fun onDownloadsChanged()
+    }
+
+    inner class ServiceBinder : Binder() {
+        fun getService(): TorrentService = this@TorrentService
+    }
+
+    private lateinit var server: TorrentStreamServer
+    private var currentTorrent: Torrent? = null
+    private var currentStreamUrl: String? = null
+    private var streamStatus: StreamStatus? = null
+    private val downloads = mutableListOf<DownloadItem>()
+    private val downloadListeners = mutableListOf<DownloadListener>()
+    private val listeners = CopyOnWriteArrayList<TorrentServerListener>()
+    private val main = Handler(Looper.getMainLooper())
+    private var activeDownload: DownloadItem? = null
+    private var managedPlaybackId: String? = null
+    private var externalPlayerIntent: Intent? = null
+    private var lastProgress = -1f
+    private var lastPersistAt = 0L
+    private var inForeground = false
+    private var ready = false
+    private var stopped = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var currentActivityClass: Class<*>? = null
+    private var stateFile: File? = null
+    private var foregroundBinding: Foreground.Binding? = null
+    private val binder = ServiceBinder()
+
+    private val networkReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = startNextDownload()
+    }
+
+    private val foregroundListener = object : Foreground.Listener {
+        override fun onBecameForeground() {
+            if (!server.isStreaming()) server.resumeSession() else stopServiceNotification()
+        }
+
+        override fun onBecameBackground() {
+            if (!server.isStreaming()) server.pauseSession() else {
+                inForeground = true
+                showDownloadNotification()
+            }
+        }
+    }
+
+    private val updateNotification = object : Runnable {
+        override fun run() {
+            if (inForeground) showDownloadNotification() else stopServiceNotification()
+        }
+    }
+    private var notificationScheduled = false
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureForeground()
+        instance = this
+        stateFile = File(filesDir, "download-queue.json")
+        loadDownloads()
+        foregroundBinding = Foreground.get().addListener(foregroundListener)
+        server = TorrentStreamServer.getInstance().apply {
+            setServerHost("0.0.0.0")
+            setServerPort(Constants.SERVER_PORT)
+            setTorrentOptions(torrentOptions())
+            startTorrentStream()
+        }
+        registerReceiver(networkReceiver, IntentFilter("android.net.conn.CONNECTIVITY_CHANGE"))
+        startNextDownload()
+    }
+
+    private fun ensureForeground() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_logo)
+            .setContentTitle(getString(R.string.app_name) + " - " + getString(R.string.running))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+        startForeground(NOTIFICATION_ID, notification)
+    }
+
+    override fun onTimeout(startId: Int, foregroundServiceType: Int) = stopSelf()
+
+    override fun onDestroy() {
+        Timber.d("onDestroy")
+        activeDownload?.takeIf { it.getStatus() == DownloadItem.DOWNLOADING }?.let {
+            it.setStatus(DownloadItem.QUEUED)
+            persistDownloads()
+        }
+        unregisterReceiver(networkReceiver)
+        foregroundBinding?.unbind()
+        foregroundBinding = null
+        stopCurrentTorrent()
+        server.stopTorrentStream()
+        main.removeCallbacksAndMessages(null)
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent): IBinder {
+        if (inForeground) stopServiceNotification()
+        return binder
+    }
+
+    override fun onRebind(intent: Intent) {
+        super.onRebind(intent)
+        if (inForeground) stopServiceNotification()
+    }
+
+    private fun torrentOptions(directory: File = StorageUtils.getDownloadDirectory(this)): TorrentOptions =
+        TorrentOptions.Builder()
+            .saveLocation(directory)
+            .removeFilesAfterStop(false)
+            .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
+            .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
+            .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
+            .build()
+
+    /** Isolate new queue items so deleting one never removes a sibling's files. */
+    private fun downloadDirectory(item: DownloadItem): File {
+        val root = StorageUtils.getDownloadDirectory(this)
+        val stored = item.getStorageDirectory()
+        if (stored.isEmpty()) {
+            val name = "queue-" + java.lang.Long.toHexString(item.getCreatedAt()) +
+                "-" + Integer.toHexString(item.getId().hashCode())
+            val directory = File(root, name)
+            try {
+                if (directory.canonicalFile.parentFile == root.canonicalFile) {
+                    item.setStorageDirectory(directory.absolutePath)
+                    if (!directory.isDirectory) directory.mkdirs()
+                    return directory
+                }
+            } catch (error: IOException) {
+                Timber.e(error, "Could not prepare isolated download directory")
+            }
+            return root
+        }
+        try {
+            val directory = File(stored).canonicalFile
+            if (directory.parentFile == root.canonicalFile && directory.name.startsWith("queue-")) {
+                if (!directory.isDirectory) directory.mkdirs()
+                return directory
+            }
+        } catch (error: IOException) {
+            Timber.e(error, "Invalid persisted download directory")
+        }
+        return root
+    }
+
+    private fun downloadAllowed() = !PrefUtils.get(this, Prefs.WIFI_ONLY, true) ||
+        NetworkUtils.isWifiConnected(this) || NetworkUtils.isEthernetConnected(this)
+
+    fun getDownloads(): List<DownloadItem> = ArrayList(downloads)
+    fun getDownload(id: String): DownloadItem? = downloads.firstOrNull { it.getId() == id }
+
+    fun addDownloadListener(listener: DownloadListener?) {
+        if (listener != null && listener !in downloadListeners) downloadListeners.add(listener)
+    }
+
+    fun removeDownloadListener(listener: DownloadListener?) {
+        downloadListeners.remove(listener)
+    }
+
+    fun enqueueDownload(item: DownloadItem?) {
+        if (item == null) return
+        val existing = getDownload(item.getId())
+        when {
+            existing == null -> downloads.add(item)
+            existing.getStatus() == DownloadItem.ERROR -> {
+                existing.setStatus(DownloadItem.QUEUED)
+                existing.setError("")
+            }
+            else -> {
+                notifyDownloadListeners()
+                return
+            }
+        }
+        persistDownloads()
+        notifyDownloadListeners()
+        startNextDownload()
+    }
+
+    fun pauseDownload(id: String) {
+        val item = getDownload(id) ?: return
+        if (item.getStatus() == DownloadItem.QUEUED) {
+            item.setStatus(DownloadItem.PAUSED)
+            persistDownloads()
+            notifyDownloadListeners()
+            return
+        }
+        if (item.getStatus() != DownloadItem.DOWNLOADING) return
+        val active = activeDownload === item
+        item.setStatus(DownloadItem.PAUSED)
+        if (active) {
+            activeDownload = null
+            managedPlaybackId = null
+            stopCurrentTorrent()
+        }
+        persistDownloads()
+        notifyDownloadListeners()
+        if (active) startNextDownload()
+    }
+
+    fun resumeDownload(id: String) {
+        val item = getDownload(id) ?: return
+        if (item.getStatus() != DownloadItem.PAUSED && item.getStatus() != DownloadItem.ERROR) return
+        item.setStatus(DownloadItem.QUEUED)
+        item.setError("")
+        persistDownloads()
+        notifyDownloadListeners()
+        val torrent = currentTorrent
+        if (activeDownload === item && torrent != null) {
+            item.setStatus(DownloadItem.DOWNLOADING)
+            torrent.resume()
+            persistDownloads()
+            notifyDownloadListeners()
+        } else startNextDownload()
+    }
+
+    fun cancelDownload(id: String) {
+        val item = getDownload(id) ?: return
+        val active = activeDownload === item
+        if (active) {
+            managedPlaybackId = null
+            activeDownload = null
+            stopCurrentTorrent()
+        }
+        downloads.remove(item)
+        deleteDownloadFiles(item)
+        persistDownloads()
+        notifyDownloadListeners()
+        if (active) startNextDownload()
+    }
+
+    /** Delete only an isolated queue directory or the exact legacy file. */
+    private fun deleteDownloadFiles(item: DownloadItem) {
+        try {
+            val root = StorageUtils.getDownloadDirectory(this).canonicalFile
+            val stored = item.getStorageDirectory()
+            if (stored.isNotEmpty()) {
+                val directory = File(stored).canonicalFile
+                if (directory.parentFile == root && directory.name.startsWith("queue-")) {
+                    FileUtils.recursiveDelete(directory)
+                    return
+                }
+            }
+            val path = item.getFilePath()
+            if (path.isEmpty()) return
+            val video = File(path).canonicalFile
+            if (video.parentFile != root && !video.path.startsWith(root.path + File.separator)) {
+                Timber.w("Refusing to delete download outside managed storage: %s", video)
+                return
+            }
+            if (video.isFile && !video.delete()) Timber.w("Could not delete selected download file: %s", video)
+        } catch (error: IOException) {
+            Timber.e(error, "Could not remove download files")
+        }
+    }
+
+    fun isManagedDownload(torrentUrl: String?, torrentFile: String?) =
+        downloads.any { it.getTorrentUrl() == torrentUrl && it.getTorrentFile() == torrentFile }
+
+    fun isManagedPlayback(torrentUrl: String?, torrentFile: String?): Boolean {
+        val item = managedPlaybackId?.let(::getDownload) ?: return false
+        return item.getTorrentUrl() == torrentUrl && item.getTorrentFile() == torrentFile
+    }
+
+    fun claimDownloadForPlayback(id: String): Boolean {
+        val item = getDownload(id) ?: return false
+        if (item.getStatus() == DownloadItem.COMPLETED && item.isFinishedFileAvailable()) return true
+        if (item.getStatus() == DownloadItem.PAUSED) resumeDownload(id) else startNextDownload()
+        if (item === activeDownload) {
+            managedPlaybackId = id
+            return true
+        }
+        return false
+    }
+
+    fun releaseManagedPlayback(id: String) {
+        if (id != managedPlaybackId) return
+        managedPlaybackId = null
+        val item = activeDownload
+        if (item != null && id == item.getId() && item.getStatus() == DownloadItem.COMPLETED) {
+            activeDownload = null
+            stopCurrentTorrent()
+            startNextDownload()
+        }
+    }
+
+    fun releaseManagedPlayback(torrentUrl: String?, torrentFile: String?) {
+        downloads.firstOrNull { it.getTorrentUrl() == torrentUrl && it.getTorrentFile() == torrentFile }
+            ?.let { releaseManagedPlayback(it.getId()) }
+    }
+
+    private fun startNextDownload() {
+        if (activeDownload != null || !::server.isInitialized || server.isStreaming() || !downloadAllowed()) return
+        val item = downloads.firstOrNull { it.getStatus() == DownloadItem.QUEUED } ?: return
+        downloadDirectory(item)
+        activeDownload = item
+        lastProgress = -1f
+        lastPersistAt = 0L
+        item.setStatus(DownloadItem.DOWNLOADING)
+        item.setError("")
+        persistDownloads()
+        notifyDownloadListeners()
+        streamTorrent(item.getTorrentUrl().orEmpty(), item.getTorrentFile().orEmpty())
+        if (Foreground.get().isBackground()) {
+            inForeground = true
+            showDownloadNotification()
+        }
+    }
+
+    private fun loadDownloads() {
+        val file = stateFile?.takeIf { it.isFile } ?: return
+        try {
+            val array = JSONArray(file.readText(Charsets.UTF_8))
+            for (index in 0 until array.length()) {
+                val item = DownloadItem.fromJson(array.getJSONObject(index))
+                if (item.getStatus() == DownloadItem.DOWNLOADING) {
+                    item.setStatus(DownloadItem.QUEUED)
+                } else if (item.getStatus() == DownloadItem.COMPLETED && !item.isFinishedFileAvailable()) {
+                    item.setStatus(DownloadItem.ERROR)
+                    item.setError(getString(R.string.download_file_missing))
+                }
+                downloads.add(item)
+            }
+        } catch (error: Exception) {
+            Timber.e(error, "Could not load download queue")
+        }
+    }
+
+    private fun persistDownloads(asynchronous: Boolean = false) {
+        val destination = stateFile ?: return
+        val array = JSONArray()
+        downloads.forEach { array.put(it.toJson()) }
+        val data = array.toString().toByteArray(Charsets.UTF_8)
+        val revision = stateRevision.incrementAndGet()
+        if (asynchronous) stateStorage.execute { writeDownloadState(destination, data, revision) }
+        else writeDownloadState(destination, data, revision)
+    }
+
+    private fun notifyDownloadListeners() {
+        downloadListeners.toList().forEach { listener -> main.post { listener.onDownloadsChanged() } }
+    }
+
+    fun setCurrentActivity(activity: TorrentActivity) {
+        currentActivityClass = activity.javaClass
+        if (inForeground) {
+            stopServiceNotification()
+            showDownloadNotification()
+        }
+    }
+
+    fun setExternalPlayerIntent(intent: Intent?) {
+        externalPlayerIntent = intent?.let(::Intent)
+        if (inForeground) showDownloadNotification()
+    }
+
+    fun clearExternalPlayerIntent() = setExternalPlayerIntent(null)
+
+    fun showDownloadNotification() {
+        if (Foreground.get().isForeground()) return
+        val notificationIntent = when {
+            externalPlayerIntent != null -> Intent(externalPlayerIntent).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+            )
+            currentActivityClass != null -> Intent(this, currentActivityClass).setFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+            else -> packageManager.getLaunchIntentForPackage(packageName)?.setFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ) ?: return
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val resumeIntent = PendingIntent.getActivity(this, 0, notificationIntent, flags)
+        val stopIntent = Intent(this, TorrentBroadcastReceiver::class.java).setAction(TorrentBroadcastReceiver.STOP)
+        val pendingStop = PendingIntent.getBroadcast(this, TorrentBroadcastReceiver.REQUEST_CODE, stopIntent, flags)
+        val stopAction = NotificationCompat.Action.Builder(R.drawable.abc_ic_clear_material, getString(R.string.stop), pendingStop).build()
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_logo)
+            .setContentTitle(getString(R.string.app_name) + " - " + getString(R.string.running))
+            .setContentText(getString(R.string.tap_to_resume))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(resumeIntent)
+            .addAction(stopAction)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+        val status = streamStatus
+        if (externalPlayerIntent != null) {
+            builder.addAction(NotificationCompat.Action.Builder(
+                android.R.drawable.ic_media_play, getString(R.string.resume), resumeIntent,
+            ).build())
+        } else if (status != null && ready) {
+            val format = DecimalFormat("#############0.00")
+            val speed = if (status.downloadSpeed / 1024 < 1000)
+                format.format(status.downloadSpeed / 1024.0) + " KB/s"
+            else format.format(status.downloadSpeed / (1024.0 * 1024.0)) + " MB/s"
+            builder.setContentText(format.format(status.progress) + "%, ↓" + speed)
+        }
+        val notification = builder.build()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, notification)
+        startForeground(NOTIFICATION_ID, notification)
+        if (!notificationScheduled) {
+            notificationScheduled = true
+            main.postDelayed(updateNotification, 5000)
+        } else {
+            main.removeCallbacks(updateNotification)
+            main.postDelayed(updateNotification, 5000)
+        }
+    }
+
+    private fun stopServiceNotification() {
+        inForeground = false
+        streamStatus = null
+        stopForeground(true)
+        main.removeCallbacks(updateNotification)
+        notificationScheduled = false
+    }
+
+    fun streamTorrent(torrentUrl: String, torrentFile: String) {
+        stopped = false
+        if (server.isStreaming()) return
+        wakeLock?.takeIf { it.isHeld }?.release()
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PCT:TorrentService_WakeLock").also { it.acquire() }
+        val options = activeDownload?.let { torrentOptions(downloadDirectory(it)) } ?: TorrentOptions.Builder()
+            .saveLocation(ButterApplication.getStreamDir())
+            .removeFilesAfterStop(true)
+            .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
+            .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
+            .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
+            .build()
+        server.setTorrentOptions(options)
+        ready = false
+        server.addListener(this)
+        try {
+            server.startStream(torrentUrl, torrentFile)
+        } catch (error: Exception) {
+            Timber.e(error, "Torrent error")
+            activeDownload?.let {
+                it.setStatus(DownloadItem.ERROR)
+                it.setError(error.message ?: getString(R.string.unknown_error))
+                activeDownload = null
+                persistDownloads()
+                notifyDownloadListeners()
+            }
+            stopCurrentTorrent()
+            startNextDownload()
+        }
+    }
+
+    private fun stopCurrentTorrent() {
+        stopped = true
+        server.removeListener(this)
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+        if (inForeground || notificationScheduled) stopServiceNotification()
+        server.stopStream()
+        ready = false
+        currentTorrent = null
+        currentStreamUrl = null
+        streamStatus = null
+        externalPlayerIntent = null
+    }
+
+    fun stopStreaming() {
+        if (activeDownload == null) stopCurrentTorrent()
+    }
+
+    fun stopEphemeralStreaming() = stopStreaming()
+    fun isStreaming() = server.isStreaming()
+    fun isReady() = ready
+    fun checkStopped(): Boolean = stopped.also { stopped = false }
+    fun addListener(listener: TorrentServerListener) { listeners.addIfAbsent(listener) }
+    fun removeListener(listener: TorrentServerListener) { listeners.remove(listener) }
+    fun getCurrentTorrent() = currentTorrent
+    fun getCurrentTorrentUrl() = server.getCurrentTorrentUrl()
+    fun getCurrentStreamUrl() = currentStreamUrl
+
+    override fun onStreamPrepared(torrent: Torrent) {
+        if (BuildConfig.DEBUG) {
+            main.postDelayed({
+                try {
+                    val handle = torrent.torrentHandle
+                    val status = handle.status()
+                    Timber.d(
+                        "Torrent state=%s peers=%d trackers=%d error=%s announcing=%s",
+                        status.state(), status.numPeers(), handle.trackers().size,
+                        status.errorCode().isError, status.announcingToTrackers(),
+                    )
+                } catch (error: RuntimeException) {
+                    Timber.d(error, "Torrent status unavailable")
+                }
+            }, 5000)
+        }
+        currentTorrent = torrent
+        activeDownload?.let {
+            it.setFilePath(torrent.videoFile.absolutePath)
+            persistDownloads()
+            notifyDownloadListeners()
+            if (it.getStatus() == DownloadItem.PAUSED) torrent.pause()
+        }
+        listeners.forEach { it.onStreamPrepared(torrent) }
+    }
+
+    override fun onStreamStarted(torrent: Torrent) {
+        listeners.forEach { it.onStreamStarted(torrent) }
+    }
+
+    override fun onStreamError(torrent: Torrent?, error: Exception) {
+        Timber.e(error, "Torrent error")
+        val item = activeDownload
+        if (item != null) {
+            item.setStatus(DownloadItem.ERROR)
+            item.setError(error.message ?: getString(R.string.unknown_error))
+            persistDownloads()
+            notifyDownloadListeners()
+            activeDownload = null
+            stopCurrentTorrent()
+            startNextDownload()
+        } else stopCurrentTorrent()
+        listeners.toList().forEach { it.onStreamError(torrent, error) }
+    }
+
+    override fun onStreamReady(torrent: Torrent) {
+        currentTorrent = torrent
+        listeners.forEach { it.onStreamReady(torrent) }
+    }
+
+    override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
+        var completedDownload = false
+        val item = activeDownload
+        if (item != null) {
+            item.setProgress(status.progress)
+            item.setSeeds(status.seeds)
+            item.setSpeed(status.downloadSpeed)
+            if (item.getFilePath().isEmpty()) item.setFilePath(torrent.videoFile.absolutePath)
+            val completed = torrent.torrentHandle.status().isFinished && item.getStatus() != DownloadItem.COMPLETED
+            completedDownload = completed
+            val now = System.currentTimeMillis()
+            val changed = completed || lastProgress < 0f || abs(status.progress - lastProgress) >= 0.25f ||
+                now - lastPersistAt >= 2000L
+            if (completed) {
+                item.setProgress(100f)
+                item.setStatus(DownloadItem.COMPLETED)
+            }
+            if (changed) {
+                lastProgress = status.progress
+                lastPersistAt = now
+                persistDownloads(!completed)
+                notifyDownloadListeners()
+            }
+            if (completed && managedPlaybackId == null) {
+                activeDownload = null
+                streamStatus = null
+                stopCurrentTorrent()
+                startNextDownload()
+            }
+        }
+        listeners.forEach { it.onStreamProgress(torrent, status) }
+        if (inForeground && !completedDownload) streamStatus = status
+    }
+
+    override fun onStreamStopped() {
+        listeners.forEach { it.onStreamStopped() }
+        if (activeDownload == null) startNextDownload()
+    }
+
+    override fun onServerReady(url: String) {
+        ready = true
+        currentStreamUrl = url
+        listeners.forEach { it.onServerReady(url) }
+    }
+
+    companion object {
+        private const val NOTIFICATION_ID = 3423423
+        private const val CHANNEL_ID = "torrent_service"
+        private const val CHANNEL_NAME = "Torrent Service"
+        private val stateLock = Any()
+        private val stateRevision = AtomicLong()
+        private val stateStorage = Executors.newSingleThreadExecutor()
+        private var instance: TorrentService? = null
+
+        private fun writeDownloadState(destination: File, data: ByteArray, revision: Long) {
+            synchronized(stateLock) {
+                if (revision != stateRevision.get()) return
+                val file = AtomicFile(destination)
+                var output: java.io.FileOutputStream? = null
+                try {
+                    output = file.startWrite()
+                    output.write(data)
+                    output.flush()
+                    file.finishWrite(output)
+                } catch (error: IOException) {
+                    output?.let(file::failWrite)
+                    Timber.e(error, "Could not save download queue")
+                }
+            }
+        }
+
+        @JvmStatic fun bindHere(context: Context, connection: ServiceConnection) {
+            start(context)
+            context.bindService(Intent(context, TorrentService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
+
+        @JvmStatic fun start(context: Context) {
+            val intent = Intent(context, TorrentService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        @JvmStatic fun stop() {
+            val service = instance ?: return
+            val item = service.activeDownload
+            if (item != null) service.cancelDownload(item.getId()) else service.stopStreaming()
+        }
+    }
+}

@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package butter.droid.activities
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.RelativeLayout
+import android.widget.TextView
+import androidx.appcompat.widget.Toolbar
+import androidx.core.util.Pair
+import androidx.core.view.ViewCompat
+import butter.droid.MobileButterApplication
+import butter.droid.R
+import butter.droid.activities.base.ButterBaseActivity
+import butter.droid.base.beaming.BeamPlayerNotificationService
+import butter.droid.base.content.preferences.Prefs
+import butter.droid.base.providers.media.models.Media
+import butter.droid.base.providers.media.models.Movie
+import butter.droid.base.providers.media.models.Show
+import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.AnimUtils
+import butter.droid.base.utils.NetworkUtils
+import butter.droid.base.utils.PixelUtils
+import butter.droid.base.utils.PrefUtils
+import butter.droid.fragments.MovieDetailFragment
+import butter.droid.fragments.ShowDetailFragment
+import butter.droid.fragments.base.BaseDetailFragment
+import butter.droid.fragments.dialog.MessageDialogFragment
+import butter.droid.utils.ActionBarBackground
+import butter.droid.widget.ObservableParallaxScrollView
+import com.squareup.picasso.Callback
+import com.squareup.picasso.Picasso
+
+/** Displays catalog details with a collapsing toolbar and a shared background. */
+class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentListener {
+    private var media: Media? = null
+    private var headerHeight = 0
+    private var toolbarHeight = 0
+    private var topHeight = 0
+    private var transparentBar = true
+    private var tablet = false
+    private var toolbar: Toolbar? = null
+    private var toolbarTitle: TextView? = null
+    private var scroll: ObservableParallaxScrollView? = null
+    private var parallaxColor: View? = null
+    private var background: ImageView? = null
+    private var logo: ImageView? = null
+    private var subScroll: ObservableParallaxScrollView.Listener? = null
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        MobileButterApplication.getAppContext().component.inject(this)
+        super.onCreate(savedInstanceState)
+        initializeLayout(R.layout.activity_mediadetail)
+        val current = intent.getParcelableExtra<Media>(EXTRA_MEDIA) ?: return finish()
+        media = current
+        val bar = findViewById<Toolbar>(R.id.toolbar)
+        val scroller = findViewById<ObservableParallaxScrollView>(R.id.scrollview)
+        val content = findViewById<FrameLayout>(R.id.content)
+        val parallax = findViewById<RelativeLayout>(R.id.parallax)
+        parallaxColor = findViewById(R.id.parallax_color)
+        background = findViewById(R.id.bg_image)
+        logo = findViewById(R.id.logo)
+        toolbar = bar
+        scroll = scroller
+        tablet = parallax == null
+        setSupportActionBar(bar)
+        setShowCasting(true)
+        supportActionBar?.apply { title = "   "; setDisplayHomeAsUpEnabled(true) }
+        ActionBarBackground.fadeOut(this)
+        toolbarTitle = (0 until bar.childCount).map { bar.getChildAt(it) }.filterIsInstance<TextView>().firstOrNull()
+        toolbarTitle?.visibility = View.INVISIBLE
+        supportActionBar?.title = current.title
+        scroller.setListener { y, direction -> onScroll(y, direction) }
+        scroller.overScrollMode = View.OVER_SCROLL_NEVER
+
+        if (parallax != null) {
+            val height = PixelUtils.getScreenHeight(this)
+            parallax.layoutParams = parallax.layoutParams.apply { this.height = height }
+            topHeight = height / 3 * 2
+            (content.layoutParams as LinearLayout.LayoutParams).apply { topMargin = -(height / 3) }
+            content.minimumHeight = topHeight / 3
+            parallaxColor?.apply { setBackgroundColor(current.color); this.background?.alpha = 0 }
+            bar.setBackgroundColor(current.color)
+            bar.background?.alpha = 0
+        } else {
+            topHeight = PixelUtils.getScreenHeight(this) / 2
+            (content.layoutParams as LinearLayout.LayoutParams).apply { topMargin = topHeight }
+            content.minimumHeight = topHeight
+        }
+
+        if (savedInstanceState == null) {
+            val fragment = when (current) {
+                is Movie -> MovieDetailFragment.newInstance(current)
+                is Show -> ShowDetailFragment.newInstance()
+                else -> null
+            }
+            if (fragment != null) supportFragmentManager.beginTransaction().replace(R.id.content, fragment).commit()
+        }
+        val url = if (tablet || !PixelUtils.screenIsPortrait(this)) current.headerImage else current.image
+        background?.let { image ->
+            Picasso.get().load(url).into(image, object : Callback {
+                override fun onSuccess() {
+                    if (!isFinishing && !isDestroyed) {
+                        AnimUtils.fadeIn(image)
+                        logo?.visibility = View.GONE
+                    }
+                }
+                override fun onError(error: Exception) = Unit
+            })
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        supportInvalidateOptionsMenu()
+        mService?.stopEphemeralStreaming()
+        BeamPlayerNotificationService.cancelNotification()
+    }
+
+    override fun playStream(streamInfo: StreamInfo) {
+        if (PrefUtils.get(this, Prefs.WIFI_ONLY, true) && !NetworkUtils.isWifiConnected(this) &&
+            !NetworkUtils.isEthernetConnected(this) && NetworkUtils.isNetworkConnected(this)) {
+            @Suppress("DEPRECATION")
+            MessageDialogFragment.show(fragmentManager, R.string.wifi_only, R.string.wifi_only_message)
+            return
+        }
+        mService?.showDownloadNotification()
+        scroll?.smoothScrollTo(0, 0)
+        val image = background
+        if (image != null) {
+            val name = ViewCompat.getTransitionName(image) ?: "hero"
+            StreamLoadingActivity.startActivity(this, streamInfo, Pair.create(image as View, name))
+        } else StreamLoadingActivity.startActivity(this, streamInfo)
+    }
+
+    fun getDetailShow(): Show? = media as? Show
+
+    fun setSubScrollListener(listener: ObservableParallaxScrollView.Listener?) { subScroll = listener }
+    fun getHeaderHeight() = headerHeight
+
+    private fun onScroll(scrollY: Int, direction: ObservableParallaxScrollView.Direction) {
+        val bar = toolbar ?: return
+        if (toolbarHeight == 0) {
+            toolbarHeight = bar.height
+            headerHeight = (topHeight - toolbarHeight).coerceAtLeast(0)
+        }
+        if (!tablet && scrollY > 0) {
+            if (scrollY < headerHeight) {
+                val alpha = kotlin.math.ceil(255.0 * scrollY / headerHeight).toInt().coerceIn(0, 255)
+                parallaxColor?.background?.alpha = alpha
+                bar.background?.alpha = 0
+                toolbarTitle?.let(AnimUtils::fadeOut)
+            } else {
+                bar.background?.alpha = 255
+                parallaxColor?.background?.alpha = 255
+                toolbarTitle?.let(AnimUtils::fadeIn)
+            }
+        } else if (tablet) {
+            if (topHeight - scrollY < 0 && transparentBar) {
+                transparentBar = false
+                media?.let { ActionBarBackground.changeColor(this, it.color, true) }
+            } else if (topHeight - scrollY >= 0 && !transparentBar) {
+                transparentBar = true
+                ActionBarBackground.fadeOut(this)
+            }
+        }
+        subScroll?.onScroll(scrollY, direction)
+    }
+
+    override fun onDestroy() {
+        background?.let { Picasso.get().cancelRequest(it) }
+        scroll?.setListener(null)
+        subScroll = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val EXTRA_MEDIA = "media"
+        @JvmStatic fun startActivity(context: Context, media: Media?) {
+            if (media != null) context.startActivity(Intent(context, MediaDetailActivity::class.java).putExtra(EXTRA_MEDIA, media))
+        }
+    }
+}

@@ -29,8 +29,11 @@ object PlaybackResumeStore {
 
     @JvmStatic fun get(context: Context?, info: StreamInfo?): Long {
         if (context == null || info == null) return 0L
-        return preferences(context).getLong(preferenceKey(info), 0L)
+        return LibraryStore.position(context, info)
     }
+
+    internal fun legacyPosition(context: Context, info: StreamInfo): Long =
+        preferences(context).getLong(preferenceKey(info), 0L)
 
     @JvmStatic fun save(context: Context?, info: StreamInfo?, position: Long) {
         if (context == null || info == null) return
@@ -38,26 +41,25 @@ object PlaybackResumeStore {
             clear(context, info)
             return
         }
-        synchronized(lock) {
-            val preferences = preferences(context)
-            val editor = preferences.edit().putLong(preferenceKey(info), position)
-            if (isRecentEligible(info)) {
-                editor.putString(RECENT_ENTRIES, updateRecents(preferences, info, position))
-            }
-            editor.apply()
-        }
+        val token = LibraryStore.beginSession(context, info)
+        LibraryStore.saveProgress(context, info, token, position, null)
     }
 
     @JvmStatic fun clear(context: Context?, info: StreamInfo?) {
         if (context == null || info == null) return
-        synchronized(lock) {
-            val preferences = preferences(context)
-            val key = preferenceKey(info)
-            preferences.edit().remove(key).putString(RECENT_ENTRIES, removeRecent(preferences, key)).apply()
-        }
+        LibraryStore.removeFromContinue(context, info, restart = true)
     }
 
     @JvmStatic fun getRecentEntries(context: Context?): List<RecentEntry> {
+        if (context == null) return emptyList()
+        return LibraryStore.entries(context).mapNotNull { entry ->
+            val info = entry.info ?: return@mapNotNull null
+            if (!entry.record.continueWatching || entry.record.deleted) return@mapNotNull null
+            RecentEntry(info, entry.record.positionMs, entry.record.updatedAt)
+        }
+    }
+
+    internal fun legacyRecentEntries(context: Context?): List<RecentEntry> {
         if (context == null) return emptyList()
         return synchronized(lock) {
             val preferences = preferences(context)
@@ -117,7 +119,7 @@ object PlaybackResumeStore {
         JSONArray()
     }
 
-    private fun isRecentEligible(info: StreamInfo): Boolean {
+    internal fun isRecentEligible(info: StreamInfo): Boolean {
         if (info.getMedia() == null) return false
         if (!info.getTorrentUrl().isNullOrEmpty()) return true
         val location = info.getVideoLocation().orEmpty()

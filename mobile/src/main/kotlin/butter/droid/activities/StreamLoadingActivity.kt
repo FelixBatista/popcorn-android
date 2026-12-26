@@ -15,6 +15,8 @@ import butter.droid.R
 import butter.droid.activities.base.ButterBaseActivity
 import butter.droid.base.fragments.BaseStreamLoadingFragment
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.SourceSwitch
 import butter.droid.fragments.StreamLoadingFragment
 
 class StreamLoadingActivity : ButterBaseActivity(), BaseStreamLoadingFragment.FragmentListener {
@@ -29,7 +31,8 @@ class StreamLoadingActivity : ButterBaseActivity(), BaseStreamLoadingFragment.Fr
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_streamloading)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        info = intent.getParcelableExtra(EXTRA_INFO)
+        if (!SourceSwitch.valid(this, intent)) { finish(); return }
+        info = SourceSwitch.info(intent) ?: intent.getParcelableExtra(EXTRA_INFO)
         if (info == null) {
             finish()
             return
@@ -52,12 +55,21 @@ class StreamLoadingActivity : ButterBaseActivity(), BaseStreamLoadingFragment.Fr
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (fragment?.restorePreviousSource() == true) return
         fragment?.cancelStream()
         super.onBackPressed()
     }
 
     companion object {
         const val EXTRA_INFO = "mInfo"
+        const val EXTRA_SHOW = "playback_show"
+
+        @JvmStatic fun startEpisode(activity: Activity, info: StreamInfo, show: Show): Intent =
+            Intent(activity, StreamLoadingActivity::class.java).apply {
+                putExtra(EXTRA_INFO, info)
+                putExtra(EXTRA_SHOW, show.forPlayback())
+                activity.startActivity(this)
+            }
 
         @JvmStatic fun startActivity(activity: Activity, info: StreamInfo): Intent =
             Intent(activity, StreamLoadingActivity::class.java).apply {

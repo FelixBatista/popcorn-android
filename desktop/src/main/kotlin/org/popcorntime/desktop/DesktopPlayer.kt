@@ -12,6 +12,9 @@ import uk.co.caprica.vlcj.player.component.EmbeddedMediaPlayerComponent
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
+data class SubtitleStyle(val size: Int = 16, val color: Int = 0xFFFFFF,
+                         val background: Boolean = false, val outline: Boolean = true)
+
 /** All control methods are called on the Swing event dispatch thread. */
 class DesktopPlayer : PlaybackEngine {
     val component: EmbeddedMediaPlayerComponent
@@ -20,6 +23,8 @@ class DesktopPlayer : PlaybackEngine {
     @Volatile private var wantsPlayback = true
     @Volatile private var failure: String? = null
     private var lastPosition = -1L
+    var subtitleStyle = SubtitleStyle()
+
     private val player: MediaPlayer get() = component.mediaPlayer()
 
     init {
@@ -43,7 +48,13 @@ class DesktopPlayer : PlaybackEngine {
         failure = null
         lastPosition = -1
         wantsPlayback = true
-        val options = if (positionMs > 0) arrayOf(":start-time=" + (positionMs / 1000.0)) else emptyArray()
+        val options = buildList {
+            if (positionMs > 0) add(":start-time=" + (positionMs / 1000.0))
+            add(":freetype-rel-fontsize=" + subtitleStyle.size)
+            add(":freetype-color=" + subtitleStyle.color)
+            add(":freetype-background-opacity=" + if (subtitleStyle.background) "128" else "0")
+            add(":freetype-outline-opacity=" + if (subtitleStyle.outline) "255" else "0")
+        }.toTypedArray()
         check(player.media().prepare(location, *options)) { "VLC rejected this media" }
     }
 
@@ -65,8 +76,22 @@ class DesktopPlayer : PlaybackEngine {
         }
         if (!wantsPlayback && phase !in setOf(PlaybackPhase.ENDED, PlaybackPhase.ERROR)) phase = PlaybackPhase.PAUSED
         lastPosition = position
-        return PlaybackState(sessionId, phase, position, duration, wantsPlayback, failure)
+        return PlaybackState(sessionId, phase, position, duration, wantsPlayback, failure,
+            seekable = status.isSeekable)
     }
+
+    fun rate(value: Float): Boolean = player.controls().setRate(value.coerceIn(0.25f, 4f))
+    fun aspect(value: String?) { player.video().setAspectRatio(value) }
+    fun subtitleDelay(ms: Long) { player.subpictures().setDelay(ms.coerceIn(-60_000, 60_000) * 1000) }
+    fun audioDelay(ms: Long) { player.audio().setDelay(ms.coerceIn(-60_000, 60_000) * 1000) }
+    fun statistics(): List<Pair<String, String>> = runCatching {
+        val stats = player.media().info().statistics() ?: return@runCatching emptyList()
+        listOf("Quadros exibidos" to stats.picturesDisplayed().toString(),
+            "Quadros perdidos" to stats.picturesLost().toString(),
+            "Vídeo decodificado" to stats.decodedVideo().toString(),
+            "Áudio perdido" to stats.audioBuffersLost().toString(),
+            "Taxa de entrada" to "%.1f".format(stats.inputBitrate()))
+    }.getOrDefault(emptyList())
 
     fun audioTracks(): List<Pair<Int, String>> = player.audio().trackDescriptions().orEmpty().map { it.id() to it.description() }
     fun subtitleTracks(): List<Pair<Int, String>> = player.subpictures().trackDescriptions().orEmpty().map { it.id() to it.description() }
@@ -77,7 +102,9 @@ class DesktopPlayer : PlaybackEngine {
 
     companion object {
         private val ids = AtomicLong()
-        @Synchronized private fun configureVlc() {
+        private var configured = false
+        @Synchronized internal fun configureVlc() {
+            if (configured) return
             val resources = System.getProperty("compose.application.resources.dir")?.let(::File)
             val bundled = resources?.resolve("vlc")
             if (bundled?.resolve("libvlc.dll")?.isFile == true) {
@@ -94,6 +121,7 @@ class DesktopPlayer : PlaybackEngine {
             } else {
                 check(NativeDiscovery().discover()) { "VLC runtime missing. Install VLC 3.x to play video." }
             }
+            configured = true
         }
     }
 }

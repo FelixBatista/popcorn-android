@@ -12,6 +12,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.core.util.Pair
 import butter.droid.base.fragments.BaseStreamLoadingFragment
 import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.SourceSwitch
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
@@ -29,7 +30,8 @@ class TVStreamLoadingActivity : TVBaseActivity(), BaseStreamLoadingFragment.Frag
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_streamloading)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        info = intent.getParcelableExtra(EXTRA_STREAM_INFO)
+        if (!SourceSwitch.valid(this, intent)) { finish(); return }
+        info = SourceSwitch.info(intent) ?: intent.getParcelableExtra(EXTRA_STREAM_INFO)
         if (info == null) {
             finish()
             return
@@ -41,6 +43,7 @@ class TVStreamLoadingActivity : TVBaseActivity(), BaseStreamLoadingFragment.Frag
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (fragment?.restorePreviousSource() == true) return
         fragment?.cancelStream()
         super.onBackPressed()
     }

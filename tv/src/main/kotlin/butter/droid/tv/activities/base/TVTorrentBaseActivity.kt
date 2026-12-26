@@ -23,6 +23,7 @@ abstract class TVTorrentBaseActivity : FragmentActivity(), TorrentServerListener
     @JvmField protected var mHandler: Handler? = null
     @JvmField protected var mService: TorrentService? = null
     private var serviceBound = false
+    protected open val needsTorrentService: Boolean get() = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val language = PrefUtils.get(this, Prefs.LOCALE, ButterApplication.getSystemLanguage())
@@ -37,7 +38,7 @@ abstract class TVTorrentBaseActivity : FragmentActivity(), TorrentServerListener
 
     override fun onResume() {
         super.onResume()
-        if (!serviceBound) {
+        if (needsTorrentService && !serviceBound) {
             TorrentService.bindHere(this, this)
             serviceBound = true
         }

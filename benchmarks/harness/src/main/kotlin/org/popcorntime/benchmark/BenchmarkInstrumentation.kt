@@ -6,6 +6,7 @@ import android.app.Application
 import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
@@ -13,7 +14,10 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Parcel
+import android.os.Parcelable
 import android.os.SystemClock
+import android.util.Base64
 import android.view.FrameMetrics
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -62,6 +66,7 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
     private var args = Bundle()
     private val current = arrayOfNulls<Activity>(1)
     private var resumed = CountDownLatch(1)
+    private val upgradeActivityResumed = CountDownLatch(1)
     private val uiFrames = AtomicInteger()
     private val slowFrames = AtomicInteger()
     private val droppedFrameReports = AtomicInteger()
@@ -123,6 +128,8 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
                 seedUpgrade()
             } else if (args.getString("scenario") == "upgrade-verify") {
                 verifyUpgrade()
+            } else if (args.getString("scenario") == "plan3-upgrade-verify") {
+                verifyPlan3Upgrade()
             } else if (args.getString("scenario") == "initial-wait") {
                 initialWaitExercise()
             } else if (args.getString("scenario") == "discovery-verify") {
@@ -267,10 +274,7 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
         val info = infoClass.getConstructor(mediaClass, String::class.java, String::class.java, String::class.java)
             .newInstance(movie, null, null, null)
         infoClass.getMethod("setVideoLocation", String::class.java).invoke(info, location)
-        val store = loader.loadClass("butter.droid.base.utils.PlaybackResumeStore")
-        store.getMethod("save", android.content.Context::class.java, infoClass, Long::class.javaPrimitiveType)
-            .invoke(null, targetContext, info, 123456L)
-        check(targetContext.getSharedPreferences("playback_resume_positions", 0).edit().commit())
+        seedLegacyPosition(info as Parcelable, location)
         val queueFile = File(targetContext.filesDir, "download-queue.json")
         val queue = if (queueFile.isFile) JSONArray(queueFile.readText()) else JSONArray()
         check((0 until queue.length()).none { queue.optJSONObject(it)?.optString("id") == "plan1-upgrade" }) {
@@ -285,6 +289,49 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
             .put("location", location).put("path", video.absolutePath).put("sha256", digest(video)).toString())
         return verifyUpgrade()
     }
+
+    private fun legacyPositionKey(location: String): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest("location:$location".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return "position_$hash"
+    }
+
+    /** Match the reference app's legacy resume preferences without calling its obfuscated store. */
+    private fun seedLegacyPosition(info: Parcelable, location: String) {
+        val parcel = Parcel.obtain()
+        val encoded = try {
+            info.writeToParcel(parcel, 0)
+            Base64.encodeToString(parcel.marshall(), Base64.NO_WRAP)
+        } finally {
+            parcel.recycle()
+        }
+        val history = targetContext.getSharedPreferences("playback_resume_positions", 0)
+        val key = legacyPositionKey(location)
+        val existing = JSONArray(history.getString("recent_entries", "[]") ?: "[]")
+        val recents = JSONArray().put(JSONObject().put("key", key).put("position", 123456L)
+            .put("updated", System.currentTimeMillis()).put("info", encoded))
+        for (index in 0 until existing.length()) {
+            if (recents.length() >= 50) break
+            val entry = existing.optJSONObject(index) ?: continue
+            if (entry.optString("key") != key) recents.put(entry)
+        }
+        check(history.edit().putLong(key, 123456L).putString("recent_entries", recents.toString()).commit())
+    }
+
+    private fun validLegacyInfo(encoded: String, location: String): Boolean = runCatching {
+        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+        val parcel = Parcel.obtain()
+        try {
+            parcel.unmarshall(bytes, 0, bytes.size)
+            parcel.setDataPosition(0)
+            val type = targetContext.classLoader.loadClass("butter.droid.base.torrent.StreamInfo")
+            val creator = type.getField("CREATOR").get(null) as Parcelable.Creator<*>
+            val info = creator.createFromParcel(parcel)
+            type.getMethod("getVideoLocation").invoke(info) == location
+        } finally {
+            parcel.recycle()
+        }
+    }.getOrDefault(false)
 
     private fun digest(file: File): String {
         val hash = MessageDigest.getInstance("SHA-256")
@@ -302,8 +349,7 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
     private fun verifyUpgrade(): JSONObject {
         val marker = JSONObject(File(targetContext.filesDir, "plan1-upgrade-marker.json").readText())
         val location = marker.getString("location")
-        val keyHash = MessageDigest.getInstance("SHA-256").digest("location:$location".toByteArray())
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val key = legacyPositionKey(location)
         val history = targetContext.getSharedPreferences("playback_resume_positions", 0)
         val queue = JSONArray(File(targetContext.filesDir, "download-queue.json").readText())
         val item = (0 until queue.length()).mapNotNull { queue.optJSONObject(it) }
@@ -313,11 +359,90 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
             .getMethod("getPrefs", android.content.Context::class.java).invoke(null, targetContext)
             as android.content.SharedPreferences
         return JSONObject().put("sentinelPreserved", prefs.getString("plan1_benchmark_sentinel", null) == "preserve")
-            .put("positionPreserved", history.getLong("position_$keyHash", 0) == 123456L)
+            .put("positionPreserved", history.getLong(key, 0) == 123456L)
             .put("recentHistoryPreserved", JSONArray(history.getString("recent_entries", "[]"))
-                .let { entries -> (0 until entries.length()).any { entries.optJSONObject(it)?.optString("key") == "position_$keyHash" } })
+                .let { entries -> (0 until entries.length()).any { index ->
+                    val entry = entries.optJSONObject(index)
+                    entry?.optString("key") == key && entry.optLong("position") == 123456L &&
+                        validLegacyInfo(entry.optString("info"), location)
+                } })
             .put("queuePreserved", item?.optString("status") == "completed" && item.optString("filePath") == video.absolutePath)
             .put("downloadPreserved", video.isFile && digest(video) == marker.getString("sha256"))
+    }
+
+    /** Open the manifest-declared library screen so offline startup also triggers migration. */
+    private fun verifyPlan3Upgrade(): JSONObject {
+        val marker = JSONObject(File(targetContext.filesDir, "plan1-upgrade-marker.json").readText())
+        val location = marker.getString("location")
+        // This is the manifest component name, not a reflected app class.
+        val launch = Intent().setClassName(targetContext.packageName, "butter.droid.base.library.LibraryActivity")
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        runOnMainSync { targetContext.startActivity(launch) }
+        val activityResumed = upgradeActivityResumed.await(20, TimeUnit.SECONDS)
+
+        // Opening the database read-only cannot trigger the app's migration.
+        val file = targetContext.getDatabasePath("streaming-library.db")
+        val deadline = SystemClock.elapsedRealtime() + 30_000
+        var migrated = false
+        var position = false
+        var continuing = false
+        var readError: String? = null
+        while (SystemClock.elapsedRealtime() < deadline && !migrated) {
+            if (file.isFile) {
+                runCatching {
+                    SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                        val complete = db.rawQuery("SELECT 1 FROM migrations WHERE id=?", arrayOf("legacy-recents"))
+                            .use { it.moveToFirst() }
+                        if (complete) {
+                            db.rawQuery("SELECT key_json, position, continuing FROM entries WHERE profile=? AND deleted=0",
+                                arrayOf("default")).use { rows ->
+                                while (rows.moveToNext()) {
+                                    val key = runCatching { JSONObject(rows.getString(0)) }.getOrNull() ?: continue
+                                    if (key.optString("provider") == "local" && key.optString("kind") == "LOCAL" &&
+                                        key.optString("title") == location) {
+                                        position = rows.getLong(1) == 123456L
+                                        continuing = rows.getInt(2) == 1
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        complete
+                    }
+                }.onSuccess {
+                    migrated = it
+                    readError = null
+                }
+                    .onFailure { readError = it.toString() }
+            }
+            if (!migrated) SystemClock.sleep(200)
+        }
+
+        val result = verifyUpgrade()
+        result.put("legacyPositionPreserved", result.getBoolean("positionPreserved"))
+        result.put("activityResumed", activityResumed)
+        result.put("libraryDatabasePresent", file.isFile)
+        result.put("libraryMigrationCompleted", migrated)
+        result.put("positionPreserved", position)
+        result.put("continueWatchingPreserved", continuing)
+        readError?.let { result.put("libraryReadError", it) }
+        return result
+    }
+
+    /** Clear only the staged benchmark file's checkpoint in the Plan 3 store. */
+    private fun resetPlan3Fixture(location: String) {
+        val file = targetContext.getDatabasePath("streaming-library.db")
+        if (!file.isFile) return
+        val profile = targetContext.getSharedPreferences("streaming-library", 0).getString("active", "default") ?: "default"
+        val id = listOf("local", "LOCAL", location, "", "").joinToString("") { "${it.length}:$it" }
+        SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.beginTransaction()
+            try {
+                db.delete("members", "profile=? AND id=?", arrayOf(profile, id))
+                db.delete("entries", "profile=? AND id=?", arrayOf(profile, id))
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
     }
 
     private fun runSample(index: Int): JSONObject {
@@ -338,6 +463,7 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
         val positionKey = "position_" + MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         check(targetContext.getSharedPreferences("playback_resume_positions", 0).edit().remove(positionKey).commit())
+        if (local) resetPlan3Fixture(source)
         val info = if (local) infoClass.getMethod("forVideo", loader.loadClass("butter.droid.base.providers.media.models.Media"), String::class.java)
             .invoke(null, null, source) else torrentInfo(source)
         val activityClass = when {
@@ -909,6 +1035,7 @@ class BenchmarkInstrumentation : Instrumentation(), Application.ActivityLifecycl
         })
     }
     override fun onActivityResumed(activity: Activity) {
+        if (activity.packageName == targetContext.packageName) upgradeActivityResumed.countDown()
         if (activity === current[0]) resumed.countDown()
     }
     override fun onActivityDestroyed(activity: Activity) {

@@ -16,6 +16,7 @@ import butter.droid.base.subs.FormatSRT
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.utils.FileUtils
 import butter.droid.base.utils.NetworkUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.ThreadUtils
 import com.connectsdk.core.ImageInfo
 import com.connectsdk.core.MediaInfo
@@ -142,18 +143,18 @@ class BeamManager private constructor(context: Context) : ConnectableDeviceListe
     }
 
     fun stopVideo(): Boolean {
-        val current = session ?: return false
-        if (!connected) return false
-        current.close(null)
+        val current = session
+        if (connected) current?.close(null)
         session = null
         streamInfo = null
-        return true
+        return current != null
     }
 
     @JvmOverloads fun playVideo(info: StreamInfo?, listener: MediaPlayer.LaunchListener? = null) {
         val target = device
+        val profile = LibraryStore.activeProfileId(app)
         val location = info?.getVideoLocation()?.takeIf { it.isNotBlank() }
-        if (!connected || target == null || info == null || location == null) {
+        if (!connected || target == null || info == null || location == null || !LibraryStore.allows(app, info.getMedia(), profile)) {
             listener?.onError(ServiceCommandError.getError(503))
             return
         }
@@ -173,7 +174,8 @@ class BeamManager private constructor(context: Context) : ConnectableDeviceListe
         worker.execute {
             val subtitles = prepareSubtitles(info, target, url)
             ThreadUtils.runOnUiThread {
-                if (device !== target || !connected || streamInfo !== info) {
+                if (device !== target || !connected || streamInfo !== info || LibraryStore.activeProfileId(app) != profile ||
+                    !LibraryStore.allows(app, info.getMedia(), profile)) {
                     listener?.onError(ServiceCommandError.getError(503))
                     return@runOnUiThread
                 }
@@ -192,6 +194,11 @@ class BeamManager private constructor(context: Context) : ConnectableDeviceListe
                 }
                 player.playMedia(media.build(), false, object : MediaPlayer.LaunchListener {
                     override fun onSuccess(result: MediaPlayer.MediaLaunchObject) {
+                        if (LibraryStore.activeProfileId(app) != profile || streamInfo !== info) {
+                            result.launchSession?.close(null)
+                            listener?.onError(ServiceCommandError.getError(503))
+                            return
+                        }
                         session = result.launchSession
                         listener?.onSuccess(result)
                     }
@@ -302,6 +309,11 @@ class BeamManager private constructor(context: Context) : ConnectableDeviceListe
     companion object {
         private val SAFE_NAME = Regex("[A-Za-z0-9._-]{1,128}")
         private var instance: BeamManager? = null
+
+        /** Stop an existing cast when its owning profile changes. */
+        @JvmStatic fun invalidateProfile() = ThreadUtils.runOnUiThread {
+            synchronized(Companion) { instance }?.stopVideo()
+        }
 
         @JvmStatic @Synchronized fun getInstance(context: Context): BeamManager =
             (instance ?: BeamManager(context).also { instance = it }).also { it.updateUiContext(context) }

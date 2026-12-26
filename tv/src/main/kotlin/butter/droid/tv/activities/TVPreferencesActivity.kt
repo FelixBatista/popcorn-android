@@ -12,6 +12,7 @@ import butter.droid.tv.fragments.TVPreferencesFragment
 
 @Suppress("DEPRECATION")
 class TVPreferencesActivity : TVBaseActivity() {
+    override val needsTorrentService: Boolean get() = false
     override fun onCreate(savedInstanceState: Bundle?) {
         TVButterApplication.getAppContext().component.inject(this)
         super.onCreate(savedInstanceState)

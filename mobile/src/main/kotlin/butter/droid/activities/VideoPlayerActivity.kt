@@ -16,7 +16,10 @@ import butter.droid.MobileButterApplication
 import butter.droid.R
 import butter.droid.activities.base.ButterBaseActivity
 import butter.droid.base.fragments.BaseVideoPlayerFragment
+import butter.droid.base.pairing.PairingRuntime
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.torrent.TorrentService
 import butter.droid.fragments.VideoPlayerFragment
 import org.videolan.libvlc.util.AndroidUtil
@@ -27,6 +30,7 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
     private var fragment: VideoPlayerFragment? = null
     private var streamInfo: StreamInfo? = null
     private var resumePosition: Long? = 0
+    private var restoredPaused: Boolean? = null
     private var torrentReleased = false
     private var mediaSession: MediaSession? = null
     private var lastState = -1
@@ -56,6 +60,13 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
             resumePosition = intent.extras?.getLong("position", -1) ?: resumePosition
         }
         val info = streamInfo ?: return finish()
+        if (!LibraryStore.allows(this, info.getMedia())) return finish()
+        if (savedInstanceState != null &&
+            savedInstanceState.getString(STATE_PROFILE) == LibraryStore.activeProfileId(this) &&
+            savedInstanceState.getString(STATE_MEDIA) == LibraryStore.key(info).storageId) {
+            resumePosition = savedInstanceState.getLong(STATE_POSITION)
+            restoredPaused = savedInstanceState.getBoolean(STATE_PAUSED)
+        }
         val player = fragment ?: return finish()
         activePlayer = WeakReference(this)
         createMediaSession(info.getTitle() ?: getString(R.string.the_video))
@@ -110,20 +121,44 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
 
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+            fragment?.setPlaybackInPictureInPicture(true)
+            fragment?.setPictureInPictureMode(true)
+        }
         if (mService?.checkStopped() == true) finish()
+    }
+
+    override fun onPause() {
+        if (isFinishing) releaseTorrentOwnership()
+        super.onPause()
     }
 
     @Suppress("DEPRECATION")
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) fragment?.setPictureInPictureMode(inPictureInPictureMode)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            fragment?.setPlaybackInPictureInPicture(inPictureInPictureMode)
+            fragment?.setPictureInPictureMode(inPictureInPictureMode)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        val info = streamInfo
+        val continuation = fragment?.playbackContinuation()
+        if (info != null && continuation != null) {
+            outState.putString(STATE_PROFILE, LibraryStore.activeProfileId(this))
+            outState.putString(STATE_MEDIA, LibraryStore.key(info).storageId)
+            outState.putLong(STATE_POSITION, continuation.first)
+            outState.putBoolean(STATE_PAUSED, !continuation.second)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
         if (activePlayer.get() === this) activePlayer = WeakReference(null)
         mediaSession?.apply { isActive = false; release() }
         mediaSession = null
-        releaseTorrentOwnership()
+        if (!isChangingConfigurations) releaseTorrentOwnership()
         super.onDestroy()
     }
 
@@ -160,7 +195,12 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
     }
 
     override fun getResumePosition(): Long? = resumePosition
+    override fun getStartPaused(): Boolean = intent.getBooleanExtra(PairingRuntime.HANDOFF_PAUSED, false)
+    override fun getRestoredPlaybackPaused(): Boolean? = restoredPaused
+    override fun hasExplicitStartPosition(): Boolean = restoredPaused != null || intent.hasExtra(PairingRuntime.HANDOFF_PAUSED)
     override fun getInfo(): StreamInfo? = streamInfo
+    @Suppress("DEPRECATION")
+    override fun getShow(): Show? = intent.getParcelableExtra(StreamLoadingActivity.EXTRA_SHOW)
     override fun getService(): TorrentService? = mService
 
     override fun onTorrentServiceDisconnected() {
@@ -180,8 +220,22 @@ class VideoPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callba
 
     companion object {
         const val INFO = "stream_info"
+        private const val STATE_PROFILE = "playback.profile"
+        private const val STATE_MEDIA = "playback.media"
+        private const val STATE_POSITION = "playback.position"
+        private const val STATE_PAUSED = "playback.paused"
         private const val MEDIA_SESSION_UPDATE_INTERVAL_MS = 1000L
         private var activePlayer = WeakReference<VideoPlayerActivity>(null)
+
+        @JvmStatic @JvmOverloads fun startEpisode(context: Context, info: StreamInfo, show: Show?, resumePosition: Long,
+                                                  paused: Boolean? = null): Intent =
+            Intent(context, VideoPlayerActivity::class.java).apply {
+                putExtra(INFO, info)
+                putExtra(BaseVideoPlayerFragment.RESUME_POSITION, resumePosition)
+                paused?.let { putExtra(PairingRuntime.HANDOFF_PAUSED, it) }
+                putExtra(StreamLoadingActivity.EXTRA_SHOW, show?.forPlayback())
+                context.startActivity(this)
+            }
 
         @JvmStatic @JvmOverloads fun startActivity(context: Context, info: StreamInfo, resumePosition: Long = 0): Intent =
             Intent(context, VideoPlayerActivity::class.java).apply {

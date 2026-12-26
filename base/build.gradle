@@ -9,6 +9,7 @@ android {
     compileSdk = rootProject.ext.compileSdk
     buildFeatures { buildConfig = true; aidl = true }
     defaultConfig {
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         minSdk = rootProject.ext.minSdk
         targetSdk = rootProject.ext.targetSdk
         buildConfigField 'Integer', 'BUILD_NUMBER', '1'
@@ -54,6 +55,8 @@ dependencies {
     kapt "org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.21"
     compileOnly "javax.annotation:javax.annotation-api:${rootProject.ext.javaxAnnotationVersion}"
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

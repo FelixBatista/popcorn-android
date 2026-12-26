@@ -17,6 +17,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import butter.droid.R
+import butter.droid.base.utils.StreamRecommendations
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.PrefUtils
@@ -98,12 +99,15 @@ class StreamPicker(
         val filter = quality.selectedItem as? String
         val all = context.getString(R.string.stream_quality_all)
         val maxBytes = if (size.progress == 0) Long.MAX_VALUE else size.progress * 1024L * 1024 * 1024
-        val visible = choices.filter {
+        val matching = choices.filter {
             val label = it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key
             (filter == null || filter == all || filter == label) &&
                 (it.torrent.sizeBytes == 0L || it.torrent.sizeBytes <= maxBytes)
         }.sortedWith(compareByDescending<Choice> { it.torrent.seeds ?: 0 }.thenByDescending { it.torrent.sizeBytes })
-        if (selected !in visible) selected = visible.firstOrNull()
+        val label: (Choice) -> String = { it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key }
+        val visible = StreamRecommendations.order(context, matching, { it.torrent }, label)
+        val recommendation = StreamRecommendations.recommended(context, matching, { it.torrent }, label)
+        if (selected !in visible) selected = recommendation
         play.isEnabled = selected != null
         play.alpha = if (selected == null) 0.45f else 1f
         onSelection(selected)
@@ -132,7 +136,8 @@ class StreamPicker(
                 maxLines = 3
             })
             details.addView(TextView(context).apply {
-                text = metadata(torrent)
+                text = if (choice == recommendation) context.getString(R.string.plan3_recommended) + " · " + metadata(torrent)
+                    else metadata(torrent)
                 setTextColor(color(R.color.secondary_text_color))
                 textSize = 12f
                 maxLines = 1

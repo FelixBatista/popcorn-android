@@ -21,10 +21,12 @@ import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.subs.SubtitleDownloader
 import butter.droid.base.subs.TimedTextObject
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.torrent.TorrentService
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.ThreadUtils
+import butter.droid.base.utils.SourceSwitch
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstreamserver.TorrentServerListener
@@ -42,6 +44,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     @JvmField protected var mPlayerStarted = false
     @JvmField protected var mStreamInfo: StreamInfo? = null
     private val playbackStart = PlaybackStartGate()
+    private var profileId: String? = null
     private val main = Handler(Looper.getMainLooper())
     private val subtitleTimeout = Runnable {
         playbackStart.subtitlesFinished()
@@ -54,6 +57,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     private var availableStorageBytes: Long? = null
     private var waitMessage: String? = null
     private var retryDialog: AlertDialog? = null
+    private var restoringSource = false
     private val monitorInitialWait = object : Runnable {
         override fun run() {
             if (!isAdded || !isResumed || mPlayerStarted || playbackStart.getLocation() != null) return
@@ -82,8 +86,10 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
                                 service?.retryStreaming()
                                 if (service?.isStreaming() != true) startStream()
                             }.setNegativeButton(R.string.initial_wait_back) { _, _ ->
-                                cancelStream()
-                                host.finish()
+                                if (!restorePreviousSource()) {
+                                    cancelStream()
+                                    host.finish()
+                                }
                             }.setOnDismissListener { retryDialog = null }.show()
                     }
                 }
@@ -120,6 +126,11 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
             activity?.finish()
             return
         }
+        if (!LibraryStore.allows(requireContext(), mStreamInfo?.getMedia())) {
+            activity?.finish()
+            return
+        }
+        profileId = LibraryStore.activeProfileId(requireContext())
         loadSubtitles()
     }
 
@@ -166,6 +177,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     }
 
     private fun startPlayer() {
+        if (!isCurrentProfileAllowed()) { activity?.finish(); return }
         val location = playbackStart.getLocation() ?: return
         val currentService = service ?: return
         if (mPlayerStarted || !isAdded) return
@@ -183,6 +195,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
+        if (!isCurrentProfileAllowed()) { activity?.finish(); return }
         if (mPlayerStarted && !mPlayingExternal) {
             activity?.onBackPressed()
             return
@@ -205,9 +218,13 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     private fun startStream() {
         val current = service ?: return
         val info = mStreamInfo ?: return
+        val host = context ?: return
+        if (!SourceSwitch.valid(host, activity?.intent ?: return)) { activity?.finish(); return }
+        if (!isCurrentProfileAllowed()) return
         val url = info.getTorrentUrl()
         val file = info.getTorrentFile().orEmpty()
         if (url.isNullOrEmpty()) {
+            if (restorePreviousSource()) return
             setState(State.ERROR, getString(R.string.torrent_failed))
             return
         }
@@ -220,12 +237,29 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         current.streamTorrent(url, file)
     }
 
+    protected fun isCurrentProfileAllowed(): Boolean {
+        val host = context ?: return false
+        val info = mStreamInfo ?: return false
+        return profileId != null && profileId == LibraryStore.activeProfileId(host) && LibraryStore.allows(host, info.getMedia())
+    }
+
     fun cancelStream() { service?.stopStreaming() }
+
+    fun restorePreviousSource(): Boolean {
+        val host = activity ?: return false
+        val info = mStreamInfo ?: return false
+        if (!SourceSwitch.hasPrevious(host.intent)) return false
+        if (restoringSource) return true
+        restoringSource = true
+        stopInitialWait()
+        return SourceSwitch.restore(host, info) { cancelStream() }
+    }
 
     override fun onStreamStarted(torrent: Torrent) = setState(State.BUFFERING)
     override fun onStreamError(torrent: Torrent?, error: Exception) {
         ThreadUtils.runOnUiThread {
             if (!isAdded || activity == null || activity?.isFinishing == true) return@runOnUiThread
+            if (restorePreviousSource()) return@runOnUiThread
             stopInitialWait()
             val message = when (error.message) {
                 "Write error" -> R.string.error_files
@@ -250,6 +284,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
 
     private fun handleServerReady(url: String?) {
         if (url.isNullOrEmpty()) {
+            if (restorePreviousSource()) return
             setState(State.ERROR, if (isAdded) getString(R.string.unknown_error) else null)
             return
         }
@@ -273,8 +308,20 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     }
 
     private fun loadSubtitles() {
-        val media = mStreamInfo?.getMedia() ?: return
+        val info = mStreamInfo ?: return
+        val media = info.getMedia() ?: return
+        val language = info.getSubtitleLanguage()
+        val preferred = PrefUtils.get(requireActivity(), Prefs.SUBTITLE_DEFAULT, "en")
+        if (language == SubsProvider.SUBTITLE_LANGUAGE_NONE ||
+            (language == null && preferred == SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
+            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+            return
+        }
         val provider = providerManager.currentSubsProvider ?: return
+        if (!provider.isAvailable()) {
+            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+            return
+        }
         when (media) {
             is Episode -> provider.getList(media, this)
             is Movie -> provider.getList(media, this)

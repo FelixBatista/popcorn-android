@@ -136,6 +136,12 @@
 
         <Button
             style="@style/Theme.Butter.DetailButton"
+            android:id="@+id/similar_titles"
+            android:layout_marginEnd="@dimen/detail_button_margin"
+            android:text="@string/plan3_similar" />
+
+        <Button
+            style="@style/Theme.Butter.DetailButton"
             android:visibility="gone"
             android:id="@+id/watch_trailer"
             android:text="@string/watch_trailer"  />

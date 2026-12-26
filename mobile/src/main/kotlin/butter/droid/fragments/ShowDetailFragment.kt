@@ -65,6 +65,9 @@ class ShowDetailFragment : BaseDetailFragment() {
         tablet = cover != null
         val pages = ArrayList<Fragment>()
         if (cover != null) {
+            root.findViewById<View>(R.id.similar_titles).setOnClickListener {
+                butter.droid.activities.SearchActivity.startSimilar(requireContext(), current)
+            }
             root.findViewById<TextView>(R.id.title).text = current.title
             val rating = root.findViewById<RatingBar>(R.id.rating)
             rating.progress = current.rating?.toDoubleOrNull()?.toInt()?.coerceIn(0, rating.max) ?: 0

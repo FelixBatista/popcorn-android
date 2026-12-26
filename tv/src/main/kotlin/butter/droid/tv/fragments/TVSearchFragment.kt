@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-
 package butter.droid.tv.fragments
 
 import android.os.Bundle
@@ -14,17 +13,19 @@ import androidx.leanback.widget.ObjectAdapter
 import androidx.leanback.widget.OnItemViewClickedListener
 import androidx.leanback.widget.OnItemViewSelectedListener
 import butter.droid.base.manager.provider.ProviderManager
-import butter.droid.base.providers.media.MediaProvider
+import butter.droid.base.providers.media.AndroidCatalogDiscovery
 import butter.droid.base.providers.media.models.Media
-import butter.droid.base.utils.ThreadUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVMediaDetailActivity
+import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.presenters.MediaCardPresenter
 import butter.droid.tv.utils.BackgroundUpdater
+import org.popcorntime.shared.DiscoveryFilter
 import javax.inject.Inject
 
-/** Debounced catalog search that discards responses for older queries. */
+/** Leanback search keeps only the latest request and preserves partial results. */
 @Suppress("DEPRECATION")
 class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     @Inject lateinit var providerManager: ProviderManager
@@ -33,10 +34,24 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     private var background: BackgroundUpdater? = null
     private var pending: Runnable? = null
     private var generation = 0
+    private var query = ""
+    private var filter = DiscoveryFilter()
+    private var similar: Media? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TVButterApplication.getAppContext().component.inject(this)
+        filter = DiscoveryFilter(savedInstanceState?.getString("genre"), savedInstanceState?.getString("year"),
+            savedInstanceState?.getString("certification"))
+        @Suppress("DEPRECATION")
+        similar = activity?.intent?.getParcelableExtra(TVSearchActivity.EXTRA_SIMILAR)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("genre", filter.genre)
+        outState.putString("year", filter.year)
+        outState.putString("certification", filter.certification)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
@@ -47,78 +62,67 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         setSearchResultProvider(this)
         setOnItemViewClickedListener(OnItemViewClickedListener { _, item, _, _ ->
             val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return@OnItemViewClickedListener
-            activity?.let { TVMediaDetailActivity.startActivity(it, media) }
+            val profile = LibraryStore.activeProfileId(host)
+            if (LibraryStore.allows(host, media, profile)) TVMediaDetailActivity.startActivity(host, media)
         })
         setOnItemViewSelectedListener(OnItemViewSelectedListener { _, item, _, _ ->
             val media = (item as? MediaCardPresenter.MediaCardItem)?.media ?: return@OnItemViewSelectedListener
             background?.updateBackgroundAsync(media.headerImage)
         })
+        schedule(0)
     }
 
     override fun getResultsAdapter(): ObjectAdapter? = rows
 
     override fun onQueryTextChange(newQuery: String): Boolean {
-        schedule(newQuery, if (newQuery.trim().length >= 4) DELAY else null)
+        query = newQuery.trim()
+        schedule(300)
         return true
     }
 
     override fun onQueryTextSubmit(query: String): Boolean {
-        schedule(query, if (query.isBlank()) null else 0)
+        this.query = query.trim()
+        schedule(0)
         return true
     }
 
-    private fun schedule(query: String, delay: Long?) {
-        generation++
-        val token = generation
-        pending?.let(handler::removeCallbacks)
-        pending = null
-        rows?.clear()
-        if (delay == null || rows == null) return
-        val task = Runnable { if (token == generation) load(query.trim(), token) }
-        pending = task
-        handler.postDelayed(task, delay)
+    fun applyFilter(value: DiscoveryFilter) {
+        filter = value
+        schedule(0)
     }
 
-    private fun load(query: String, token: Int) {
+    fun currentFilter() = filter
+
+    private fun schedule(delay: Long) {
+        val token = ++generation
+        pending?.let(handler::removeCallbacks)
+        rows?.clear()
         val target = rows ?: return
         val host = activity ?: return
-        val loadingItems = ArrayObjectAdapter(MediaCardPresenter(host)).apply {
-            add(MediaCardPresenter.MediaCardItem(true))
-        }
-        val loading = ListRow(HeaderItem(0, getString(R.string.search_results)), loadingItems)
-        target.add(loading)
-        val types = listOf(ProviderManager.PROVIDER_TYPE_SHOW, ProviderManager.PROVIDER_TYPE_MOVIE)
-            .mapNotNull { type -> providerManager.getMediaProvider(type)?.let { type to it } }
-        if (types.isEmpty()) { target.remove(loading); return }
-        var remaining = types.size
-        val results = mutableMapOf<Int, List<Media>>()
-        types.forEach { (type, provider) ->
-            val filters = MediaProvider.Filters().apply { keywords = query; page = 1 }
-            provider.getList(filters, object : MediaProvider.Callback {
-                override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) =
-                    finish(type, items.orEmpty())
-                override fun onFailure(e: Exception?) = finish(type, emptyList())
-
-                private fun finish(type: Int, items: List<Media>) = ThreadUtils.runOnUiThread {
-                    if (generation != token || rows !== target || !isAdded) return@runOnUiThread
-                    results[type] = items.toList()
-                    remaining--
-                    if (remaining == 0) {
-                        target.remove(loading)
-                        types.forEach { (resultType, _) ->
-                            val media = results[resultType].orEmpty()
-                            if (media.isNotEmpty()) {
-                                val label = if (resultType == ProviderManager.PROVIDER_TYPE_SHOW)
-                                    R.string.show_results else R.string.movie_results
-                                val cards = ArrayObjectAdapter(MediaCardPresenter(host))
-                                cards.addAll(0, MediaCardPresenter.convertMediaToOverview(media))
-                                target.add(ListRow(HeaderItem(resultType.toLong(), getString(label)), cards))
-                            }
-                        }
+        val profile = LibraryStore.activeProfileId(host)
+        val task = Runnable {
+            if (token != generation) return@Runnable
+            val loadingItems = ArrayObjectAdapter(MediaCardPresenter(host)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
+            val loading = ListRow(HeaderItem(0, getString(R.string.search_results)), loadingItems)
+            target.add(loading)
+            AndroidCatalogDiscovery.query(host, providerManager, if (similar == null) query else "", filter, profile) { results, _ ->
+                if (token != generation || rows !== target || !isAdded || profile != LibraryStore.activeProfileId(host)) return@query
+                target.remove(loading)
+                val displayed = similar?.let { AndroidCatalogDiscovery.similar(host, it, profile) } ?: results
+                if (displayed.isNotEmpty()) {
+                    val cards = ArrayObjectAdapter(MediaCardPresenter(host))
+                    cards.addAll(0, MediaCardPresenter.convertMediaToOverview(displayed))
+                    val title = when {
+                        similar != null -> R.string.plan3_similar
+                        query.isBlank() -> R.string.plan3_discover
+                        else -> R.string.search_results
                     }
+                    target.add(ListRow(HeaderItem(1, getString(title)), cards))
                 }
-            })
+            }
         }
+        pending = task
+        handler.postDelayed(task, delay)
     }
 
     override fun onDestroyView() {
@@ -130,6 +134,4 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         rows = null
         super.onDestroyView()
     }
-
-    companion object { private const val DELAY = 300L }
 }

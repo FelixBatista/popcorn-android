@@ -5,6 +5,7 @@ package butter.droid.base.content.preferences
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
@@ -30,13 +31,14 @@ object DefaultPlayer {
         val manager = ButterApplication.getAppContext().packageManager
         val intents = listOf(
             Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///path/video.mp4"), "video/*"),
-            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("/path/video.mp4"), "video/mp4"),
+            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://video/video.mp4"), "video/mp4"),
+            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("http://127.0.0.1/video.mp4"), "video/mp4"),
         )
         return buildMap {
             intents.forEach { intent ->
-                manager.queryIntentActivities(intent, 0).forEach { info ->
+                manager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).forEach { info ->
                     val activity = info.activityInfo ?: return@forEach
-                    put(activity.name + DELIMITER + activity.packageName, activity.applicationInfo.loadLabel(manager).toString())
+                    put(activity.name + DELIMITER + activity.packageName, info.loadLabel(manager).toString())
                 }
             }
         }
@@ -44,13 +46,13 @@ object DefaultPlayer {
 
     @JvmStatic fun set(playerName: String, playerData: String) {
         val context = ButterApplication.getAppContext()
+        val editor = PrefUtils.getPrefs(context).edit()
         if (playerName.isEmpty() || playerData.isEmpty()) {
-            PrefUtils.remove(context, Prefs.DEFAULT_PLAYER)
-            PrefUtils.remove(context, Prefs.DEFAULT_PLAYER_NAME)
+            editor.remove(Prefs.DEFAULT_PLAYER).remove(Prefs.DEFAULT_PLAYER_NAME)
         } else {
-            PrefUtils.save(context, Prefs.DEFAULT_PLAYER_NAME, playerName)
-            PrefUtils.save(context, Prefs.DEFAULT_PLAYER, playerData)
+            editor.putString(Prefs.DEFAULT_PLAYER_NAME, playerName).putString(Prefs.DEFAULT_PLAYER, playerData)
         }
+        editor.apply()
     }
 
     @JvmStatic fun hasExternalDisplay(context: Context?): Boolean {

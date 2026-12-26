@@ -5,6 +5,7 @@ package butter.droid.base.content.preferences
 import android.content.Context
 import android.content.SharedPreferences
 import butter.droid.base.BuildConfig
+import butter.droid.base.utils.LibraryStore
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Stores the HTTPS catalog and stream resolver endpoints chosen by the user. */
@@ -23,6 +24,7 @@ object ServiceEndpoints {
     @JvmStatic fun anime(context: Context): String = preferences(context).getString(ANIME, "") ?: ""
 
     @JvmStatic fun save(context: Context, catalog: String?, streams: String?, anime: String?, subtitleKey: String?) {
+        if (LibraryStore.activeProfile(context).child) return
         preferences(context).edit().putString(CATALOG, catalog).putString(STREAMS, streams)
             .putString(ANIME, anime).putString(SUBTITLE_KEY, subtitleKey).apply()
     }

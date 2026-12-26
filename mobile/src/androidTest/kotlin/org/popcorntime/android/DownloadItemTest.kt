@@ -40,6 +40,20 @@ class DownloadItemTest {
         assertEquals("https://example.invalid/sub.srt", recovered.subtitles?.get("pt"))
         assertEquals("http://127.0.0.1/video", playback.getVideoLocation())
     }
+    @Test fun preservesAutomaticProfileAndCertification() {
+        val episode = Episode().apply {
+            videoId = "episode-2"; imdbId = "show-1"; title = "Episode"; ageRating = "TV-PG"
+        }
+        val torrent = Media.Torrent("magnet:?xt=test", "video.mp4", 1, 2, "hash", "video", "720p", "local", 123L)
+        val item = DownloadItem.fromStreamInfo(StreamInfo(episode, "magnet:?xt=test", null, "720p"), torrent)
+        item.assignProfile("child", automatic = true)
+        val restored = DownloadItem.fromJson(JSONObject(item.toJson().toString()))
+        assertEquals("child", restored.getProfileId())
+        assertTrue(restored.isAutomatic())
+        assertEquals(item.getId(), restored.getId())
+        assertEquals("TV-PG", restored.toStreamInfo(null).getMedia()?.ageRating)
+    }
+
     @Test fun defaultsOlderQueueRecords() {
         val item = DownloadItem.fromJson(JSONObject())
         assertEquals(DownloadItem.QUEUED, item.getStatus())

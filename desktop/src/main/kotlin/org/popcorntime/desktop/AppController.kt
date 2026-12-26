@@ -2,20 +2,56 @@ package org.popcorntime.desktop
 
 import kotlinx.coroutines.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.popcorntime.shared.*
 import org.popcorntime.torrent.DesktopTorrent
 import java.io.File
 import java.net.URI
+import java.net.NetworkInterface
+import java.security.MessageDigest
+import java.awt.Toolkit
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JFileChooser
 
-enum class Screen { CATALOG, DETAILS, STREAMS, PLAYER, DOWNLOADS, OPEN, SETTINGS }
+enum class Screen { CATALOG, DETAILS, STREAMS, PLAYER, DOWNLOADS, LIBRARY, PROFILES, DISCOVERY, OPEN, SETTINGS }
+
+private data class PlaybackTarget(
+    val profile: String,
+    val title: CatalogTitle,
+    val videoId: String,
+    val key: LibraryKey,
+    val localPath: String?,
+    val localSource: String? = null,
+)
 
 /** UI state is confined to the Swing dispatcher. Blocking network and torrent work runs on IO. */
 class AppController(private val store: AppStore) {
+    val library = DesktopLibrary(store)
+    var libraryRevision by mutableStateOf(0); private set
+    var searchFilter by mutableStateOf(DiscoveryFilter()); private set
+    private val catalogIndex = linkedMapOf<String, CatalogTitle>()
+    val recommendations = mutableStateListOf<CatalogTitle>()
+    val visibleDownloads: List<Download> get() = downloads.filter { it.profileId == library.activeId }
+    private var target: PlaybackTarget? = null
+    private var sleepJob: Job? = null
+    private var nextJob: Job? = null
+    private var prefetchJob: Job? = null
+    var switchingSource by mutableStateOf(false); private set
+    val switchSources = mutableStateListOf<StreamSource>()
+    private var currentSource: StreamSource? = null
+    private var switchBackup: (() -> Unit)? = null
+    private val manualTracks = mutableSetOf<String>()
+    var nextCountdown by mutableStateOf<Int?>(null); private set
+    var autoplay by mutableStateOf(store.setting("autoplay", "true") == "true"); private set
+    var smartDownloads by mutableStateOf(store.setting("smartDownloads", "false") == "true"); private set
+    private var previewFile: File? = null
+    private val thumbnails = DesktopThumbnails()
+    private var previewJob: Job? = null
+    var previewImage by mutableStateOf<ImageBitmap?>(null); private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     var screen by mutableStateOf(Screen.CATALOG); private set
     var type by mutableStateOf(TitleType.MOVIE); private set
@@ -47,15 +83,32 @@ class AppController(private val store: AppStore) {
     private var lastDownloadSave = 0L
     private var playbackGeneration = 0L
     private var playerReturn = Screen.CATALOG
+    private var discoveryOrigin = Screen.CATALOG
+    private var detailsOrigin = Screen.CATALOG
+    private var streamOrigin = Screen.DETAILS
     private var activeDownload: String? = null
     private var queueGeneration = 0L
     private var closing = false
 
-    private fun repository() = CatalogRepository(catalogUrl, streamsUrl)
+    private var repoKey = ""
+    private var repo: CatalogRepository? = null
+    private fun repository(): CatalogRepository {
+        val key = catalogUrl + "|" + streamsUrl
+        if (key != repoKey || repo == null) {
+            repoKey = key
+            repo = CatalogRepository(catalogUrl, streamsUrl)
+        }
+        return repo!!
+    }
     private fun message(e: Throwable) = e.message ?: e.javaClass.simpleName
     private fun clearMessage() { error = null; notice = null }
 
-    fun initialize() { loadCatalog(); scheduleDownload() }
+    fun initialize() {
+        rememberCatalog(library.entries().map { it.title })
+        updateRecommendations()
+        loadCatalog()
+        scheduleDownload()
+    }
 
     fun changeType(value: TitleType) {
         if (type == value) return
@@ -66,6 +119,121 @@ class AppController(private val store: AppStore) {
     fun search(value: String) {
         query = value
         loadCatalog(debounce = true)
+    }
+
+    fun filterSearch(value: DiscoveryFilter) {
+        searchFilter = value
+        loadCatalog()
+    }
+
+    private fun CatalogTitle.record() = DiscoveryRecord(id, title, genres, cast, directors, year, certification)
+
+    private fun rememberCatalog(items: List<CatalogTitle>) {
+        items.forEach { title ->
+            val old = catalogIndex[title.id]
+            catalogIndex[title.id] = if (old == null) title else title.copy(
+                genres = title.genres.ifEmpty { old.genres }, cast = title.cast.ifEmpty { old.cast },
+                directors = title.directors.ifEmpty { old.directors },
+                certification = title.certification.ifEmpty { old.certification },
+                durationMs = title.durationMs ?: old.durationMs)
+        }
+    }
+
+    private fun updateRecommendations() {
+        val watched = library.entries().filter { it.record.watchedAt > 0 }.map { it.title.id }.toSet()
+        val byId = catalogIndex.toMap()
+        recommendations.clear()
+        recommendations.addAll(CatalogDiscovery.recommend(byId.values.map { it.record() }, watched)
+            .mapNotNull { byId[it.id] }.filter(library::allows).take(12))
+    }
+
+    fun showSimilar(title: CatalogTitle) {
+        discoveryOrigin = screen
+        navigate(Screen.DISCOVERY)
+        selected = title
+        val byId = catalogIndex.toMap()
+        val result = CatalogDiscovery.recommend(byId.values.map { it.record() }, setOf(title.id))
+        titles.clear()
+        titles.addAll(result.mapNotNull { byId[it.id] }.filter(library::allows))
+    }
+
+    fun updateLibrary() {
+        libraryRevision++
+        flushState()
+        updateRecommendations()
+    }
+
+    fun mark(title: CatalogTitle, favorite: Boolean? = null, later: Boolean? = null) {
+        library.mark(title, favorite, later)
+        updateLibrary()
+    }
+
+    fun removeFromContinue(key: LibraryKey) { library.removeFromContinue(key); updateLibrary() }
+    fun clearHistory() { library.clearHistory(); updateLibrary() }
+    fun createCollection(name: String) { library.createCollection(name); updateLibrary() }
+    fun addCollection(name: String, entry: DesktopLibraryEntry) {
+        library.addToCollection(name, entry.record.key)
+        updateLibrary()
+    }
+    fun collectTitle(name: String, title: CatalogTitle) {
+        library.mark(title)
+        val entry = library.entries().firstOrNull { it.title.id == title.id &&
+            it.record.key.kind in setOf(LibraryKind.MOVIE, LibraryKind.SERIES) } ?: return
+        addCollection(name, entry)
+    }
+
+    fun suggestions(): List<String> = if (query.isBlank()) emptyList() else
+        CatalogDiscovery.search(catalogIndex.values.filter(library::allows).map { it.record() }, query, searchFilter)
+            .map { it.title }.distinct().take(6)
+
+    fun switchProfile(id: String, pin: CharArray) {
+        if (id == library.activeId) return
+        if (!library.switchProfile(id, pin)) { error = "PIN inválido."; return }
+        request?.cancel()
+        if (screen == Screen.PLAYER) stopPlayback()
+        activeDownload?.let(::pauseDownload)
+        libraryRevision++
+        flushState()
+        titles.clear()
+        recommendations.clear()
+        rememberCatalog(library.entries().map { it.title })
+        updateRecommendations()
+        streams.clear()
+        selected = null
+        navigate(Screen.LIBRARY)
+    }
+
+    fun createProfile(name: String, child: Boolean, rating: Int?, pin: CharArray): Boolean {
+        val created = library.createProfile(name, child, rating, pin)
+        if (created) updateLibrary() else error = "Verifique o nome e o PIN."
+        return created
+    }
+
+    fun setPin(pin: CharArray, oldPin: CharArray = charArrayOf()): Boolean {
+        val result = library.setPin(pin, oldPin)
+        if (result) updateLibrary() else error = "Use um PIN numérico de 4 a 12 dígitos."
+        return result
+    }
+
+    fun deleteProfile(id: String, pin: CharArray) {
+        if (library.deleteProfile(id, pin)) {
+            downloads.removeAll { it.profileId == id }
+            persistDownloads()
+            updateLibrary()
+        } else error = "Não foi possível excluir o perfil."
+    }
+
+    fun updateAutoplay(value: Boolean) {
+        autoplay = value
+        store.setSetting("autoplay", value.toString())
+        flushState()
+    }
+
+    fun updateSmartDownloads(value: Boolean) {
+        smartDownloads = value
+        store.setSetting("smartDownloads", value.toString())
+        flushState()
+        if (value) scheduleDownload()
     }
 
     fun loadCatalog(next: Boolean = false, debounce: Boolean = false) {
@@ -79,11 +247,19 @@ class AppController(private val store: AppStore) {
         request = scope.launch {
             try {
                 if (debounce) delay(350)
-                val result = repository().catalog(currentType, currentQuery, wantedPage)
-                if (next) titles.addAll(result.filterNot { item -> titles.any { it.id == item.id } })
-                else { titles.clear(); titles.addAll(result) }
+                val result = repository().discovery(currentType, currentQuery, wantedPage,
+                    enrich = currentQuery.isNotBlank())
+                rememberCatalog(result)
+                val filtered = if (currentQuery.isBlank() && searchFilter == DiscoveryFilter()) result else {
+                    val candidates = catalogIndex.values.filter { it.type == currentType }.associateBy { it.id }
+                    CatalogDiscovery.search(candidates.values.map { it.record() }, currentQuery, searchFilter)
+                        .mapNotNull { candidates[it.id] }
+                }.filter(library::allows)
+                if (next) titles.addAll(filtered.filterNot { item -> titles.any { it.id == item.id } })
+                else { titles.clear(); titles.addAll(filtered) }
+                updateRecommendations()
                 page = wantedPage
-                if (result.isEmpty()) notice = "Nenhum título encontrado."
+                if (filtered.isEmpty()) notice = "Nenhum título encontrado."
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = message(e) }
             finally { if (isActive) busy = false }
@@ -91,13 +267,22 @@ class AppController(private val store: AppStore) {
     }
 
     fun details(title: CatalogTitle) {
+        if (screen != Screen.DETAILS) detailsOrigin = screen
         request?.cancel()
         selected = title
         screen = Screen.DETAILS
         clearMessage()
         busy = true
         request = scope.launch {
-            try { selected = repository().details(title) }
+            try {
+                val detail = repository().details(title)
+                rememberCatalog(listOf(detail))
+                if (library.allows(detail)) selected = detail else {
+                    selected = null
+                    error = "Título restrito neste perfil."
+                    screen = Screen.CATALOG
+                }
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = message(e) }
             finally { if (isActive) busy = false }
@@ -106,7 +291,9 @@ class AppController(private val store: AppStore) {
 
     fun findStreams(videoId: String) {
         val title = selected ?: return
+        if (!library.allows(title)) { error = "Título restrito neste perfil."; return }
         request?.cancel()
+        streamOrigin = screen
         streamVideoId = videoId
         screen = Screen.STREAMS
         streams.clear()
@@ -114,7 +301,8 @@ class AppController(private val store: AppStore) {
         busy = true
         request = scope.launch {
             try {
-                streams.addAll(repository().streams(title.type, videoId))
+                val sources = repository().streams(title.type, videoId)
+                streams.addAll(orderStreams(sources, title))
                 if (streams.isEmpty()) notice = "Nenhuma fonte disponível."
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = message(e) }
@@ -133,20 +321,124 @@ class AppController(private val store: AppStore) {
     fun back() {
         when (screen) {
             Screen.PLAYER -> { val target = playerReturn; stopPlayback(); navigate(target) }
-            Screen.STREAMS -> navigate(Screen.DETAILS)
-            Screen.DETAILS, Screen.DOWNLOADS, Screen.OPEN, Screen.SETTINGS -> navigate(Screen.CATALOG)
+            Screen.STREAMS -> navigate(streamOrigin)
+            Screen.DISCOVERY -> navigate(discoveryOrigin)
+            Screen.DETAILS -> {
+                navigate(detailsOrigin)
+                if (detailsOrigin == Screen.CATALOG) loadCatalog()
+            }
+            Screen.DOWNLOADS, Screen.OPEN, Screen.SETTINGS, Screen.LIBRARY, Screen.PROFILES -> {
+                navigate(Screen.CATALOG)
+                loadCatalog()
+            }
             Screen.CATALOG -> Unit
         }
     }
 
-    fun play(source: String, title: String, key: String, index: Int? = null) {
+    private fun fingerprint(source: String, index: Int?): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest((source + "|" + index).toByteArray())
+        return hash.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sourceEnvironment(): SourceEnvironment {
+        val height = runCatching { Toolkit.getDefaultToolkit().screenSize.height }.getOrNull()
+        val free = store.directory.toFile().usableSpace.takeIf { it > 0 }
+        return SourceEnvironment(screenHeight = height,
+            preferredHeight = store.setting("preferredHeight", "720").toIntOrNull(),
+            availableKbps = store.setting("availableKbps", "").toLongOrNull()?.takeIf { it > 0 },
+            maximumKbps = store.setting("maximumKbps", "").toLongOrNull()?.takeIf { it > 0 },
+            freeBytes = free, preferredAudio = store.setting("language:" + library.activeId + ":audio", ""),
+            preferredSubtitle = store.setting("language:" + library.activeId + ":subtitle", ""))
+    }
+
+    fun recommendation(sources: List<StreamSource>): SourceRecommendation? =
+        SourceSelectionPolicy.recommend(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) },
+            sourceEnvironment())
+
+    private fun recommendedStream(sources: List<StreamSource>): StreamSource? =
+        recommendation(sources)?.source?.id?.toIntOrNull()?.let(sources::getOrNull)
+
+    private fun orderStreams(sources: List<StreamSource>, title: CatalogTitle): List<StreamSource> {
+        val env = sourceEnvironment()
+        val options = sources.mapIndexed { i, source -> sourceOption(source, i.toString()) }.toMutableList()
+        val ordered = mutableListOf<StreamSource>()
+        while (options.isNotEmpty()) {
+            val recommended = SourceSelectionPolicy.recommend(options, env)?.source ?: break
+            ordered.add(sources[recommended.id.toInt()])
+            options.remove(recommended)
+        }
+        options.forEach { ordered.add(sources[it.id.toInt()]) }
+        return ordered
+    }
+
+    private fun sourceOption(source: StreamSource, id: String = source.location) = SourceOption(id,
+        SourceSelectionPolicy.height(source.label), source.sizeBytes,
+        source.durationMs ?: selected?.takeIf { it.type == TitleType.MOVIE }?.durationMs,
+        source.bitrateKbps, source.seeds, SourceSelectionPolicy.codec(source.label),
+        source.audioLanguages, source.subtitleLanguages, source.editionId)
+
+    fun resume(entry: DesktopLibraryEntry, restart: Boolean = false) {
+        if (!library.allows(entry.title)) return
+        val local = entry.localPath
+        if (local != null) {
+            if (File(local).isFile) play(local, entry.title.title, entry.videoId,
+                catalog = if (entry.record.key.kind == LibraryKind.LOCAL) null else entry.title,
+                localPath = local, resumePosition = if (restart) 0 else entry.record.positionMs,
+                edition = entry.record.key.editionId)
+            else error = "Arquivo offline indisponível."
+            return
+        }
+        entry.localSource?.let {
+            play(it, entry.title.title, entry.videoId, catalog = null,
+                resumePosition = if (restart) 0 else entry.record.positionMs, edition = entry.record.key.editionId)
+            return
+        }
+        request?.cancel()
+        selected = entry.title
+        streamOrigin = Screen.LIBRARY
+        screen = Screen.STREAMS
+        streamVideoId = entry.videoId
+        streams.clear()
+        busy = true
+        request = scope.launch {
+            try {
+                val detail = try { repository().details(entry.title) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { entry.title }
+                if (!library.allows(detail)) { error = "Título restrito neste perfil."; return@launch }
+                selected = detail
+                val sources = orderStreams(repository().streams(detail.type, entry.videoId), detail)
+                streams.addAll(sources)
+                val matching = sources.firstOrNull { fingerprint(it.location, it.fileIndex) == entry.record.key.editionId }
+                if (matching != null) play(matching.location, detail.title, entry.videoId, matching.fileIndex,
+                    detail, resumePosition = if (restart) 0 else entry.record.positionMs, stream = matching)
+                else notice = "Escolha uma fonte para iniciar uma nova reprodução."
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = message(e) }
+            finally { if (isActive) busy = false }
+        }
+    }
+
+    fun play(source: String, title: String, key: String, index: Int? = null,
+             catalog: CatalogTitle? = selected, localPath: String? = null, resumePosition: Long? = null,
+             autoplay: Boolean = true, edition: String? = null, stream: StreamSource? = null) {
+        if (catalog != null && !library.allows(catalog)) { error = "Título restrito neste perfil."; return }
+        if (catalog == null && library.activeProfile().child) { error = "Arquivo sem classificação."; return }
         request?.cancel()
         val previous = screen
         stopPlayback()
-        playerReturn = if (previous == Screen.PLAYER) Screen.CATALOG else previous
+        if (previous != Screen.PLAYER) playerReturn = previous
         screen = Screen.PLAYER
         playingTitle = title
         playbackKey = key
+        val media = catalog ?: CatalogTitle("local:" + fingerprint(key, null), TitleType.MOVIE, title)
+        val libraryKey = library.key(media, key, edition ?: fingerprint(source, index),
+            local = catalog == null)
+        val current = PlaybackTarget(library.activeId, media, key, libraryKey, localPath,
+            source.takeIf { catalog == null && (it.startsWith("magnet:") || it.startsWith("file:")) })
+        currentSource = stream ?: StreamSource(source, "", index)
+        manualTracks.clear()
+        target = current
         clearMessage()
         busy = true
         val generation = ++playbackGeneration
@@ -168,13 +460,28 @@ class AppController(private val store: AppStore) {
                 transferred = true
                 playbackLocation = location
                 val instance = DesktopPlayer()
+                instance.subtitleStyle = SubtitleStyle(
+                    store.setting("subtitleSize", "16").toIntOrNull()?.coerceIn(8, 48) ?: 16,
+                    store.setting("subtitleColor", "16777215").toIntOrNull() ?: 0xFFFFFF,
+                    store.setting("subtitleBackground", "false") == "true",
+                    store.setting("subtitleOutline", "true") == "true")
                 player = instance
-                instance.prepare(location, store.position(key))
+                val imported = library.resumePosition(current.profile, current.title, current.videoId,
+                    current.key, key, current.localPath, current.localSource)
+                val saved = resumePosition ?: imported
+                instance.prepare(location, saved)
+                if (resumePosition == 0L) {
+                    library.checkpoint(current.profile, current.title, current.videoId, current.key,
+                        0, null, false, current.localPath, current.localSource)
+                }
+                if (imported > 0) flushState()
+                // Torrent paths may still be sparse. Preview only completed or explicitly opened files.
+                previewFile = current.localPath?.let(::File)?.takeIf { it.isFile }
                 busy = false
                 delay(250)
                 if (generation != playbackGeneration) return@launch
-                instance.play()
-                monitorPlayback(instance, generation, key)
+                if (autoplay) instance.play() else instance.pause()
+                monitorPlayback(instance, generation, current)
             } catch (e: CancellationException) { throw e }
             catch (e: Throwable) {
                 if (generation == playbackGeneration) {
@@ -184,6 +491,9 @@ class AppController(private val store: AppStore) {
                     player = null
                     playbackTorrent?.let(::closeTorrent)
                     playbackTorrent = null
+                    val backup = switchBackup
+                    switchBackup = null
+                    if (backup != null) scope.launch { backup() }
                 }
             } finally {
                 if (!transferred) withContext(NonCancellable + Dispatchers.IO) { pending.getAndSet(null)?.close() }
@@ -191,26 +501,41 @@ class AppController(private val store: AppStore) {
         }
     }
 
-    private suspend fun monitorPlayback(instance: DesktopPlayer, generation: Long, key: String) {
+    private suspend fun monitorPlayback(instance: DesktopPlayer, generation: Long, current: PlaybackTarget) {
         val checkpoint = PlaybackCheckpointPolicy()
+        val applied = mutableSetOf<String>()
+        var prefetched = false
         while (currentCoroutineContext().isActive && generation == playbackGeneration && player === instance) {
             val state = instance.state()
             playback = state
-            if (state.phase == PlaybackPhase.ERROR) { error = state.error; break }
+            applyLanguages(instance, current.profile, applied)
+            val duration = state.durationMs
+            if (!prefetched && smartDownloads && duration != null && state.positionMs >= duration * 0.8) {
+                prefetched = true
+                prefetchNext(current, generation)
+            }
+            if (state.phase == PlaybackPhase.ERROR) {
+                error = state.error
+                val backup = switchBackup
+                switchBackup = null
+                if (backup != null) scope.launch { backup() }
+                break
+            }
+            if (state.phase == PlaybackPhase.PLAYING || state.phase == PlaybackPhase.PAUSED) switchBackup = null
             if (state.phase == PlaybackPhase.ENDED) {
-                store.savePosition(key, 0)
-                flushState()
+                library.checkpoint(current.profile, current.title, current.videoId, current.key,
+                    state.positionMs, state.durationMs, true, current.localPath, current.localSource)
+                updateLibrary()
+                scheduleNextEpisode(current, generation)
                 break
             }
             when (checkpoint.update(state.positionMs, state.durationMs ?: 0L, System.nanoTime() / 1_000_000L, false)) {
                 PlaybackCheckpointPolicy.Action.SAVE -> {
-                    store.savePosition(key, state.positionMs)
+                    library.checkpoint(current.profile, current.title, current.videoId, current.key,
+                        state.positionMs, state.durationMs, false, current.localPath, current.localSource)
                     if (System.nanoTime() - lastFlush > 15_000_000_000L) flushState()
                 }
-                PlaybackCheckpointPolicy.Action.CLEAR -> {
-                    store.savePosition(key, 0)
-                    flushState()
-                }
+                PlaybackCheckpointPolicy.Action.CLEAR -> Unit
                 PlaybackCheckpointPolicy.Action.NONE -> Unit
             }
             delay(1000)
@@ -218,6 +543,7 @@ class AppController(private val store: AppStore) {
     }
 
     fun togglePlayback() {
+        if (nextCountdown != null) cancelNext()
         val instance = player ?: return
         val state = playback ?: return
         if (state.phase == PlaybackPhase.ENDED) {
@@ -225,30 +551,241 @@ class AppController(private val store: AppStore) {
                 instance.prepare(playbackLocation, 0)
                 instance.play()
                 val generation = playbackGeneration
-                val key = playbackKey
-                playbackJob = scope.launch { monitorPlayback(instance, generation, key) }
+                val current = target ?: return
+                playbackJob = scope.launch { monitorPlayback(instance, generation, current) }
             } catch (e: Exception) { error = message(e) }
         } else if (state.wantsPlayback) instance.pause() else instance.play()
         playback = instance.state()
     }
 
-    fun seek(positionMs: Long) { player?.seek(positionMs) }
+    fun previewAt(positionMs: Long) {
+        previewJob?.cancel()
+        previewImage = null
+        val file = previewFile ?: return
+        val state = playback ?: return
+        if (!state.seekable) return
+        val time = positionMs.coerceAtLeast(0).let { state.durationMs?.let(it::coerceAtMost) ?: it }
+        val generation = playbackGeneration
+        previewJob = scope.launch {
+            try {
+                delay(150)
+                val image = thumbnails.load(file, time)
+                if (isActive && generation == playbackGeneration) previewImage = image?.toComposeImageBitmap()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Seek time remains available when decoding fails. */ }
+            catch (_: LinkageError) { /* VLC preview support may be unavailable. */ }
+        }
+    }
+
+    fun cancelPreview() {
+        previewJob?.cancel()
+        previewJob = null
+        previewImage = null
+    }
+
+    fun seek(positionMs: Long) {
+        val state = playback ?: return
+        if (!state.seekable) return
+        player?.seek(positionMs.coerceAtLeast(0).let { state.durationMs?.let(it::coerceAtMost) ?: it })
+    }
+
+    fun jump(deltaMs: Long) { seek((playback?.positionMs ?: 0) + deltaMs) }
+
+    fun setRate(rate: Float) {
+        if (runCatching { player?.rate(rate) }.getOrNull() != true) error = "Velocidade indisponível."
+    }
+
+    fun setAspect(aspect: String?) {
+        if (runCatching { player?.aspect(aspect) }.isFailure) error = "Proporção indisponível."
+    }
+
+    fun setSubtitleDelay(ms: Long) { runCatching { player?.subtitleDelay(ms) }.onFailure { error = message(it) } }
+    fun setAudioDelay(ms: Long) { runCatching { player?.audioDelay(ms) }.onFailure { error = message(it) } }
+
+    fun selectTrack(kind: String, id: Int) {
+        manualTracks.add(kind)
+        runCatching { if (kind == "audio") player?.audioTrack(id) else player?.subtitleTrack(id) }
+            .onFailure { error = message(it) }
+    }
+
+    private fun applyLanguages(instance: DesktopPlayer, profile: String, applied: MutableSet<String>) {
+        for (kind in listOf("audio", "subtitle")) {
+            if (kind in applied || kind in manualTracks) continue
+            val preferred = store.setting("language:" + profile + ":" + kind, "")
+            if (preferred.isBlank()) { applied.add(kind); continue }
+            val tracks = runCatching { if (kind == "audio") instance.audioTracks() else instance.subtitleTracks() }
+                .getOrDefault(emptyList())
+            if (tracks.isEmpty()) continue
+            val id = if (kind == "subtitle" && preferred.equals("off", true)) -1 else TrackLanguagePolicy.best(preferred, tracks)
+            if (id != null) runCatching { if (kind == "audio") instance.audioTrack(id) else instance.subtitleTrack(id) }
+            applied.add(kind)
+        }
+    }
+
+    fun saveLanguage(kind: String, value: String) {
+        if (kind !in setOf("audio", "subtitle")) return
+        store.setSetting("language:" + library.activeId + ":" + kind, value.trim().take(40))
+        flushState()
+    }
+
+    fun setting(name: String, fallback: String) = store.setting(name, fallback)
+    fun setSetting(name: String, value: String) { store.setSetting(name, value); flushState() }
+
+    fun loadSwitchSources() {
+        val current = target ?: return
+        if (current.title.id.startsWith("local:")) { error = "Fontes alternativas indisponíveis."; return }
+        switchingSource = true
+        switchSources.clear()
+        request?.cancel()
+        busy = true
+        request = scope.launch {
+            try { switchSources.addAll(orderStreams(repository().streams(current.title.type, current.videoId), current.title)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = message(e) }
+            finally { if (isActive) busy = false }
+        }
+    }
+
+    fun closeSwitchSources() {
+        request?.cancel()
+        switchingSource = false
+        busy = false
+        switchSources.clear()
+    }
+
+    fun canPreserve(source: StreamSource): Boolean = currentSource?.let {
+        SourceSelectionPolicy.canPreservePosition(sourceOption(it), sourceOption(source))
+    } ?: false
+
+    fun switchSource(source: StreamSource, restartConfirmed: Boolean = false) {
+        val current = target ?: return
+        val old = currentSource ?: return
+        if (old.location == source.location && old.fileIndex == source.fileIndex) { closeSwitchSources(); return }
+        val compatible = canPreserve(source)
+        if (!compatible && !restartConfirmed) return
+        val state = playback ?: return
+        val previousPath = current.localPath
+        val previousPosition = state.positionMs
+        val playing = state.wantsPlayback
+        switchBackup = {
+            play(old.location, current.title.title, current.videoId, old.fileIndex, current.title, previousPath,
+                resumePosition = previousPosition, autoplay = playing, stream = old)
+            notice = "A fonte anterior foi restaurada."
+        }
+        play(source.location, current.title.title, current.videoId, source.fileIndex, current.title,
+            resumePosition = if (compatible) previousPosition else 0, autoplay = playing, stream = source)
+    }
+
+    fun availableMarker(type: String): EpisodeMarker? {
+        val current = target ?: return null
+        val state = playback ?: return null
+        val episode = current.title.episodes.firstOrNull { it.id == current.videoId } ?: return null
+        return EpisodePlaybackPolicy.marker(episode.markers, type, currentSource?.editionId,
+            state.positionMs, state.durationMs, state.seekable)
+    }
+
+    fun skipMarker(type: String) { availableMarker(type)?.let { seek(it.endMs) } }
+
+    fun sleepAfter(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) return
+        val generation = playbackGeneration
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            if (generation == playbackGeneration) player?.pause()
+        }
+    }
+
+    private fun scheduleNextEpisode(current: PlaybackTarget, generation: Long) {
+        if (!autoplay || current.title.type != TitleType.SERIES) return
+        if (nextEpisode(current) == null) return
+        nextJob?.cancel()
+        nextJob = scope.launch {
+            for (seconds in 10 downTo 1) {
+                if (generation != playbackGeneration) return@launch
+                nextCountdown = seconds
+                delay(1000)
+            }
+            nextCountdown = null
+            try {
+                val resolved = resolveNext(current) ?: return@launch
+                val (next, source) = resolved
+                if (generation == playbackGeneration && current.profile == library.activeId)
+                    play(source.location, current.title.title, next.id, source.fileIndex, current.title, stream = source)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = message(e) }
+        }
+    }
+
+    private fun nextEpisode(current: PlaybackTarget): Episode? {
+        if (current.title.type != TitleType.SERIES) return null
+        return EpisodePlaybackPolicy.next(current.title.episodes, current.videoId)
+    }
+
+    private suspend fun resolveNext(current: PlaybackTarget): Pair<Episode, StreamSource>? {
+        val episodes = current.title.episodes.filter { it.season > 0 && it.number > 0 }
+            .sortedWith(compareBy(Episode::season, Episode::number, Episode::id))
+        val index = episodes.indexOfFirst { it.id == current.videoId }
+        if (index < 0) return null
+        for (next in episodes.drop(index + 1).take(10)) {
+            val sources = try { repository().streams(TitleType.SERIES, next.id) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { continue }
+            recommendedStream(sources)?.let { return next to it }
+        }
+        return null
+    }
+
+    private fun prefetchNext(current: PlaybackTarget, generation: Long) {
+        if (nextEpisode(current) == null) return
+        prefetchJob = scope.launch {
+            try {
+                val (next, source) = resolveNext(current) ?: return@launch
+                if (generation != playbackGeneration || current.profile != library.activeId ||
+                    !library.allows(current.title)) return@launch
+                val item = Download(UUID.randomUUID().toString(), current.title.title + " · " + next.title,
+                    source.location, source.fileIndex, profileId = current.profile, mediaId = next.id,
+                    titleId = current.title.id, automatic = true, sizeBytes = source.sizeBytes)
+                if (smartDownloadAllowed(item)) {
+                    downloads.add(item)
+                    library.saveDownloadTitle(item.id, current.title)
+                    persistDownloads()
+                    scheduleDownload()
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Prefetch is optional. */ }
+        }
+    }
+
+    fun cancelNext() { nextJob?.cancel(); nextCountdown = null }
 
     private fun stopPlayback() {
         playbackGeneration++
+        sleepJob?.cancel()
+        prefetchJob?.cancel()
+        cancelNext()
+        switchingSource = false
+        switchSources.clear()
         playbackJob?.cancel()
         playbackJob = null
         val old = player
         if (old != null) {
             runCatching {
                 val state = old.state()
-                if (playbackKey.isNotEmpty() && state.phase != PlaybackPhase.ENDED && state.positionMs > 0)
-                    store.savePosition(playbackKey, if (ResumePolicy.position(state.positionMs, state.durationMs ?: 0L) == 0L) 0L else state.positionMs)
+                val current = target
+                if (current != null && state.phase != PlaybackPhase.ENDED && state.positionMs > 0)
+                    library.checkpoint(current.profile, current.title, current.videoId, current.key,
+                        state.positionMs, state.durationMs, false, current.localPath, current.localSource)
             }
             runCatching { old.close() }
         }
         player = null
         playback = null
+        target = null
+        currentSource = null
+        cancelPreview()
+        thumbnails.clear()
+        previewFile = null
         val torrent = playbackTorrent
         playbackTorrent = null
         if (torrent != null) closeTorrent(torrent)
@@ -258,12 +795,23 @@ class AppController(private val store: AppStore) {
         busy = false
     }
 
-    fun addDownload(source: String, title: String, index: Int? = null) {
-        if (downloads.any { it.source == source && it.fileIndex == index }) {
+    fun addDownload(source: String, title: String, index: Int? = null, sizeBytes: Long? = null) {
+        if (downloads.any { it.source == source && it.fileIndex == index && it.profileId == library.activeId }) {
             notice = "Esta fonte já está na fila."
             return
         }
-        downloads.add(Download(UUID.randomUUID().toString(), title, source, index))
+        if (screen != Screen.STREAMS && library.activeProfile().child) {
+            error = "Fonte sem classificação."; return
+        }
+        if (screen == Screen.STREAMS && selected?.let(library::allows) != true) {
+            error = "Título restrito neste perfil."; return
+        }
+        val catalog = selected.takeIf { screen == Screen.STREAMS }
+        val item = Download(UUID.randomUUID().toString(), title, source, index, profileId = library.activeId,
+            mediaId = streamVideoId.takeIf { catalog != null && it.isNotEmpty() }, titleId = catalog?.id, sizeBytes = sizeBytes)
+        downloads.add(item)
+        yieldAutomaticDownload()
+        catalog?.let { library.saveDownloadTitle(item.id, it) }
         persistDownloads()
         notice = "Adicionado à fila de downloads."
         scheduleDownload()
@@ -282,21 +830,50 @@ class AppController(private val store: AppStore) {
     }
 
     fun resumeDownload(id: String) {
+        if (downloads.any { it.id == id && !it.automatic }) yieldAutomaticDownload()
         replaceDownload(id) { it.copy(phase = DownloadPhase.QUEUED, error = null) }
         persistDownloads()
         scheduleDownload()
     }
 
+    private fun yieldAutomaticDownload() {
+        val id = activeDownload ?: return
+        if (downloads.none { it.id == id && it.automatic }) return
+        queueGeneration++
+        activeDownload = null
+        downloadJob?.cancel()
+        replaceDownload(id) { it.copy(phase = DownloadPhase.QUEUED) }
+    }
+
     fun removeDownload(id: String) {
         if (activeDownload == id) { queueGeneration++; activeDownload = null; downloadJob?.cancel() }
         downloads.removeAll { it.id == id }
+        library.removeDownloadTitle(id)
         persistDownloads()
         scheduleDownload()
     }
 
+    private fun smartDownloadAllowed(item: Download): Boolean {
+        val directory = store.directory.toFile()
+        val connected = runCatching { NetworkInterface.getNetworkInterfaces().toList().any { it.isUp && !it.isLoopback } }
+            .getOrDefault(false)
+        val candidate = SmartDownloadCandidate(item.profileId, item.mediaId.orEmpty(), item.source + "|" + item.fileIndex, item.sizeBytes)
+        val others = downloads.filter { it.id != item.id && it.profileId == item.profileId }
+        val used = others.filter { it.automatic }.sumOf { it.sizeBytes ?: 0L }
+        val metered = store.setting("metered", "false") == "true"
+        val allowMetered = store.setting("allowMetered", "false") == "true"
+        val quota = store.setting("smartQuotaMb", "2048").toLongOrNull()?.coerceIn(1, 1_000_000) ?: 2048L
+        val budget = SmartDownloadBudget(smartDownloads, connected, metered, allowMetered, directory.usableSpace, used,
+            quota * 1024 * 1024)
+        val existing = others.map { Triple(it.profileId, it.mediaId.orEmpty(), it.source + "|" + it.fileIndex) }.toSet()
+        return SmartDownloadPolicy.evaluate(candidate, budget, existing) == SmartDownloadDecision.QUEUE
+    }
+
     private fun scheduleDownload() {
         if (closing || activeDownload != null) return
-        val item = downloads.firstOrNull { it.phase == DownloadPhase.QUEUED } ?: return
+        val item = downloads.firstOrNull { it.phase == DownloadPhase.QUEUED && it.profileId == library.activeId && !it.automatic }
+            ?: downloads.firstOrNull { it.phase == DownloadPhase.QUEUED && it.profileId == library.activeId && it.automatic &&
+                smartDownloadAllowed(it) } ?: return
         activeDownload = item.id
         val generation = ++queueGeneration
         replaceDownload(item.id) { it.copy(phase = DownloadPhase.DOWNLOADING) }
@@ -311,6 +888,11 @@ class AppController(private val store: AppStore) {
                 }
                 val engine = pending.get() ?: error("Torrent unavailable")
                 while (isActive && generation == queueGeneration) {
+                    if (item.automatic && !smartDownloadAllowed(item)) {
+                        replaceDownload(item.id) { it.copy(phase = DownloadPhase.QUEUED) }
+                        persistDownloads()
+                        break
+                    }
                     val progress = withContext(Dispatchers.IO) { engine.progress() }
                     val path = engine.filePath()
                     replaceDownload(item.id) { it.copy(progress = progress, path = path,
@@ -335,6 +917,17 @@ class AppController(private val store: AppStore) {
         }
     }
 
+    fun openDownload(item: Download) {
+        if (item.profileId != library.activeId || item.phase != DownloadPhase.COMPLETE) return
+        val file = item.path?.let(::File)
+        if (file == null || !file.isFile) { error = "Arquivo offline indisponível."; return }
+        val title = library.downloadTitle(item.id)
+        if (title == null && library.activeProfile().child) { error = "Arquivo sem classificação."; return }
+        if (title != null && !library.allows(title)) { error = "Título restrito neste perfil."; return }
+        play(file.absolutePath, item.title, item.mediaId ?: item.id, catalog = title, localPath = file.absolutePath,
+            edition = fingerprint(item.source, item.fileIndex))
+    }
+
     fun chooseFile(videoOnly: Boolean, onFile: (File) -> Unit) {
         val chooser = JFileChooser()
         if (chooser.showOpenDialog(player?.component) == JFileChooser.APPROVE_OPTION) {
@@ -352,12 +945,12 @@ class AppController(private val store: AppStore) {
             return
         }
         val title = if (source.startsWith("file:")) runCatching { File(URI(source)).name }.getOrDefault("Torrent") else "Torrent"
-        if (download) addDownload(source, title) else play(source, title, source)
+        if (download) addDownload(source, title) else play(source, title, source, catalog = null)
     }
 
     fun openFile(file: File) {
         if (file.extension.equals("torrent", true)) openInput(file.toURI().toString(), false)
-        else play(file.absolutePath, file.name, file.canonicalPath)
+        else play(file.absolutePath, file.name, file.canonicalPath, catalog = null, localPath = file.absolutePath)
     }
 
     fun saveSettings() {

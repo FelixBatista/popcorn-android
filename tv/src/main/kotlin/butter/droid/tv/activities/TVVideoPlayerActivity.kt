@@ -7,10 +7,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.MenuItem
 import butter.droid.base.fragments.BaseVideoPlayerFragment
+import butter.droid.base.pairing.PairingRuntime
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentService
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.LibraryStore
+import butter.droid.base.utils.PlaybackLocation
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.base.TVBaseActivity
@@ -34,12 +37,12 @@ class TVVideoPlayerActivity : TVBaseActivity(), BaseVideoPlayerFragment.Callback
         info = intent.getParcelableExtra(EXTRA_STREAM_INFO)
         val current = info
         val location = current?.getVideoLocation()
-        if (current == null || location == null) {
+        if (current == null || location == null ||
+            !LibraryStore.allows(this, current.getMedia())) {
             finish()
             return
         }
-        if (!location.startsWith("file://") && !location.startsWith("http://") && !location.startsWith("https://"))
-            current.setVideoLocation("file://$location")
+        current.setVideoLocation(PlaybackLocation.normalize(location))
         resumePosition = intent.getLongExtra(EXTRA_RESUME_POSITION, 0).coerceAtLeast(0)
         player = supportFragmentManager.findFragmentById(R.id.fragment) as? TVVideoPlayerFragment
         overlay = supportFragmentManager.findFragmentById(R.id.playback_overlay_fragment) as? TVPlaybackOverlayFragment
@@ -87,8 +90,12 @@ class TVVideoPlayerActivity : TVBaseActivity(), BaseVideoPlayerFragment.Callback
     }
 
     override fun getInfo(): StreamInfo? = info
+    @Suppress("DEPRECATION")
+    override fun getShow(): Show? = intent.getParcelableExtra(EXTRA_SHOW_INFO)
     override fun getService(): TorrentService? = mService
     override fun getResumePosition(): Long = resumePosition
+    override fun getStartPaused(): Boolean = intent.getBooleanExtra(PairingRuntime.HANDOFF_PAUSED, false)
+    override fun hasExplicitStartPosition(): Boolean = intent.hasExtra(PairingRuntime.HANDOFF_PAUSED)
 
     override fun onTorrentServiceConnected() {
         super.onTorrentServiceConnected()
@@ -121,11 +128,13 @@ class TVVideoPlayerActivity : TVBaseActivity(), BaseVideoPlayerFragment.Callback
         @JvmStatic fun startActivity(context: Context, info: StreamInfo, show: Show?): Intent =
             launch(context, info, show, 0)
 
-        @JvmStatic fun launch(context: Context, info: StreamInfo, show: Show?, resumePosition: Long): Intent =
+        @JvmStatic @JvmOverloads fun launch(context: Context, info: StreamInfo, show: Show?, resumePosition: Long,
+                                            paused: Boolean? = null): Intent =
             Intent(context, TVVideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_STREAM_INFO, info)
                 if (show != null) putExtra(EXTRA_SHOW_INFO, show.forPlayback())
                 putExtra(EXTRA_RESUME_POSITION, resumePosition.coerceAtLeast(0))
+                paused?.let { putExtra(PairingRuntime.HANDOFF_PAUSED, it) }
                 context.startActivity(this)
             }
     }

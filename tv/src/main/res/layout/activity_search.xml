@@ -17,8 +17,21 @@
   ~ along with Butter. If not, see <http://www.gnu.org/licenses/>.
   -->
 
-<fragment xmlns:android="http://schemas.android.com/apk/res/android"
-	android:name="butter.droid.tv.fragments.TVSearchFragment"
-	android:id="@+id/search_fragment"
-	android:layout_width="match_parent"
-	android:layout_height="match_parent" />
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <Button
+        android:id="@+id/search_filters"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/plan3_search_filters" />
+
+    <fragment
+        android:name="butter.droid.tv.fragments.TVSearchFragment"
+        android:id="@+id/search_fragment"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>

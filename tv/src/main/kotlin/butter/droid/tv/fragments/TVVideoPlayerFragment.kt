@@ -27,6 +27,11 @@ import android.widget.ProgressBar
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.fragments.BaseVideoPlayerFragment
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.SourceSwitch
+import butter.droid.tv.activities.TVStreamLoadingActivity
+import butter.droid.base.torrent.StreamInfo
+import butter.droid.tv.activities.TVVideoPlayerActivity
 import butter.droid.base.subs.Caption
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.widget.StrokedTextView
@@ -161,8 +166,31 @@ class TVVideoPlayerFragment : BaseVideoPlayerFragment() {
         progressView?.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
+    override fun onSubtitleStyleChanged() {
+        val host = context ?: return
+        subtitleView?.apply {
+            setTextColor(PrefUtils.get(host, Prefs.SUBTITLE_COLOR, Color.WHITE))
+            setStrokeColor(PrefUtils.get(host, Prefs.SUBTITLE_STROKE_COLOR, Color.BLACK))
+            setStrokeWidth(TypedValue.COMPLEX_UNIT_DIP, PrefUtils.get(host, Prefs.SUBTITLE_STROKE_WIDTH, 2))
+            setBackgroundColor(if (PrefUtils.get(host, SUBTITLE_BACKGROUND, false)) 0x99000000.toInt() else Color.TRANSPARENT)
+        }
+    }
+
+    override fun startNextEpisode(info: StreamInfo, show: Show) {
+        (activity as? TVVideoPlayerActivity)?.skipTo(info, show)
+    }
+
+    override fun launchSourceSwitch(
+        selected: StreamInfo, previous: StreamInfo, show: Show?, position: Long, previousPosition: Long, profile: String, paused: Boolean,
+    ): Boolean = activity?.let {
+        SourceSwitch.launch(it, TVStreamLoadingActivity::class.java, selected, previous, show, position, previousPosition, profile, paused)
+    } ?: false
+
     override fun updateSubtitleSize(size: Int) {
-        subtitleView?.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size.toFloat())
+        val view = subtitleView ?: return
+        if (size <= 0) view.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+            (getActiveVideoDisplayHeight().coerceAtLeast(1) * 0.05f))
+        else view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size.toFloat())
     }
 
     override fun onSubtitleEnabledStateChanged(enabled: Boolean) {

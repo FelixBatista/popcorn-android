@@ -39,11 +39,16 @@ class ShowDetailAboutFragment : BaseDetailFragment() {
         val synopsis = root.findViewById<TextView>(R.id.synopsis)
         val buttons = root.findViewById<View>(R.id.info_buttons)
         synopsis.text = show.synopsis
-        buttons.visibility = View.GONE
+        buttons.visibility = View.VISIBLE
+        val more = root.findViewById<View>(R.id.read_more)
+        more.visibility = View.GONE
+        root.findViewById<View>(R.id.similar_titles).setOnClickListener {
+            butter.droid.activities.SearchActivity.startSimilar(requireContext(), show)
+        }
         if (!show.synopsis.isNullOrEmpty()) synopsis.post {
             val layout = synopsis.layout
             if (layout != null && layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) > 0) {
-                buttons.visibility = View.VISIBLE
+                more.visibility = View.VISIBLE
             }
         }
         root.findViewById<View>(R.id.magnet).visibility = View.GONE

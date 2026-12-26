@@ -2,6 +2,7 @@
 
 package butter.droid.base.content.preferences
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,13 +16,13 @@ import butter.droid.base.R
 import butter.droid.base.fragments.dialog.ChangeLogDialogFragment
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.manager.updater.ButterUpdateManager
+import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StorageUtils
+import butter.droid.base.utils.SmartDownloads
 import butter.droid.base.utils.VersionUtils
 import butter.droid.base.vlc.VLCOptions
-import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Locale
 
 interface PreferencesHandler {
@@ -52,6 +53,7 @@ private class Settings(
 ) {
     private val rows = mutableListOf<PrefItem>()
     private fun text(id: Int) = context.getString(id)
+    private val defaultStorage by lazy { StorageUtils.getIdealCacheDirectory(context).absolutePath }
 
     private fun section(title: Int) {
         rows += PrefItem.newBuilder(context).setTitleResource(title).build()
@@ -68,9 +70,13 @@ private class Settings(
     }
 
     private fun toggle(title: Int, icon: Int, key: String, default: Boolean, next: Boolean = false,
-                       enabledText: Int = R.string.enabled) {
+                       enabledText: Int = R.string.enabled, changed: ((Boolean) -> Unit)? = null) {
         row(title, icon, key, default, next,
-            click = { it.saveValue(!(it.value as Boolean)) },
+            click = {
+                val enabled = !(it.value as Boolean)
+                it.saveValue(enabled)
+                changed?.invoke(enabled)
+            },
             subtitle = { text(if (it.value as Boolean) enabledText else R.string.disabled) })
     }
 
@@ -81,6 +87,7 @@ private class Settings(
     }
 
     private fun language(title: Int, key: String, default: String, array: Int, empty: Int, restart: Boolean) {
+        val noLanguage = if (key == Prefs.SUBTITLE_DEFAULT) SubsProvider.SUBTITLE_LANGUAGE_NONE else ""
         row(title, R.drawable.ic_prefs_app_language.takeIf { array == R.array.translation_languages }
             ?: R.drawable.ic_prefs_subtitle_lang, key, default, true,
             click = { item ->
@@ -91,15 +98,18 @@ private class Settings(
                     val locale = LocaleUtils.toLocale(it)
                     locale.getDisplayName(locale)
                 }
-                val position = languages.indexOf(item.value as String) + 1
+                val current = item.value as String
+                val position = if (current.isEmpty() || current == noLanguage) 0 else languages.indexOf(current) + 1
                 select(item, options, PreferencesHandler.SelectionMode.ADVANCED_CHOICE, position) { index, _ ->
-                    if (index == 0) item.clearValue() else languages.getOrNull(index - 1)?.let(item::saveValue)
+                    if (index == 0) {
+                        if (noLanguage.isEmpty()) item.clearValue() else item.saveValue(noLanguage)
+                    } else languages.getOrNull(index - 1)?.let(item::saveValue)
                     if (restart) handler.showMessage(text(R.string.restart_effect))
                 }
             },
             subtitle = { item ->
                 val code = item.value as String
-                if (code.isEmpty()) text(empty) else LocaleUtils.toLocale(code).let { it.getDisplayName(it) }
+                if (code.isEmpty() || code == noLanguage) text(empty) else LocaleUtils.toLocale(code).let { it.getDisplayName(it) }
             })
     }
 
@@ -122,10 +132,16 @@ private class Settings(
         val simple = PreferencesHandler.SelectionMode.SIMPLE_CHOICE
         val advanced = PreferencesHandler.SelectionMode.ADVANCED_CHOICE
         section(R.string.general)
-        val providers = arrayOf(text(R.string.title_movies), text(R.string.title_shows), text(R.string.title_anime))
+        val providers = if (isTV) arrayOf(text(R.string.title_movies), text(R.string.title_shows))
+            else arrayOf(text(R.string.title_movies), text(R.string.title_shows), text(R.string.title_anime))
         row(R.string.default_view, R.drawable.ic_prefs_default_view, Prefs.DEFAULT_PROVIDER, ProviderManager.PROVIDER_TYPE_MOVIE,
-            click = { item -> select(item, providers, simple, item.value) { pos, _ -> if (pos in providers.indices) item.saveValue(pos) } },
-            subtitle = { providers.getOrNull(it.value as Int).orEmpty() })
+            click = { item ->
+                val choices = if (!isTV && ServiceEndpoints.anime(context).isEmpty()) providers.take(2).toTypedArray() else providers
+                select(item, choices, simple, (item.value as Int).takeIf { it in choices.indices } ?: 0) { pos, _ ->
+                    if (pos in choices.indices) item.saveValue(pos)
+                }
+            },
+            subtitle = { providers.getOrNull(it.value as Int) ?: providers.first() })
         row(R.string.service_endpoints_title, R.drawable.ic_prefs_dht, Prefs.API_SOURCES, "", true,
             click = {
                 val intent = Intent(context, ServiceEndpointsActivity::class.java)
@@ -158,9 +174,9 @@ private class Settings(
             click = { item -> select(item, titleLabels, simple, titleValues.indexOf(item.value)) { pos, _ ->
                 titleValues.getOrNull(pos)?.let(item::saveValue)
             } }, subtitle = { titleLabels.getOrNull(titleValues.indexOf(it.value)) ?: titleLabels.last() })
-        toggle(R.string.translate_synopsis, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_SYNOPSIS, true, true)
-        toggle(R.string.translate_poster, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_POSTER, true, true)
-        toggle(R.string.translate_episodes, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_EPISODES, true, true)
+        toggle(R.string.translate_synopsis, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_SYNOPSIS, true)
+        toggle(R.string.translate_poster, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_POSTER, true)
+        toggle(R.string.translate_episodes, R.drawable.ic_prefs_app_language, Prefs.TRANSLATE_EPISODES, true)
         language(R.string.content_language, Prefs.CONTENT_LOCALE, "", R.array.translation_languages, R.string.same_language, true)
         toggle(R.string.only_selected_language, R.drawable.ic_prefs_app_language, Prefs.CONTENT_LOCALE_ONLY, false)
 
@@ -188,23 +204,22 @@ private class Settings(
         language(R.string.default_subtitle_language, Prefs.SUBTITLE_DEFAULT, "en", R.array.subtitle_languages, R.string.no_default_set, false)
 
         section(R.string.torrents)
+        toggle(R.string.plan3_smart_downloads, R.drawable.ic_prefs_download_limit, SmartDownloads.ENABLED, false)
+        toggle(R.string.plan3_smart_downloads_metered, R.drawable.ic_prefs_wifi_only, SmartDownloads.ALLOW_METERED, false)
+        number(R.string.plan3_smart_downloads_quota, R.drawable.ic_prefs_storage_location,
+            SmartDownloads.QUOTA_GIB, 2, 1, 100) { "$it GiB" }
         number(R.string.max_connections, R.drawable.ic_prefs_connections, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200, 0, 1800) { "$it connections" }
         val speedLabel: (Int) -> String = { if (it == 0) text(R.string.unlimited) else "$it kB/s" }
         number(R.string.download_speed, R.drawable.ic_prefs_download_limit, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0, 0, 3000, 1000, true, speedLabel)
         number(R.string.upload_speed, R.drawable.ic_prefs_upload_limit, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0, 0, 3000, 1000, true, speedLabel)
         row(R.string.storage_location, R.drawable.ic_prefs_storage_location, Prefs.STORAGE_LOCATION,
-            StorageUtils.getIdealCacheDirectory(context), true,
+            "", true,
             click = { item ->
-                if (isTV) {
-                    val locations = StorageUtils.getAllStorageLocations(context)
-                    val internal = locations[StorageUtils.SD_CARD]
-                    val external = locations[StorageUtils.EXTERNAL_SD_CARD]
-                    val target = if (external != null && item.value.toString() == internal.toString()) external else internal
-                    target?.let(item::saveValue)
-                } else select(item, null, PreferencesHandler.SelectionMode.DIRECTORY, item.value) { _, selected ->
+                val current = item.value.toString().ifEmpty { defaultStorage }
+                select(item, null, PreferencesHandler.SelectionMode.DIRECTORY, current) { _, selected ->
                     if (selected == null) item.clearValue() else item.saveValue(selected)
                 }
-            }, subtitle = { it.value.toString() })
+            }, subtitle = { it.value.toString().ifEmpty { text(R.string.storage_automatic) } })
         toggle(R.string.remove_cache, R.drawable.ic_prefs_remove_cache, Prefs.REMOVE_CACHE, true)
 
         section(R.string.advanced)
@@ -215,27 +230,51 @@ private class Settings(
             } }, subtitle = { hardwareLabels.getOrNull((it.value as Int) + 1) ?: hardwareLabels[0] })
         val formats = arrayOf("RV16", "RV32", "YV12")
         val formatLabels = arrayOf(text(R.string.rgb16), text(R.string.rgb32), text(R.string.yuv))
-        row(R.string.pixel_format, R.drawable.ic_prefs_pixel_format, Prefs.PIXEL_FORMAT, "RV32", true,
+        row(R.string.pixel_format, R.drawable.ic_prefs_pixel_format, Prefs.PIXEL_FORMAT, "RV16", true,
             click = { item -> select(item, formatLabels, simple, formats.indexOf(item.value)) { pos, _ ->
                 formats.getOrNull(pos)?.let(item::saveValue)
-            } }, subtitle = { formatLabels.getOrNull(formats.indexOf(it.value)) ?: formatLabels[1] })
-        toggle(R.string.show_vpn, R.drawable.ic_nav_vpn, Prefs.SHOW_VPN, false)
+            } }, subtitle = { formatLabels.getOrNull(formats.indexOf(it.value)) ?: formatLabels[0] })
+        if (!isTV) toggle(R.string.show_vpn, R.drawable.ic_nav_vpn, Prefs.SHOW_VPN, true)
 
         section(R.string.updates)
-        toggle(R.string.auto_updates, R.drawable.ic_prefs_auto_update, Prefs.AUTOMATIC_UPDATES, false)
-        row(R.string.check_for_updates, R.drawable.ic_prefs_check_update, ButterUpdateManager.LAST_UPDATE_CHECK, 1,
-            click = { updateManager?.checkUpdatesManually() }, subtitle = {
-                val timestamp = PrefUtils.get(context, ButterUpdateManager.LAST_UPDATE_CHECK, "0").toLongOrNull() ?: 0L
-                val calendar = Calendar.getInstance(Locale.getDefault()).apply { timeInMillis = timestamp }
-                val time = SimpleDateFormat.getTimeInstance(SimpleDateFormat.MEDIUM, Locale.getDefault()).format(timestamp)
-                "${text(R.string.last_check)}: ${DateFormat.format("dd-MM-yyy", calendar)} $time"
+        toggle(R.string.auto_updates, R.drawable.ic_prefs_auto_update, Prefs.AUTOMATIC_UPDATES, true,
+            changed = { enabled -> if (enabled) updateManager?.checkUpdates(false) })
+        row(R.string.check_for_updates, R.drawable.ic_prefs_check_update, ButterUpdateManager.LAST_UPDATE_CHECK, 0L,
+            click = {
+                val manager = updateManager
+                if (manager == null) handler.showMessage(text(R.string.update_check_unavailable))
+                else manager.checkUpdatesManually { result ->
+                    val host = context as? android.app.Activity
+                    if (host != null && (host.isFinishing || host.isDestroyed)) return@checkUpdatesManually
+                    val message = when (result) {
+                        ButterUpdateManager.CheckResult.AVAILABLE -> R.string.update_available
+                        ButterUpdateManager.CheckResult.CURRENT -> R.string.update_check_current
+                        ButterUpdateManager.CheckResult.UNAVAILABLE -> R.string.update_check_unavailable
+                        ButterUpdateManager.CheckResult.FAILED -> R.string.update_check_failed
+                        ButterUpdateManager.CheckResult.BUSY -> R.string.update_check_busy
+                    }
+                    handler.showMessage(text(message))
+                }
+            }, subtitle = {
+                val timestamp = PrefUtils.get(context, ButterUpdateManager.LAST_UPDATE_CHECK, 0L)
+                if (timestamp <= 0L) "${text(R.string.last_check)}: —" else {
+                    val date = DateFormat.getDateFormat(context).format(timestamp)
+                    val time = DateFormat.getTimeFormat(context).format(timestamp)
+                    "${text(R.string.last_check)}: $date $time"
+                }
             })
         section(R.string.about_app)
         fun external(title: Int, icon: Int, url: String) {
             row(title, icon, "", "", click = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                } catch (_: ActivityNotFoundException) {
+                    handler.showMessage(text(R.string.settings_link_open_failed))
+                } catch (_: SecurityException) {
+                    handler.showMessage(text(R.string.settings_link_open_failed))
+                }
             }, subtitle = { text(R.string.tap_to_open) })
         }
         if (!BuildConfig.DEBUG && !isTV) external(R.string.report_a_bug, R.drawable.ic_prefs_report_bug,

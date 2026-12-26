@@ -6,6 +6,7 @@ import android.os.Environment
 import android.os.StatFs
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.io.IOException
 
 /** Resolves writable app-owned storage across phones, TVs and devices without shared storage. */
 object StorageUtils {
@@ -14,13 +15,7 @@ object StorageUtils {
 
     @JvmStatic fun getAllStorageLocations(context: Context): Map<String, File> {
         val locations = linkedMapOf<String, File>()
-        val seen = mutableSetOf<String>()
-        for (root in ContextCompat.getExternalFilesDirs(context, null)) {
-            if (root == null || !root.isDirectory || !root.canWrite()) continue
-            // Some devices expose the same storage through multiple paths.
-            val fingerprint = root.listFiles()?.sortedBy { it.name }
-                ?.joinToString("|") { "${it.name}:${it.length()}" } ?: ""
-            if (!seen.add(fingerprint)) continue
+        for (root in distinctStorageRoots(ContextCompat.getExternalFilesDirs(context, null).asIterable())) {
             val key = when (locations.size) {
                 0 -> SD_CARD
                 1 -> EXTERNAL_SD_CARD
@@ -30,6 +25,16 @@ object StorageUtils {
         }
         if (locations.isEmpty()) locations[SD_CARD] = context.filesDir
         return locations
+    }
+
+    /** Compare paths without reading directory contents, which may be slow or empty on separate volumes. */
+    internal fun distinctStorageRoots(roots: Iterable<File?>): List<File> {
+        val seen = mutableSetOf<String>()
+        return roots.filterNotNull().filter { root ->
+            if (!root.isDirectory || !root.canWrite()) return@filter false
+            val path = try { root.canonicalPath } catch (_: IOException) { root.absolutePath }
+            seen.add(path)
+        }
     }
 
     private fun available(directory: File): Long =

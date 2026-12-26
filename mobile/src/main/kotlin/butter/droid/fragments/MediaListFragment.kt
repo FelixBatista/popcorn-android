@@ -25,6 +25,7 @@ import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.MediaProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.NetworkUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PlaybackResumeStore
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.fragments.dialog.LoadingDetailDialogFragment
@@ -49,6 +50,7 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
     private val recentEntries = ArrayList<PlaybackResumeStore.RecentEntry>()
     private var endReached = false
     private var page = 1
+    private var profileId: String? = null
     private val filters = MediaProvider.Filters()
 
     private class Views(val root: View) {
@@ -58,14 +60,23 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         val progressText: TextView = root.findViewById(R.id.progress_textview)
     }
 
-    private val callback = object : MediaProvider.Callback {
+    private val callback: MediaProvider.Callback = object : MediaProvider.Callback {
         override fun onSuccess(filters: MediaProvider.Filters?, incoming: ArrayList<Media>?) {
-            val result = ArrayList(incoming.orEmpty())
+            val host = context ?: return
+            val received = incoming.orEmpty()
+            val profile = LibraryStore.activeProfile(host)
+            val result = ArrayList(received.filter { LibraryStore.allows(host, it, profile) })
             ThreadUtils.runOnUiThread {
                 val grid = adapter ?: return@runOnUiThread
                 if (!isAdded) return@runOnUiThread
                 result.removeAll(items.toSet())
-                endReached = result.isEmpty()
+                endReached = received.isEmpty()
+                if (result.isEmpty() && !endReached && items.isEmpty() && page < 10) {
+                    page++
+                    this@MediaListFragment.filters.page = page
+                    providerManager.currentMediaProvider.getList(items, MediaProvider.Filters(this@MediaListFragment.filters), callback)
+                    return@runOnUiThread
+                }
                 if (!endReached) {
                     items.addAll(result)
                     page++
@@ -152,6 +163,7 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        if (profileId == null) profileId = LibraryStore.activeProfileId(requireContext())
         val recycler = views?.recycler ?: return
         recycler.addOnScrollListener(scrollListener)
         adapter = MediaGridAdapter(requireContext(), items, columns).also {
@@ -176,7 +188,22 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
 
     override fun onResume() {
         super.onResume()
-        if (mode == Mode.RECENT && adapter != null) reloadRecentEntries()
+        val grid = adapter ?: return
+        val active = LibraryStore.activeProfileId(requireContext())
+        val changed = profileId != active
+        profileId = active
+        if (mode == Mode.RECENT) reloadRecentEntries()
+        else if (changed) {
+            items.clear()
+            grid.clearItems()
+            page = 1
+            filters.page = 1
+            endReached = false
+            if (mode == Mode.NORMAL) {
+                setState(State.LOADING)
+                providerManager.currentMediaProvider.getList(MediaProvider.Filters(filters), callback)
+            } else setState(State.LOADED)
+        }
     }
 
     override fun onDestroyView() {

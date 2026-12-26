@@ -16,7 +16,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.Locale
 
-/** Grants read access only to files inside the managed download directory. */
+/** Grants read access only to completed downloads authorized for the active profile. */
 class DownloadFileProvider : ContentProvider() {
     override fun onCreate() = true
 
@@ -42,7 +42,8 @@ class DownloadFileProvider : ContentProvider() {
             val path = String(Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_PADDING), Charsets.UTF_8)
             val file = File(path).canonicalFile
             val root = StorageUtils.getDownloadDirectory(host).canonicalFile
-            if (!file.isFile || !file.path.startsWith(root.path + File.separator))
+            if (!file.isFile || !file.path.startsWith(root.path + File.separator) ||
+                !runCatching { isAuthorizedDownload(host, file, TorrentService.downloadSnapshot(host)) }.getOrDefault(false))
                 throw FileNotFoundException("Download is outside managed storage")
             file
         } catch (_: IllegalArgumentException) {
@@ -60,6 +61,12 @@ class DownloadFileProvider : ContentProvider() {
 
     companion object {
         private const val AUTHORITY_SUFFIX = ".downloads"
+
+        internal fun isAuthorizedDownload(context: Context, file: File, items: List<DownloadItem>): Boolean =
+            items.any { item ->
+                item.isAuthorizedFor(context) && item.isFinishedFileAvailable() &&
+                    runCatching { File(item.getFilePath()).canonicalFile == file.canonicalFile }.getOrDefault(false)
+            }
 
         @JvmStatic fun getUri(context: Context, file: File): Uri {
             val path = Base64.encodeToString(file.absolutePath.toByteArray(Charsets.UTF_8),

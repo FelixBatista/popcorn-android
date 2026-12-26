@@ -2,6 +2,9 @@
 
 package butter.droid.base.torrent
 
+import butter.droid.base.utils.LibraryStore
+import butter.droid.base.utils.SmartDownloads
+import org.popcorntime.shared.SmartDownloadDecision
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +12,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -51,7 +55,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /** Owns the Android torrent session, foreground notification, and persistent download queue. */
-open class TorrentService : Service(), TorrentServerListener {
+open class TorrentService : Service(), TorrentServerListener, SharedPreferences.OnSharedPreferenceChangeListener {
     fun interface DownloadListener {
         fun onDownloadsChanged()
     }
@@ -70,6 +74,7 @@ open class TorrentService : Service(), TorrentServerListener {
     private val main = Handler(Looper.getMainLooper())
     private var activeDownload: DownloadItem? = null
     private var managedPlaybackId: String? = null
+    private var streamProfile: String? = null
     private var externalPlayerIntent: Intent? = null
     private var lastProgress = -1f
     private var lastPersistAt = 0L
@@ -98,7 +103,7 @@ open class TorrentService : Service(), TorrentServerListener {
             if (interfaces != server.getOptions().listenInterfaces) {
                 server.setTorrentOptions(server.getOptions().toBuilder().listenInterfaces(interfaces).build())
             }
-            startNextDownload()
+            refreshDownloadPolicy()
         }
     }
 
@@ -135,6 +140,7 @@ open class TorrentService : Service(), TorrentServerListener {
             setTorrentOptions(torrentOptions())
             startTorrentStream()
         }
+        PrefUtils.getPrefs(this).registerOnSharedPreferenceChangeListener(this)
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) connectivity?.registerDefaultNetworkCallback(networkCallback)
@@ -165,6 +171,7 @@ open class TorrentService : Service(), TorrentServerListener {
 
     override fun onDestroy() {
         Timber.d("onDestroy")
+        PrefUtils.getPrefs(this).unregisterOnSharedPreferenceChangeListener(this)
         activeDownload?.takeIf { it.getStatus() == DownloadItem.DOWNLOADING }?.let {
             it.setStatus(DownloadItem.QUEUED)
             persistDownloads()
@@ -196,6 +203,21 @@ open class TorrentService : Service(), TorrentServerListener {
     override fun onRebind(intent: Intent) {
         super.onRebind(intent)
         if (inForeground) stopServiceNotification()
+    }
+
+    override fun onSharedPreferenceChanged(preferences: SharedPreferences?, key: String?) {
+        if (!::server.isInitialized) return
+        when (key) {
+            Prefs.LIBTORRENT_CONNECTION_LIMIT, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, Prefs.LIBTORRENT_UPLOAD_LIMIT -> {
+                val options = server.getOptions().toBuilder()
+                    .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
+                    .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
+                    .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
+                    .build()
+                server.setTorrentOptions(options)
+            }
+            Prefs.WIFI_ONLY, SmartDownloads.ENABLED, SmartDownloads.ALLOW_METERED, SmartDownloads.QUOTA_GIB -> refreshDownloadPolicy()
+        }
     }
 
     private fun torrentOptions(directory: File = StorageUtils.getDownloadDirectory(this)): TorrentOptions =
@@ -256,7 +278,13 @@ open class TorrentService : Service(), TorrentServerListener {
     private fun downloadAllowed() = !PrefUtils.get(this, Prefs.WIFI_ONLY, true) ||
         NetworkUtils.isWifiConnected(this) || NetworkUtils.isEthernetConnected(this)
 
-    fun getDownloads(): List<DownloadItem> = ArrayList(downloads)
+    fun getDownloads(): List<DownloadItem> {
+        val profile = LibraryStore.activeProfileId(this)
+        return downloads.filter { it.getProfileId() == profile && downloadAllowedForProfile(it, profile) }
+    }
+
+    private fun downloadAllowedForProfile(item: DownloadItem, profile: String): Boolean =
+        item.isAuthorizedFor(this, profile)
     fun getDownload(id: String): DownloadItem? = downloads.firstOrNull { it.getId() == id }
 
     fun addDownloadListener(listener: DownloadListener?) {
@@ -269,6 +297,9 @@ open class TorrentService : Service(), TorrentServerListener {
 
     fun enqueueDownload(item: DownloadItem?) {
         if (item == null) return
+        val profile = LibraryStore.activeProfileId(this)
+        item.assignProfile(profile)
+        if (!downloadAllowedForProfile(item, profile)) return
         val existing = getDownload(item.getId())
         when {
             existing == null -> downloads.add(item)
@@ -283,11 +314,56 @@ open class TorrentService : Service(), TorrentServerListener {
         }
         persistDownloads()
         notifyDownloadListeners()
+        val active = activeDownload
+        if (active?.isAutomatic() == true && managedPlaybackId == null && active !== item) {
+            active.setStatus(DownloadItem.QUEUED)
+            activeDownload = null
+            stopCurrentTorrent()
+        }
         startNextDownload()
+    }
+
+    private fun refreshDownloadPolicy() {
+        val profile = LibraryStore.activeProfileId(this)
+        if (streamProfile != null && streamProfile != profile) {
+            activeDownload?.let { if (it.getStatus() == DownloadItem.DOWNLOADING) it.setStatus(DownloadItem.QUEUED) }
+            activeDownload = null
+            managedPlaybackId = null
+            stopCurrentTorrent()
+            persistDownloads()
+            notifyDownloadListeners()
+        }
+        val item = activeDownload
+        if (item != null && managedPlaybackId == null) {
+            val allowed = downloadAllowed() && downloadAllowedForProfile(item, profile) &&
+                (!item.isAutomatic() || SmartDownloads.decision(this, item, profile, downloads) == SmartDownloadDecision.QUEUE)
+            if (!allowed) {
+                item.setStatus(DownloadItem.QUEUED)
+                activeDownload = null
+                stopCurrentTorrent()
+                persistDownloads()
+                notifyDownloadListeners()
+            }
+        }
+        startNextDownload()
+    }
+
+    /** Automatic requests are admitted only for the active, authorized profile. */
+    fun enqueueSmartDownload(item: DownloadItem, profileId: String): Boolean {
+        if (profileId != LibraryStore.activeProfileId(this)) return false
+        item.assignProfile(profileId, automatic = true)
+        if (!downloadAllowedForProfile(item, profileId)) return false
+        if (SmartDownloads.decision(this, item, profileId, downloads) != SmartDownloadDecision.QUEUE) return false
+        downloads.add(item)
+        persistDownloads()
+        notifyDownloadListeners()
+        startNextDownload()
+        return true
     }
 
     fun pauseDownload(id: String) {
         val item = getDownload(id) ?: return
+        if (!downloadAllowedForProfile(item, LibraryStore.activeProfileId(this))) return
         if (item.getStatus() == DownloadItem.QUEUED) {
             item.setStatus(DownloadItem.PAUSED)
             persistDownloads()
@@ -309,6 +385,7 @@ open class TorrentService : Service(), TorrentServerListener {
 
     fun resumeDownload(id: String) {
         val item = getDownload(id) ?: return
+        if (!downloadAllowedForProfile(item, LibraryStore.activeProfileId(this))) return
         if (item.getStatus() != DownloadItem.PAUSED && item.getStatus() != DownloadItem.ERROR) return
         item.setStatus(DownloadItem.QUEUED)
         item.setError("")
@@ -325,6 +402,7 @@ open class TorrentService : Service(), TorrentServerListener {
 
     fun cancelDownload(id: String) {
         val item = getDownload(id) ?: return
+        if (!downloadAllowedForProfile(item, LibraryStore.activeProfileId(this))) return
         val active = activeDownload === item
         if (active) {
             managedPlaybackId = null
@@ -373,6 +451,7 @@ open class TorrentService : Service(), TorrentServerListener {
 
     fun claimDownloadForPlayback(id: String): Boolean {
         val item = getDownload(id) ?: return false
+        if (!downloadAllowedForProfile(item, LibraryStore.activeProfileId(this))) return false
         if (item.getStatus() == DownloadItem.COMPLETED && item.isFinishedFileAvailable()) return true
         if (item.getStatus() == DownloadItem.PAUSED) resumeDownload(id) else startNextDownload()
         if (item === activeDownload) {
@@ -400,7 +479,12 @@ open class TorrentService : Service(), TorrentServerListener {
 
     private fun startNextDownload() {
         if (activeDownload != null || !::server.isInitialized || server.isStreaming() || !downloadAllowed()) return
-        val item = downloads.firstOrNull { it.getStatus() == DownloadItem.QUEUED } ?: return
+        val profile = LibraryStore.activeProfileId(this)
+        val eligible = downloads.filter {
+            it.getStatus() == DownloadItem.QUEUED && downloadAllowedForProfile(it, profile) &&
+                (!it.isAutomatic() || SmartDownloads.decision(this, it, profile, downloads) == SmartDownloadDecision.QUEUE)
+        }
+        val item = eligible.firstOrNull { !it.isAutomatic() } ?: eligible.firstOrNull() ?: return
         downloadDirectory(item)
         activeDownload = item
         lastProgress = -1f
@@ -422,6 +506,7 @@ open class TorrentService : Service(), TorrentServerListener {
             val array = JSONArray(file.readText(Charsets.UTF_8))
             for (index in 0 until array.length()) {
                 val item = DownloadItem.fromJson(array.getJSONObject(index))
+                item.assignProfile(LibraryStore.DEFAULT_PROFILE)
                 if (item.getStatus() == DownloadItem.DOWNLOADING) {
                     item.setStatus(DownloadItem.QUEUED)
                 } else if (item.getStatus() == DownloadItem.COMPLETED && !item.isFinishedFileAvailable()) {
@@ -528,6 +613,7 @@ open class TorrentService : Service(), TorrentServerListener {
     fun streamTorrent(torrentUrl: String, torrentFile: String) {
         stopped = false
         if (server.isStreaming()) return
+        streamProfile = LibraryStore.activeProfileId(this)
         wakeLock?.takeIf { it.isHeld }?.release()
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PCT:TorrentService_WakeLock").also { it.acquire() }
@@ -536,6 +622,7 @@ open class TorrentService : Service(), TorrentServerListener {
                 val reuse = if (PrefUtils.get(this, Prefs.REMOVE_CACHE, true)) null else torrentUrl
                 StreamCache.acquire(File(ButterApplication.getStreamDir()), reuse).also { streamCache = it }
             } catch (error: IOException) {
+                streamProfile = null
                 wakeLock?.takeIf { it.isHeld }?.release()
                 wakeLock = null
                 listeners.forEach { it.onStreamError(null, error) }
@@ -565,12 +652,14 @@ open class TorrentService : Service(), TorrentServerListener {
                 notifyDownloadListeners()
             }
             stopCurrentTorrent()
+            listeners.toList().forEach { it.onStreamError(null, error) }
             startNextDownload()
         }
     }
 
     private fun stopCurrentTorrent() {
         stopped = true
+        streamProfile = null
         server.removeListener(this)
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
@@ -590,6 +679,9 @@ open class TorrentService : Service(), TorrentServerListener {
     }
 
     fun stopEphemeralStreaming() = stopStreaming()
+
+    /** Source changes share the native torrent server with managed downloads. */
+    fun canSwitchPlaybackSource() = activeDownload == null && managedPlaybackId == null
     /** Keep the existing download and ask the native session to reconnect. */
     fun retryStreaming() {
         server.resumeSession()
@@ -681,6 +773,19 @@ open class TorrentService : Service(), TorrentServerListener {
         var completedDownload = false
         val item = activeDownload
         if (item != null) {
+            val profile = LibraryStore.activeProfileId(this)
+            val permitted = downloadAllowedForProfile(item, profile) &&
+                (!item.isAutomatic() || SmartDownloads.decision(this, item, profile, downloads) == SmartDownloadDecision.QUEUE)
+            if (!permitted) {
+                item.setStatus(DownloadItem.QUEUED)
+                activeDownload = null
+                managedPlaybackId = null
+                stopCurrentTorrent()
+                persistDownloads()
+                notifyDownloadListeners()
+                startNextDownload()
+                return
+            }
             item.setProgress(status.progress)
             item.setSeeds(status.seeds)
             item.setSpeed(status.downloadSpeed)
@@ -746,6 +851,38 @@ open class TorrentService : Service(), TorrentServerListener {
                     Timber.e(error, "Could not save download queue")
                 }
             }
+        }
+
+        /** Read the authorized queue without starting the torrent engine. Call on the main thread. */
+        @JvmStatic fun downloadSnapshot(context: Context): List<DownloadItem> {
+            instance?.let { return it.getDownloads() }
+            val profile = LibraryStore.activeProfileId(context)
+            val file = File(context.filesDir, "download-queue.json")
+            val items = synchronized(stateLock) {
+                try {
+                    val text = AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val array = JSONArray(text)
+                    buildList {
+                        for (index in 0 until array.length()) {
+                            val item = DownloadItem.fromJson(array.getJSONObject(index))
+                            item.assignProfile(LibraryStore.DEFAULT_PROFILE)
+                            add(item)
+                        }
+                    }
+                } catch (_: IOException) {
+                    emptyList()
+                } catch (error: Exception) {
+                    Timber.w(error, "Could not read download queue")
+                    emptyList()
+                }
+            }
+            return items.filter { it.isAuthorizedFor(context, profile) }
+        }
+
+        /** Recheck a running queue after a profile change. Safe when the service is stopped. */
+        @JvmStatic fun refreshDownloadsForProfile() {
+            val service = instance ?: return
+            service.main.post { if (instance === service) service.refreshDownloadPolicy() }
         }
 
         @JvmStatic fun bindHere(context: Context, connection: ServiceConnection) {

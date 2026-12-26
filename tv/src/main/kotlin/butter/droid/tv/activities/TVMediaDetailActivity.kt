@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Bundle
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
+import butter.droid.base.utils.LibraryStore
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.base.TVBaseActivity
@@ -17,6 +18,7 @@ import butter.droid.tv.utils.BackgroundUpdater
 
 class TVMediaDetailActivity : TVBaseActivity() {
     private val background = BackgroundUpdater()
+    private var currentMedia: Media? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,6 +26,8 @@ class TVMediaDetailActivity : TVBaseActivity() {
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_media_details)
         val media = intent.getParcelableExtra<Media>(EXTRA_ITEM) ?: return finish()
+        if (!LibraryStore.allows(this, media)) return finish()
+        currentMedia = media
         background.initialise(this, R.color.black)
         updateBackground(media.headerImage)
         postponeEnterTransition()
@@ -34,6 +38,11 @@ class TVMediaDetailActivity : TVBaseActivity() {
             supportFragmentManager.executePendingTransactions()
         }
         startPostponedEnterTransition()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!LibraryStore.allows(this, currentMedia)) finish()
     }
 
     override fun onDestroy() {

@@ -44,6 +44,7 @@ class Show : Media {
     fun forEpisodeDialog(): Show = Show().also { copy ->
         copy.videoId = videoId
         copy.imdbId = imdbId
+        copy.ageRating = ageRating
         copy.title = title
         copy.image = image
         copy.fullImage = fullImage
@@ -55,6 +56,8 @@ class Show : Media {
         episodes.forEach { source ->
             copy.episodes.add(Episode().also { episode ->
                 episode.videoId = source.videoId
+                episode.imdbId = source.imdbId ?: imdbId
+                episode.ageRating = source.ageRating ?: ageRating
                 episode.imdbId = source.imdbId
                 episode.title = source.title
                 episode.showName = title

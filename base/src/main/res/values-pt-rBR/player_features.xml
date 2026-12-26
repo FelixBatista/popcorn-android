@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_features">Opções de reprodução</string>
+    <string name="player_preferred_audio">Idioma de áudio preferido</string>
+    <string name="player_preferred_subtitle">Idioma de legenda preferido</string>
+    <string name="player_sleep_timer">Temporizador</string>
+    <string name="player_timer_off">Desligado</string>
+    <string name="player_timer_minutes">%1$d minutos</string>
+    <string name="player_statistics">Estatísticas de reprodução</string>
+    <string name="player_change_source">Trocar fonte</string>
+    <string name="player_sources_unavailable">A troca de fonte está indisponível</string>
+    <string name="player_source_restart_message">Não foi possível verificar a equivalência das versões. Iniciar a nova fonte do começo?</string>
+    <string name="player_source_restart">Iniciar do começo</string>
+    <string name="player_source_restoring">Não foi possível abrir a nova fonte. Retornando à fonte anterior.</string>
+    <string name="player_autoplay">Reproduzir próximo episódio automaticamente</string>
+    <string name="player_next_episode">Próximo episódio</string>
+    <string name="player_next_countdown">Próximo episódio em %1$d segundos</string>
+    <string name="player_play_now">Reproduzir agora</string>
+    <string name="player_skip_intro">Pular abertura</string>
+    <string name="player_skip_credits">Pular créditos</string>
+    <string name="player_subtitle_background">Fundo da legenda</string>
+    <string name="player_subtitle_style">Aparência da legenda</string>
+    <string name="player_auto">Automático</string>
+    <string name="player_no_metrics">Indisponível</string>
+    <string name="player_background_none">Transparente</string>
+    <string name="player_background_dark">Escuro</string>
+    <string name="player_color_white">Branco</string>
+    <string name="player_color_yellow">Amarelo</string>
+    <string name="player_color_black">Preto</string>
+    <string name="player_color_cyan">Ciano</string>
+    <string name="player_loading_episode">Carregando fontes do episódio</string>
+    <string name="open_subtitle_file">Abrir arquivo de legenda</string>
+    <item type="id" name="action_skip_marker" />
+    <string name="player_lock_touch">Bloquear toques</string>
+    <string name="player_unlock_touch">Desbloquear toques</string>
+    <string name="player_stat_codec">Codec de vídeo</string>
+    <string name="player_stat_position">Posição</string>
+    <string name="player_stat_duration">Duração</string>
+    <string name="player_stat_decoded">Quadros decodificados</string>
+    <string name="player_stat_displayed">Quadros exibidos</string>
+    <string name="player_stat_lost">Quadros perdidos</string>
+    <string name="player_stat_download">Download</string>
+</resources>

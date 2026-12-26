@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.view.Menu
+import android.view.MenuItem
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -23,6 +25,8 @@ import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.library.LibraryActions
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.AnimUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.PixelUtils
@@ -59,6 +63,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         super.onCreate(savedInstanceState)
         initializeLayout(R.layout.activity_mediadetail)
         val current = intent.getParcelableExtra<Media>(EXTRA_MEDIA) ?: return finish()
+        if (!LibraryStore.allows(this, current)) return finish()
         media = current
         val bar = findViewById<Toolbar>(R.id.toolbar)
         val scroller = findViewById<ObservableParallaxScrollView>(R.id.scrollview)
@@ -119,12 +124,32 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
 
     override fun onResume() {
         super.onResume()
+        if (!LibraryStore.allows(this, media)) { finish(); return }
         supportInvalidateOptionsMenu()
         mService?.stopEphemeralStreaming()
         BeamPlayerNotificationService.cancelNotification()
     }
 
-    override fun playStream(streamInfo: StreamInfo) {
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        super.onCreateOptionsMenu(menu)
+        menu.add(Menu.NONE, MENU_LIBRARY, Menu.NONE, R.string.plan3_library)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_LIBRARY) {
+            media?.let { LibraryActions.show(this, StreamInfo(it, null, null, null)) }
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    override fun playStream(streamInfo: StreamInfo) = playStream(streamInfo, null)
+
+    fun playEpisodeStream(streamInfo: StreamInfo, show: Show) = playStream(streamInfo, show)
+
+    private fun playStream(streamInfo: StreamInfo, show: Show?) {
+        if (!LibraryStore.allows(this, streamInfo.getMedia())) return
         if (PrefUtils.get(this, Prefs.WIFI_ONLY, true) && !NetworkUtils.isWifiConnected(this) &&
             !NetworkUtils.isEthernetConnected(this) && NetworkUtils.isNetworkConnected(this)) {
             @Suppress("DEPRECATION")
@@ -134,7 +159,9 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         mService?.showDownloadNotification()
         scroll?.smoothScrollTo(0, 0)
         val image = background
-        if (image != null) {
+        if (show != null) {
+            StreamLoadingActivity.startEpisode(this, streamInfo, show)
+        } else if (image != null) {
             val name = ViewCompat.getTransitionName(image) ?: "hero"
             StreamLoadingActivity.startActivity(this, streamInfo, Pair.create(image as View, name))
         } else StreamLoadingActivity.startActivity(this, streamInfo)
@@ -182,6 +209,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
     }
 
     companion object {
+        private const val MENU_LIBRARY = 0x7301
         private const val EXTRA_MEDIA = "media"
         @JvmStatic fun startActivity(context: Context, media: Media?) {
             if (media != null) context.startActivity(Intent(context, MediaDetailActivity::class.java).putExtra(EXTRA_MEDIA, media))

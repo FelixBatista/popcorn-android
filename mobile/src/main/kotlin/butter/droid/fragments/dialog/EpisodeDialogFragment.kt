@@ -122,7 +122,7 @@ class EpisodeDialogFragment : DialogFragment() {
         fun playChoice(choice: StreamPicker.Choice) {
             val activity = activity as? MediaDetailActivity ?: return
             smoothDismiss()
-            activity.playStream(info(choice))
+            activity.playEpisodeStream(info(choice), currentShow)
         }
         val streams = StreamPicker(view, ::select, ::playChoice) { choice ->
             val service = (activity as? MediaDetailActivity)?.getTorrentService()
@@ -218,7 +218,7 @@ class EpisodeDialogFragment : DialogFragment() {
 
         @JvmStatic fun newInstance(show: Show, episode: Episode) = EpisodeDialogFragment().apply {
             arguments = Bundle().apply {
-                putParcelable(EXTRA_SHOW, show.forEpisodeDialog())
+                putParcelable(EXTRA_SHOW, show.forPlayback())
                 putParcelable(EXTRA_EPISODE, episode)
             }
         }

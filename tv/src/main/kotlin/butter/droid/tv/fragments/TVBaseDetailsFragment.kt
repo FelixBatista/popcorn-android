@@ -20,6 +20,9 @@ import androidx.leanback.widget.ListRowPresenter
 import androidx.leanback.widget.OnActionClickedListener
 import butter.droid.base.providers.media.MediaProvider
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.library.LibraryActions
+import butter.droid.base.torrent.StreamInfo
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
 import butter.droid.tv.activities.TVMediaDetailActivity
@@ -40,6 +43,10 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         super.onActivityCreated(savedInstanceState)
         mediaItem = requireNotNull(arguments?.getParcelable(EXTRA_ITEM))
+        if (!LibraryStore.allows(requireContext(), mediaItem)) {
+            activity?.finish()
+            return
+        }
         val selector = ClassPresenterSelector()
         val presenter = FullWidthDetailsOverviewRowPresenter(detailPresenter(), DetailsOverviewLogoPresenter()).apply {
             setBackgroundColor(mediaItem.color)
@@ -60,6 +67,10 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
                 val detail = items?.firstOrNull() ?: return
                 ThreadUtils.runOnUiThread {
                     if (generation != token || !isAdded || view == null) return@runOnUiThread
+                    if (!LibraryStore.allows(requireContext(), detail)) {
+                        activity?.finish()
+                        return@runOnUiThread
+                    }
                     mediaItem = detail
                     rows.clear()
                     rows.add(createOverview(detail))
@@ -103,6 +114,16 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
         rows.notifyArrayItemRangeChanged(0, 1)
     }
 
+    protected fun addLibraryActions() {
+        addAction(Action(LIBRARY_ACTION, getString(R.string.plan3_library)))
+    }
+
+    protected fun handleLibraryAction(action: Action): Boolean {
+        if (action.id != LIBRARY_ACTION) return false
+        activity?.let { LibraryActions.show(it, StreamInfo(mediaItem, null, null, null)) }
+        return true
+    }
+
     protected abstract fun loadDetails(callback: MediaProvider.Callback)
     protected abstract fun detailPresenter(): AbstractDetailsDescriptionPresenter
     protected abstract fun onDetailLoaded()
@@ -115,6 +136,7 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
     }
 
     companion object {
+        private const val LIBRARY_ACTION = 0x7301L
         const val EXTRA_ITEM = "item"
         const val EXTRA_HERO_URL = "hero_url"
     }

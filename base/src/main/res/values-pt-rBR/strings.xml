@@ -67,6 +67,10 @@
   <string name="auto_updates">Atualizações automáticas</string>
   <string name="check_for_updates">Verificar atualizações</string>
   <string name="last_check">Última verificação</string>
+  <string name="update_check_current">Você já tem a versão mais recente.</string>
+  <string name="update_check_unavailable">Atualizações indisponíveis nesta versão.</string>
+  <string name="update_check_failed">Não foi possível verificar atualizações. Tente novamente mais tarde.</string>
+  <string name="update_check_busy">Uma verificação de atualizações já está em andamento.</string>
   <string name="about_app">Sobre</string>
   <string name="version">Versão</string>
   <string name="changelog">Mudanças</string>

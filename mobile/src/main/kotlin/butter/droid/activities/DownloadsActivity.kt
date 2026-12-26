@@ -24,6 +24,7 @@ import butter.droid.base.torrent.DownloadFileProvider
 import butter.droid.base.torrent.DownloadItem
 import butter.droid.base.torrent.TorrentService
 import butter.droid.base.utils.PlaybackResumeStore
+import butter.droid.base.utils.LibraryStore
 import butter.droid.utils.ToolbarUtils
 import java.io.File
 
@@ -97,6 +98,8 @@ class DownloadsActivity : TorrentBaseActivity(), TorrentService.DownloadListener
     override fun onDownloadsChanged() = refresh()
 
     override fun play(item: DownloadItem) {
+        val profile = LibraryStore.activeProfileId(this)
+        if (!item.isAuthorizedFor(this, profile)) return
         if (item.isFinishedFileAvailable()) {
             val file = File(item.getFilePath())
             val info = item.toStreamInfo(Uri.fromFile(file).toString())

@@ -32,8 +32,10 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import butter.droid.base.activities.TorrentActivity
+import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.fragments.BaseVideoPlayerFragment
+import butter.droid.base.vlc.PlayerThumbnailPreview
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Episode
@@ -67,6 +69,8 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private var rewind: RewindAction? = null
     private var nextAction: PlaybackControlsRow.SkipNextAction? = null
     private var previousAction: PlaybackControlsRow.SkipPreviousAction? = null
+    private var advancedAction: Action? = null
+    private var preview: PlayerThumbnailPreview? = null
     private var info: StreamInfo? = null
     private var show: Show? = null
     private var next: Episode? = null
@@ -78,6 +82,8 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private var selectedAction = 0L
     private var mode = NONE
     private var seekAmount = 0
+    private var seekDirection = NONE
+    private var heldSeek = false
     private var speed = SeekForwardEvent.MINIMUM_SEEK_SPEED
     private var buffered = 0
     private var current = 0
@@ -86,20 +92,28 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private val seekTick = object : Runnable {
         override fun run() {
             if (mode == NONE) {
-                val expected = if (seekAmount >= 0 && selectedAction == forward?.id) FORWARD else
-                    if (selectedAction == rewind?.id) BACKWARD else NONE
-                if (seekAmount > 0) when (expected) {
+                preview?.close()
+                preview = null
+                if (seekAmount > 0) when (seekDirection) {
                     FORWARD -> EventBus.getDefault().post(SeekForwardEvent().apply { seek = seekAmount })
                     BACKWARD -> EventBus.getDefault().post(SeekBackwardEvent().apply { setSeek(seekAmount) })
                 }
                 seekAmount = 0
+                seekDirection = NONE
                 return
             }
             val delta = if (mode == FORWARD) speed else -speed
             val target = (controls.currentTime.toLong() + delta).coerceIn(0, controls.totalTime.coerceAtLeast(0).toLong()).toInt()
             val actual = kotlin.math.abs(target - controls.currentTime)
             if (actual > 0) {
+                heldSeek = true
                 controls.currentTime = target
+                if (preview == null) {
+                    val location = info?.getVideoLocation().orEmpty()
+                    if (location.startsWith("file://") || location.startsWith("/") || location.startsWith("content://"))
+                        preview = activity?.let { PlayerThumbnailPreview(it, location) }
+                }
+                preview?.show(target.toLong())
                 seekAmount = (seekAmount.toLong() + actual).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 rows.notifyArrayItemRangeChanged(0, 1)
             }
@@ -190,8 +204,14 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
             }
             scale.id -> EventBus.getDefault().post(ScaleVideoEvent())
             captions.id -> EventBus.getDefault().post(ConfigureSubtitleEvent())
+            forward?.id -> if (!heldSeek) EventBus.getDefault().post(SeekForwardEvent().apply { seek = 10_000 })
+            rewind?.id -> if (!heldSeek) EventBus.getDefault().post(SeekBackwardEvent().apply { setSeek(10_000) })
             previousAction?.id -> previous?.let(::playEpisode)
             nextAction?.id -> next?.let(::playEpisode)
+            advancedAction?.id -> (activity?.supportFragmentManager?.findFragmentById(R.id.fragment)
+                as? BaseVideoPlayerFragment)?.showAdvancedPlayerSettings()
+            R.id.action_local_devices.toLong() -> startActivity(
+                android.content.Intent(requireContext(), butter.droid.base.pairing.PairingActivity::class.java))
         }
         if (action is PlaybackControlsRow.MultiAction) notifyAction(action)
     }
@@ -212,6 +232,8 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
             if (direction != NONE) {
                 cancelSeek()
                 mode = direction
+                seekDirection = direction
+                heldSeek = false
                 handler.postDelayed(seekTick, 100)
                 handler.postDelayed(speedTick, 5000)
             }
@@ -222,8 +244,12 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     private fun cancelSeek() {
         handler.removeCallbacks(seekTick)
         handler.removeCallbacks(speedTick)
+        preview?.close()
+        preview = null
         mode = NONE
         seekAmount = 0
+        seekDirection = NONE
+        heldSeek = false
         speed = SeekForwardEvent.MINIMUM_SEEK_SPEED
     }
 
@@ -302,6 +328,15 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
                 ClosedCaptioningAction.ON else ClosedCaptioningAction.OFF)
         }
         secondary.add(scale)
+        advancedAction = Action(R.id.action_player_features.toLong()).apply {
+            icon = ResourcesCompat.getDrawable(resources, R.drawable.ic_av_volume, host.theme)
+            label1 = getString(R.string.player_features)
+        }
+        secondary.add(advancedAction)
+        secondary.add(Action(R.id.action_local_devices.toLong()).apply {
+            icon = ResourcesCompat.getDrawable(resources, android.R.drawable.ic_menu_share, host.theme)
+            label1 = getString(butter.droid.base.R.string.plan3_local_devices)
+        })
         if (subtitlesEnabled) secondary.add(captions)
         rows.add(controls)
         presenter.setOnActionClickedListener(this)
@@ -356,7 +391,9 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
 
     private fun showSources(episode: Episode) {
         val host = activity ?: return
-        val entries = episode.torrents.orEmpty().entries.toList()
+        val entries = DefaultQuality.prioritize(host, episode.torrents.orEmpty().entries.sortedBy { it.key }) {
+            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
         val dialog = AlertDialog.Builder(host).setTitle(episode.title)
         when (entries.size) {
             0 -> dialog.setMessage(R.string.no_video_found).show()

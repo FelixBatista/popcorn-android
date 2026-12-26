@@ -56,9 +56,32 @@ class TorrentPlaybackTest {
             torrent.get().getVideoStream().use { assertArrayEquals(data, it.readBytes()) }
             val server = TorrentStreamWebServer("127.0.0.1", 0)
             server.setVideoTorrent(torrent.get())
+            val subtitles = File(dir, "sample.srt").apply { writeText("1\n00:00:00,000 --> 00:00:01,000\nTest\n") }
+            server.setSrtSubtitleLocation(subtitles)
             try {
                 server.start()
-                val range = URL(server.getStreamUrl()).openConnection() as HttpURLConnection
+                val url = URL(server.getStreamUrl())
+                fun status(address: String, method: String = "GET"): Int {
+                    val connection = URL(address).openConnection() as HttpURLConnection
+                    connection.requestMethod = method
+                    connection.connectTimeout = 5000; connection.readTimeout = 10000
+                    return try { connection.responseCode } finally { connection.disconnect() }
+                }
+                assertEquals(403, status("${url.protocol}://${url.authority}/video.mp4"))
+                val token = url.path.split('/')[1]
+                val wrongToken = (if (token[0] == '0') "1" else "0") + token.drop(1)
+                assertEquals(403, status(url.toString().replace(token, wrongToken)))
+                assertEquals(403, status(url.toString().replace("video.mp4", "video.mkv")))
+                assertEquals(403, status(url.toString(), "POST"))
+                assertEquals(200, status(url.toString(), "HEAD"))
+                val subtitleUrl = url.toString().substringBeforeLast('.') + ".srt"
+                val subtitle = URL(subtitleUrl).openConnection() as HttpURLConnection
+                try {
+                    assertEquals(200, subtitle.responseCode)
+                    subtitle.inputStream.use { assertEquals(subtitles.readText(), it.bufferedReader().readText()) }
+                } finally { subtitle.disconnect() }
+                assertEquals(403, status("${url.protocol}://${url.authority}/video.srt"))
+                val range = url.openConnection() as HttpURLConnection
                 range.connectTimeout = 5000; range.readTimeout = 10000
                 range.setRequestProperty("Range", "bytes=-128")
                 try {
@@ -66,10 +89,10 @@ class TorrentPlaybackTest {
                     assertEquals("bytes 16256-16383/16384", range.getHeaderField("Content-Range"))
                     range.inputStream.use { assertArrayEquals(data.copyOfRange(data.size - 128, data.size), it.readBytes()) }
                 } finally { range.disconnect() }
-                val invalid = URL(server.getStreamUrl()).openConnection() as HttpURLConnection
+                val invalid = url.openConnection() as HttpURLConnection
                 invalid.setRequestProperty("Range", "bytes=16384-")
                 try { assertEquals(416, invalid.responseCode) } finally { invalid.disconnect() }
-            } finally { server.stop() }
+            } finally { server.stop(); subtitles.delete() }
         } finally { engine.stopStream(); torrentFile.delete(); File(dir, "sample.mp4").delete() }
     }
 }

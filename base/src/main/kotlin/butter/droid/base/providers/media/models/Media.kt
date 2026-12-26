@@ -21,6 +21,8 @@ abstract class Media : Parcelable {
     @JvmField var year: String? = null
     @JvmField var genre: String? = null
     @JvmField var rating: String? = null
+    // Content certification is separate from the audience score and may be absent.
+    @Transient @JvmField var ageRating: String? = null
     @JvmField var isMovie: Boolean? = false
     @JvmField var image: String? = null
     @JvmField var fullImage: String? = null

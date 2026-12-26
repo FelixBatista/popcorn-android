@@ -11,6 +11,11 @@ data class Download(
     val progress: Float = 0f,
     val path: String? = null,
     val error: String? = null,
+    val profileId: String = "default",
+    val mediaId: String? = null,
+    val titleId: String? = null,
+    val automatic: Boolean = false,
+    val sizeBytes: Long? = null,
 )
 
 object DownloadPolicy {

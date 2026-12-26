@@ -14,6 +14,7 @@ import butter.droid.base.fragments.BaseStreamLoadingFragment
 import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.utils.PlaybackResumeStore
+import butter.droid.base.utils.SourceSwitch
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
@@ -48,6 +49,7 @@ class TVStreamLoadingFragment : BaseStreamLoadingFragment() {
         )
         views = ui
         ui.external.setOnClickListener {
+            if (!isCurrentProfileAllowed()) return@setOnClickListener
             val info = mStreamInfo ?: return@setOnClickListener
             val intent = DefaultPlayer.createIntent(info, info.getVideoLocation())
             if (DefaultPlayer.start(intent)) setExternalPlayerIntent(intent)
@@ -125,7 +127,18 @@ class TVStreamLoadingFragment : BaseStreamLoadingFragment() {
         val info = mStreamInfo ?: return
         if (!isAdded || host.isFinishing) return
         info.setVideoLocation(location)
-        val position = PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
+        if (SourceSwitch.startPlayerIfNeeded(host, TVVideoPlayerActivity::class.java, TVVideoPlayerActivity.EXTRA_STREAM_INFO,
+                TVVideoPlayerActivity.EXTRA_SHOW_INFO, info)) return
+        val position = if (host.intent.hasExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_POSITION))
+            host.intent.getLongExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_POSITION, 0).coerceAtLeast(0)
+        else PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
+        if (host.intent.hasExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_PAUSED)) {
+            val show = host.intent.getParcelableExtra<Show>(TVStreamLoadingActivity.EXTRA_SHOW_INFO)
+            TVVideoPlayerActivity.launch(host, info, show, position,
+                host.intent.getBooleanExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_PAUSED, true))
+            host.finish()
+            return
+        }
         val intent = DefaultPlayer.createIntent(info, location)
         mPlayingExternal = DefaultPlayer.start(intent)
         if (mPlayingExternal) {

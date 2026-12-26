@@ -59,6 +59,11 @@ import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StringUtils
 import butter.droid.base.utils.VersionUtils
+import butter.droid.base.vlc.PlayerThumbnailPreview
+import butter.droid.base.providers.media.models.Show
+import butter.droid.base.torrent.StreamInfo
+import butter.droid.activities.StreamLoadingActivity
+import butter.droid.base.utils.SourceSwitch
 import butter.droid.base.widget.StrokedTextView
 import butter.droid.widget.ButterSeekBar
 import butter.droid.widget.StrokedRobotoTextView
@@ -84,6 +89,9 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
     )
 
     private var views: PlayerViews? = null
+    private var preview: PlayerThumbnailPreview? = null
+    private var unlockButton: android.widget.Button? = null
+    private var repeatedSeek: Runnable? = null
     private var audio: AudioManager? = null
     private var gestures: GestureDetectorCompat? = null
     private var displayController: ExternalDisplayController? = null
@@ -164,14 +172,29 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
         ui.play.setOnClickListener { togglePlayPause() }
         ui.rewind.setOnClickListener { seekBackwardClick() }
         ui.forward.setOnClickListener { seekForwardClick() }
+        installRepeatedSeek(ui.forward, 1)
+        installRepeatedSeek(ui.rewind, -1)
         view.findViewById<View>(R.id.scale_button).setOnClickListener { scaleClick() }
         view.findViewById<View>(R.id.stop_button).setOnClickListener { (activity as? VideoPlayerActivity)?.stopPlayback() }
         ui.subtitleButton.setOnClickListener { subsClick() }
         ui.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onStartTrackingTouch(seekBar: SeekBar) = setSeeking(true)
-            override fun onStopTrackingTouch(seekBar: SeekBar) = setSeeking(false)
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                setSeeking(true)
+                val location = mCallback?.getInfo()?.getVideoLocation().orEmpty()
+                if (location.startsWith("file://") || location.startsWith("/") || location.startsWith("content://")) {
+                    preview?.close()
+                    preview = activity?.let { PlayerThumbnailPreview(it, location) }
+                    preview?.show(seekBar.progress.toLong())
+                }
+            }
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                setSeeking(false)
+                preview?.close()
+                preview = null
+            }
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (fromUser && isSeeking()) {
+                    preview?.show(progress.toLong())
                     setLastSubtitleCaption(null)
                     setCurrentTime(progress.toLong())
                     onProgressChanged(getCurrentTime(), getDuration())
@@ -227,6 +250,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
             .isVisible = displayController?.hasExternalDisplay() == true
         item(MENU_PLAYBACK_SPEED, R.string.playback_speed, null, MenuItem.SHOW_AS_ACTION_NEVER)
         item(MENU_OPEN_EXTERNAL, R.string.open_in_external_player, null, MenuItem.SHOW_AS_ACTION_NEVER)
+        item(MENU_LOCAL_DEVICES, butter.droid.base.R.string.plan3_local_devices, null, MenuItem.SHOW_AS_ACTION_NEVER)
         item(MENU_PICTURE_IN_PICTURE, R.string.picture_in_picture, null, MenuItem.SHOW_AS_ACTION_NEVER)
             .isVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && displayController?.isShowingExternalDisplay() != true
     }
@@ -237,6 +261,10 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
         MENU_PLAYBACK_SPEED -> { showPlaybackSpeedSelector(); true }
         MENU_PICTURE_IN_PICTURE -> { enterPictureInPicture(); true }
         MENU_OPEN_EXTERNAL -> { openInExternalPlayer(); true }
+        MENU_LOCAL_DEVICES -> {
+            startActivity(android.content.Intent(requireContext(), butter.droid.base.pairing.PairingActivity::class.java))
+            true
+        }
         else -> super.onOptionsItemSelected(item)
     }
 
@@ -263,6 +291,11 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
     }
 
     override fun onDestroyView() {
+        repeatedSeek?.let(handler::removeCallbacks)
+        repeatedSeek = null
+        preview?.close()
+        preview = null
+        removeUnlockButton()
         displayController?.stop()
         displayController = null
         decor?.setOnSystemUiVisibilityChangeListener(null)
@@ -279,6 +312,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
 
     @Suppress("DEPRECATION")
     fun onTouchEvent(event: MotionEvent): Boolean {
+        if (unlockButton != null) return true
         val ui = views ?: return false
         val host = activity ?: return false
         gestures?.onTouchEvent(event)
@@ -485,6 +519,75 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
         views?.subtitleButton?.visibility = if (enabled) View.VISIBLE else View.INVISIBLE
     }
 
+    private fun installRepeatedSeek(button: View, direction: Int) {
+        button.setOnLongClickListener {
+            repeatedSeek?.let(handler::removeCallbacks)
+            val task = object : Runnable {
+                var step = 10_000
+                override fun run() {
+                    seek(direction * step)
+                    step = (step * 2).coerceAtMost(60_000)
+                    handler.postDelayed(this, 500)
+                }
+            }
+            repeatedSeek = task
+            handler.post(task)
+            true
+        }
+        button.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                repeatedSeek?.let(handler::removeCallbacks)
+                repeatedSeek = null
+            }
+            false
+        }
+    }
+
+    override fun supportsTouchLock() = true
+
+    override fun lockTouches() {
+        val host = activity ?: return
+        val content = host.findViewById<FrameLayout>(android.R.id.content)
+        removeUnlockButton()
+        hideOverlay()
+        val button = android.widget.Button(host).apply {
+            setText(R.string.player_unlock_touch)
+            setOnClickListener {
+                removeUnlockButton()
+                showOverlay()
+            }
+        }
+        val params = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+        content.addView(button, params)
+        unlockButton = button
+    }
+
+    private fun removeUnlockButton() {
+        val button = unlockButton ?: return
+        (button.parent as? ViewGroup)?.removeView(button)
+        unlockButton = null
+    }
+
+    override fun onSubtitleStyleChanged() {
+        val host = context ?: return
+        val subtitle = views?.subtitles ?: return
+        subtitle.setTextColor(PrefUtils.get(host, Prefs.SUBTITLE_COLOR, Color.WHITE))
+        subtitle.setStrokeColor(PrefUtils.get(host, Prefs.SUBTITLE_STROKE_COLOR, Color.BLACK))
+        subtitle.setStrokeWidth(TypedValue.COMPLEX_UNIT_DIP, PrefUtils.get(host, Prefs.SUBTITLE_STROKE_WIDTH, 2))
+        subtitle.setBackgroundColor(if (PrefUtils.get(host, SUBTITLE_BACKGROUND, false)) 0x99000000.toInt() else Color.TRANSPARENT)
+    }
+
+    override fun startNextEpisode(info: StreamInfo, show: Show) {
+        activity?.let { StreamLoadingActivity.startEpisode(it, info, show) }
+    }
+
+    override fun launchSourceSwitch(
+        selected: StreamInfo, previous: StreamInfo, show: Show?, position: Long, previousPosition: Long, profile: String, paused: Boolean,
+    ): Boolean = activity?.let {
+        SourceSwitch.launch(it, StreamLoadingActivity::class.java, selected, previous, show, position, previousPosition, profile, paused)
+    } ?: false
+
     override fun updateSubtitleSize(size: Int) {
         val subtitle = views?.subtitles ?: return
         if (size <= 0) subtitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, (getActiveVideoDisplayHeight().coerceAtLeast(1) * 0.05f).let(Math::round).toFloat())
@@ -520,6 +623,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
     }
 
     private fun openInExternalPlayer() {
+        if (!isCurrentProfile()) return
         val info = mCallback?.getInfo()
         if (info == null) {
             showPlayerInfo(getString(R.string.no_external_player))
@@ -561,6 +665,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
     private fun updatePlayerMenu() { if (isAdded) activity?.invalidateOptionsMenu() }
 
     override fun startBeamPlayerActivity() {
+        if (!isCurrentProfile()) return
         val info = mCallback?.getInfo() ?: return
         val host = activity ?: return
         BeamPlayerActivity.startActivity(host, info, getCurrentTime())
@@ -799,6 +904,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
         private const val MENU_PLAYBACK_SPEED = 0x7103
         private const val MENU_PICTURE_IN_PICTURE = 0x7104
         private const val MENU_OPEN_EXTERNAL = 0x7105
+        private const val MENU_LOCAL_DEVICES = 0x7106
         private val PLAYBACK_SPEEDS = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
         private const val FADE_OUT_OVERLAY = 5000L
         private const val FADE_OUT_INFO = 1000L

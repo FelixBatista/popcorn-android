@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="action_player_features" />
+    <string name="player_features">Playback options</string>
+    <string name="player_preferred_audio">Preferred audio language</string>
+    <string name="player_preferred_subtitle">Preferred subtitle language</string>
+    <string name="player_sleep_timer">Sleep timer</string>
+    <string name="player_timer_off">Off</string>
+    <string name="player_timer_minutes">%1$d minutes</string>
+    <string name="player_statistics">Playback statistics</string>
+    <string name="player_change_source">Change source</string>
+    <string name="player_sources_unavailable">Source switching is unavailable</string>
+    <string name="player_source_restart_message">The timelines cannot be verified. Start the new source from the beginning?</string>
+    <string name="player_source_restart">Start from the beginning</string>
+    <string name="player_source_restoring">Could not open the new source. Returning to the previous source.</string>
+    <string name="player_autoplay">Autoplay next episode</string>
+    <string name="player_next_episode">Next episode</string>
+    <string name="player_next_countdown">Next episode in %1$d seconds</string>
+    <string name="player_play_now">Play now</string>
+    <string name="player_skip_intro">Skip intro</string>
+    <string name="player_skip_credits">Skip credits</string>
+    <string name="player_subtitle_background">Subtitle background</string>
+    <string name="player_subtitle_style">Subtitle appearance</string>
+    <string name="player_auto">Automatic</string>
+    <string name="player_no_metrics">Unavailable</string>
+    <string name="player_background_none">Transparent</string>
+    <string name="player_background_dark">Dark</string>
+    <string name="player_color_white">White</string>
+    <string name="player_color_yellow">Yellow</string>
+    <string name="player_color_black">Black</string>
+    <string name="player_color_cyan">Cyan</string>
+    <string name="player_loading_episode">Loading episode sources</string>
+    <string name="open_subtitle_file">Open subtitle file</string>
+    <item type="id" name="action_skip_marker" />
+    <string name="player_lock_touch">Lock touch controls</string>
+    <string name="player_unlock_touch">Unlock touch controls</string>
+    <string name="player_stat_codec">Video codec</string>
+    <string name="player_stat_position">Position</string>
+    <string name="player_stat_duration">Duration</string>
+    <string name="player_stat_decoded">Decoded frames</string>
+    <string name="player_stat_displayed">Displayed frames</string>
+    <string name="player_stat_lost">Lost frames</string>
+    <string name="player_stat_download">Download</string>
+</resources>

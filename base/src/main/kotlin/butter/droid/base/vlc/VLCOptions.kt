@@ -18,7 +18,7 @@ object VLCOptions {
     const val HW_ACCELERATION_FULL = 2
     const val MEDIA_VIDEO = 0x01
     const val MEDIA_NO_HWACCEL = 0x02
-    private const val MEDIA_PAUSED = 0x04
+    const val MEDIA_PAUSED = 0x04
     const val MEDIA_FORCE_AUDIO = 0x08
     const val MEDIA_NO_DIRECT_RENDER = 0x10
 
@@ -34,10 +34,15 @@ object VLCOptions {
             add("--avcodec-skip-idct"); add(if (frameSkip) "2" else "0")
             add("--subsdec-encoding"); add(subtitlesEncoding)
             add("--stats")
+            addAll(chromaOptions(chroma))
             if (caching > 0) add("--network-caching=$caching")
             add(if (verbose) "-vvv" else "--quiet")
         }
     }
+
+    internal fun chromaOptions(chroma: String?): List<String> =
+        if (chroma in setOf("RV16", "RV32", "YV12")) listOf("--android-display-chroma", checkNotNull(chroma))
+        else emptyList()
 
     private fun deblocking(): Int {
         val machine = VLCUtil.getMachineSpecs() ?: return -1

@@ -24,6 +24,7 @@ abstract class TorrentBaseActivity : AppCompatActivity(), TorrentServerListener,
     @JvmField protected var mHandler = Handler(Looper.getMainLooper())
     @JvmField protected var mService: TorrentService? = null
     private var serviceBound = false
+    protected open val needsTorrentService: Boolean get() = true
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             val current = (binder as TorrentService.ServiceBinder).getService()
@@ -52,7 +53,7 @@ abstract class TorrentBaseActivity : AppCompatActivity(), TorrentServerListener,
 
     override fun onStart() {
         super.onStart()
-        if (!serviceBound) {
+        if (needsTorrentService && !serviceBound) {
             TorrentService.bindHere(this, connection)
             serviceBound = true
         }

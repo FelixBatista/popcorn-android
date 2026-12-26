@@ -2,17 +2,19 @@
 
 package butter.droid.base.torrent
 
+import android.content.Context
 import butter.droid.base.providers.media.models.Episode
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.media.models.Show
+import butter.droid.base.utils.LibraryStore
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 
 /** Persistent metadata for one selected torrent file. */
 class DownloadItem private constructor(
-    private val id: String,
+    private var id: String,
     private val title: String?,
     private val videoId: String?,
     private val image: String?,
@@ -38,6 +40,9 @@ class DownloadItem private constructor(
     private var episodeNumber = 0
     private var subtitleLanguage = ""
     private var subtitleUrl = ""
+    private var profileId: String? = null
+    private var automatic = false
+    private var ageRating: String? = null
 
     fun getId() = id
     fun getTitle() = title
@@ -57,6 +62,16 @@ class DownloadItem private constructor(
     fun getSeeds() = seedCount
     fun getSpeed() = speedValue
     fun getError() = errorMessage
+    fun getProfileId() = profileId
+    fun isAutomatic() = automatic
+    fun mediaKey() = videoId.orEmpty().ifEmpty { id }
+    fun editionKey() = listOf(torrentUrl.orEmpty(), torrentFile.orEmpty(), quality.orEmpty()).joinToString("|")
+    fun assignProfile(profile: String, automatic: Boolean = false) {
+        if (profileId != null) return
+        profileId = profile
+        this.automatic = automatic
+        if (automatic || profile != "default") id = "profile:${profile.length}:$profile:$id"
+    }
 
     fun setStatus(status: String?) { currentStatus = status }
     fun setStorageDirectory(value: String?) { directory = value.orEmpty() }
@@ -67,6 +82,11 @@ class DownloadItem private constructor(
     fun setError(value: String?) { errorMessage = value.orEmpty() }
 
     fun isFinishedFileAvailable() = currentStatus == COMPLETED && path.isNotEmpty() && File(path).isFile
+
+    /** Queue entries are playable only by their owner and under the current rating policy. */
+    fun isAuthorizedFor(context: Context, profile: String = LibraryStore.activeProfileId(context)): Boolean =
+        profile == LibraryStore.activeProfileId(context) && profileId == profile &&
+            LibraryStore.allows(context, toStreamInfo(null).getMedia(), profile)
 
     fun toJson(): JSONObject {
         val json = JSONObject()
@@ -96,6 +116,9 @@ class DownloadItem private constructor(
             json.put("episodeNumber", episodeNumber)
             json.put("subtitleLanguage", subtitleLanguage)
             json.put("subtitleUrl", subtitleUrl)
+            json.put("profileId", profileId)
+            json.put("automatic", automatic)
+            json.put("ageRating", ageRating)
         } catch (_: JSONException) {
             // Preserve the readable fields if a legacy record contains a non-finite number.
         }
@@ -132,6 +155,8 @@ class DownloadItem private constructor(
                 headerImage = this@DownloadItem.headerImage
             }
         }
+        media.ageRating = ageRating
+        if (media is Movie && !ageRating.isNullOrBlank()) media.certification = ageRating
         if (subtitleLanguage.isNotEmpty() && subtitleUrl.isNotEmpty()) {
             media.subtitles = hashMapOf(subtitleLanguage to subtitleUrl)
         }
@@ -157,6 +182,9 @@ class DownloadItem private constructor(
                 if (media == null) "" else media.headerImage,
                 torrent.url, torrent.file, quality, torrent.source, torrent.sizeBytes, System.currentTimeMillis(),
             ).apply {
+                ageRating = media?.ageRating
+                if (ageRating.isNullOrBlank() && media is Movie)
+                    ageRating = media.certification?.takeUnless { it.equals("n/a", true) }
                 subtitleLanguage = info.getSubtitleLanguage().orEmpty()
                 if (subtitleLanguage.isNotEmpty()) subtitleUrl = media?.subtitles?.get(subtitleLanguage).orEmpty()
                 if (media is Episode) {
@@ -190,6 +218,9 @@ class DownloadItem private constructor(
             episodeNumber = json.optInt("episodeNumber", 0)
             subtitleLanguage = json.optString("subtitleLanguage", "")
             subtitleUrl = json.optString("subtitleUrl", "")
+            profileId = json.optString("profileId", "").takeIf(String::isNotBlank)
+            automatic = json.optBoolean("automatic", false)
+            ageRating = json.optString("ageRating", "").takeIf(String::isNotBlank)
         }
     }
 }

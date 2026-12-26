@@ -18,6 +18,7 @@ import javax.crypto.spec.PBEParameterSpec
  */
 class ObscuredSharedPreferences(context: Context, private val delegate: SharedPreferences) :
     SharedPreferences by delegate {
+    private val decodedValues = DecodedPreferenceCache()
     private val salt by lazy {
         requireNotNull(Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID))
             .toByteArray(Charsets.UTF_8)
@@ -27,21 +28,33 @@ class ObscuredSharedPreferences(context: Context, private val delegate: SharedPr
         if (value is String) decode(value) else value
     }
 
+    private inline fun <T> read(key: String?, default: T, parse: (String) -> T?, raw: () -> T): T {
+        val encoded = try {
+            delegate.getString(key, null)
+        } catch (_: ClassCastException) {
+            // Some older installations may have values stored as native primitives.
+            return try { raw() } catch (_: ClassCastException) { default }
+        }
+        return encoded?.let(::decode)?.let(parse) ?: default
+    }
+
     override fun getString(key: String?, defValue: String?): String? =
-        delegate.getString(key, null)?.let(::decode) ?: defValue
+        read(key, defValue, { it }, { defValue })
     override fun getBoolean(key: String?, defValue: Boolean): Boolean =
-        delegate.getString(key, null)?.let(::decode)?.toBooleanStrictOrNull() ?: defValue
+        read(key, defValue, String::toBooleanStrictOrNull) { delegate.getBoolean(key, defValue) }
     override fun getInt(key: String?, defValue: Int): Int =
-        delegate.getString(key, null)?.let(::decode)?.toIntOrNull() ?: defValue
+        read(key, defValue, String::toIntOrNull) { delegate.getInt(key, defValue) }
     override fun getLong(key: String?, defValue: Long): Long =
-        delegate.getString(key, null)?.let(::decode)?.toLongOrNull() ?: defValue
+        read(key, defValue, String::toLongOrNull) { delegate.getLong(key, defValue) }
     override fun getFloat(key: String?, defValue: Float): Float =
-        delegate.getString(key, null)?.let(::decode)?.toFloatOrNull() ?: defValue
+        read(key, defValue, String::toFloatOrNull) { delegate.getFloat(key, defValue) }
 
     override fun edit(): Editor = Editor(delegate.edit())
 
     inner class Editor(private val editor: SharedPreferences.Editor) : SharedPreferences.Editor {
-        override fun putString(key: String?, value: String?): Editor = apply { editor.putString(key, encode(value.orEmpty())) }
+        override fun putString(key: String?, value: String?): Editor = apply {
+            if (value == null) editor.remove(key) else editor.putString(key, encode(value))
+        }
         override fun putBoolean(key: String?, value: Boolean): Editor = putString(key, value.toString())
         override fun putInt(key: String?, value: Int): Editor = putString(key, value.toString())
         override fun putLong(key: String?, value: Long): Editor = putString(key, value.toString())
@@ -56,7 +69,9 @@ class ObscuredSharedPreferences(context: Context, private val delegate: SharedPr
     private fun encode(value: String): String =
         Base64.encodeToString(cipher(Cipher.ENCRYPT_MODE).doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
 
-    private fun decode(value: String): String? = try {
+    private fun decode(value: String): String? = decodedValues.getOrDecode(value, ::decrypt)
+
+    private fun decrypt(value: String): String? = try {
         String(cipher(Cipher.DECRYPT_MODE).doFinal(Base64.decode(value, Base64.DEFAULT)), Charsets.UTF_8)
     } catch (_: Exception) {
         // A corrupt value must never erase the rest of the user's preferences.

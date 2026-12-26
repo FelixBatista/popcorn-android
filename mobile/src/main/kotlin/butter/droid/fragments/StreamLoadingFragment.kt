@@ -14,12 +14,15 @@ import butter.droid.MobileButterApplication
 import butter.droid.R
 import butter.droid.activities.BeamPlayerActivity
 import butter.droid.activities.VideoPlayerActivity
+import butter.droid.activities.StreamLoadingActivity
+import butter.droid.base.providers.media.models.Show
 import butter.droid.base.beaming.BeamManager
 import butter.droid.base.content.preferences.DefaultPlayer
 import butter.droid.base.fragments.BaseStreamLoadingFragment
 import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment
 import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.PlaybackResumeStore
+import butter.droid.base.utils.SourceSwitch
 import butter.droid.base.utils.ThreadUtils
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
@@ -49,6 +52,7 @@ class StreamLoadingFragment : BaseStreamLoadingFragment() {
         )
         views = ui
         ui.external.setOnClickListener {
+            if (!isCurrentProfileAllowed()) return@setOnClickListener
             val info = mStreamInfo ?: return@setOnClickListener
             val intent = DefaultPlayer.createIntent(info, info.getVideoLocation())
             if (DefaultPlayer.start(intent)) setExternalPlayerIntent(intent)
@@ -133,15 +137,27 @@ class StreamLoadingFragment : BaseStreamLoadingFragment() {
         val info = mStreamInfo ?: return
         if (!isAdded || host.isFinishing) return
         info.setVideoLocation(location)
-        val position = PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
+        if (SourceSwitch.startPlayerIfNeeded(host, VideoPlayerActivity::class.java, VideoPlayerActivity.INFO,
+                StreamLoadingActivity.EXTRA_SHOW, info)) return
+        @Suppress("DEPRECATION")
+        val show = host.intent.getParcelableExtra<Show>(StreamLoadingActivity.EXTRA_SHOW)
+        val position = if (host.intent.hasExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_POSITION))
+            host.intent.getLongExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_POSITION, 0).coerceAtLeast(0)
+        else PlaybackResumeStore.get(host, info).takeIf { it > 0 } ?: resumePosition.toLong()
+        if (host.intent.hasExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_PAUSED)) {
+            VideoPlayerActivity.startEpisode(host, info, show, position,
+                host.intent.getBooleanExtra(butter.droid.base.pairing.PairingRuntime.HANDOFF_PAUSED, true))
+            host.finish()
+            return
+        }
         when {
             BeamManager.getInstance(host).isConnected -> BeamPlayerActivity.startActivity(host, info, position)
-            DefaultPlayer.hasExternalDisplay(host) -> VideoPlayerActivity.startActivity(host, info, position)
+            DefaultPlayer.hasExternalDisplay(host) -> VideoPlayerActivity.startEpisode(host, info, show, position)
             else -> {
                 val intent = DefaultPlayer.createIntent(info, location)
                 mPlayingExternal = DefaultPlayer.start(intent)
                 if (mPlayingExternal) setExternalPlayerIntent(intent)
-                else VideoPlayerActivity.startActivity(host, info, position)
+                else VideoPlayerActivity.startEpisode(host, info, show, position)
             }
         }
         if (mPlayingExternal) views?.external?.visibility = View.VISIBLE else host.finish()

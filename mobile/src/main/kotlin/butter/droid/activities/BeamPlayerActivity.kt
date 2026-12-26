@@ -14,6 +14,7 @@ import butter.droid.base.beaming.BeamManager
 import butter.droid.base.fragments.BaseVideoPlayerFragment
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentService
+import butter.droid.base.utils.LibraryStore
 import butter.droid.fragments.BeamPlayerFragment
 import butter.droid.fragments.dialog.OptionDialogFragment
 
@@ -22,6 +23,7 @@ class BeamPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callbac
     private var fragment: BeamPlayerFragment? = null
     private var info: StreamInfo? = null
     private var position = 0L
+    private var profileId: String? = null
     private val beam get() = BeamManager.getInstance(this)
 
     @Suppress("DEPRECATION")
@@ -30,7 +32,8 @@ class BeamPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callbac
         MobileButterApplication.getAppContext().component.inject(this)
         super.onCreate(savedInstanceState)
         info = intent.getParcelableExtra(INFO)
-        if (info == null) { finish(); return }
+        profileId = LibraryStore.activeProfileId(this)
+        if (info == null || !LibraryStore.allows(this, info?.getMedia())) { finish(); return }
         position = intent.getLongExtra(RESUME_POSITION, 0).coerceAtLeast(0)
         initializeLayout(R.layout.activity_beamplayer)
         fragment = supportFragmentManager.findFragmentById(R.id.beam_fragment) as? BeamPlayerFragment
@@ -42,6 +45,11 @@ class BeamPlayerActivity : ButterBaseActivity(), BaseVideoPlayerFragment.Callbac
 
     override fun onResume() {
         super.onResume()
+        if (profileId != LibraryStore.activeProfileId(this) || !LibraryStore.allows(this, info?.getMedia())) {
+            beam.stopVideo()
+            finish()
+            return
+        }
         if (mService?.checkStopped() == true) finish()
     }
 

@@ -88,6 +88,16 @@ Para comparar limites de conexão, execute a mesma matriz com `--connections 200
 
 O harness também oferece os cenários `upgrade-seed` e `upgrade-verify`. Em um emulador dedicado, instale a linha de base, prepare o arquivo com `--stage-only` e execute `upgrade-seed`. Instale a candidata com `adb -s SERIAL install -r -t` e execute `upgrade-verify`. O resultado verifica preferências, posição, histórico recente, registro da fila e o checksum do arquivo. O cenário `initial-wait` recebe `-e source URL` de uma variante inédita do torrent e testa o aviso e a nova tentativa antes do player. O seeder precisa estar acessível pelo encaminhamento da porta 49300.
 
+Para verificar também a migração do Plano 3, execute `plan3-upgrade-verify` depois de instalar a candidata. Esse cenário abre a biblioteca pelo aplicativo e consulta o banco em modo somente leitura. Os campos `activityResumed`, `libraryMigrationCompleted`, `positionPreserved` e `continueWatchingPreserved` devem ser verdadeiros. Repita após `am force-stop` para verificar a persistência.
+
+```bash
+adb -s "$SERIAL" shell am instrument -w -e scenario upgrade-seed \
+  org.popcorntime.benchmark.mobile/org.popcorntime.benchmark.BenchmarkInstrumentation
+adb -s "$SERIAL" install -r -t "$CANDIDATE_APK"
+adb -s "$SERIAL" shell am instrument -w -e scenario plan3-upgrade-verify \
+  org.popcorntime.benchmark.mobile/org.popcorntime.benchmark.BenchmarkInstrumentation
+```
+
 Para a sessão longa, gere o perfil `long-mkv` ou forneça um arquivo autorizado com duas horas e execute `--long --scenario active --fixture caminho/plan1-arquivo.mkv` com o seeder servindo o mesmo arquivo. Use `--scenario local` para reprodução local. O script coleta PSS a cada cinco minutos e compara as medianas dos primeiros e últimos 20 minutos após o aquecimento. Revise também os logs de crash e ANR e confirme a liberação da memória ao fechar o player. Uma sessão interrompida invalida o aceite. Cenários exclusivos de torrent dispensam a cópia local adicional do arquivo.
 
 ## Macrobenchmarks e perfis

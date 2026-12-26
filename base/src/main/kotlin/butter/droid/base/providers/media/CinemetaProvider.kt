@@ -124,6 +124,16 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
             val values = node.get("genres")?.takeIf { it.isArray } ?: node.get("genre")
             return values?.takeIf { it.isArray }?.map { it.asText("").trim() }?.filter(String::isNotEmpty)?.joinToString(", ").orEmpty()
         }
+        private fun names(node: JsonNode, vararg fields: String): List<String> {
+            for (field in fields) {
+                val value = node.get(field) ?: continue
+                val names = if (value.isArray) value.map { entry ->
+                    if (entry.isObject) text(entry, "name") else entry.asText("").trim()
+                } else value.asText("").split(",").map(String::trim)
+                if (names.any(String::isNotEmpty)) return names.filter(String::isNotEmpty)
+            }
+            return emptyList()
+        }
         private fun trailer(node: JsonNode): String {
             for ((field, key) in listOf("trailerStreams" to "ytId", "trailers" to "source")) {
                 val id = text(node.get(field)?.takeIf { it.isArray && it.size() > 0 }?.get(0), key)
@@ -141,6 +151,7 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
             item.year = first(node, "year", "releaseInfo")
             item.genre = genresText(node)
             item.rating = text(node, "imdbRating").ifEmpty { "-1" }
+            item.ageRating = first(node, "certification", "rated", "ageRating").takeIf(String::isNotEmpty)
             val synopsis = first(node, "description", "overview")
             val runtime = text(node, "runtime")
             when (item) {
@@ -150,7 +161,10 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
             item.image = text(node, "poster")
             item.fullImage = item.image.orEmpty().replace("/small/", "/medium/")
             item.headerImage = text(node, "background")
-            if (item is Movie) item.trailer = trailer(node)
+            if (item is Movie) {
+                item.trailer = trailer(node)
+                item.ageRating?.let { item.certification = it }
+            }
             if (item is Show) {
                 item.tvdbId = text(node, "tvdb_id")
                 val videos = node.get("videos")?.takeIf { it.isArray }
@@ -164,6 +178,7 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
                     val episodeNumber = number(video, "episode", "number")
                     if (season <= 0 || episodeNumber <= 0) continue
                     val episode = Episode()
+                    episode.ageRating = item.ageRating
                     episode.showName = item.title
                     episode.imdbId = item.imdbId
                     episode.videoId = text(video, "id")
@@ -178,6 +193,8 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
                     item.episodes.add(episode)
                 }
             }
+            AndroidCatalogDiscovery.remember(item, names(node, "genres", "genre"),
+                names(node, "cast", "actors"), names(node, "director", "directors"))
             return item
         }
         private fun sortCatalog(items: ArrayList<Media>, filters: MediaProvider.Filters?) {

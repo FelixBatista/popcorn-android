@@ -1516,9 +1516,9 @@ public abstract class NanoHTTPD {
 
         @Override
         public void close() throws IOException {
-            if (this.data != null) {
-                this.data.close();
-            }
+            InputStream stream = this.data;
+            this.data = null;
+            if (stream != null) stream.close();
         }
 
         /**
@@ -1618,11 +1618,16 @@ public abstract class NanoHTTPD {
                 }
                 pw.append("\r\n");
                 pw.flush();
-                sendBodyWithCorrectTransferAndEncoding(outputStream, pending);
+                // HEAD carries the same headers as GET, but never a response body.
+                // Sending it corrupts the next response on a persistent connection.
+                if (this.requestMethod != Method.HEAD) {
+                    sendBodyWithCorrectTransferAndEncoding(outputStream, pending);
+                }
                 outputStream.flush();
-                safeClose(this.data);
             } catch (IOException ioe) {
                 NanoHTTPD.LOG.log(Level.SEVERE, "Could not send response to the client", ioe);
+            } finally {
+                safeClose(this);
             }
         }
 
@@ -1640,8 +1645,9 @@ public abstract class NanoHTTPD {
                 } catch (NumberFormatException ex) {
                     LOG.severe("content-length was no number " + contentLengthString);
                 }
+            } else {
+                pw.print("Content-Length: " + size + "\r\n");
             }
-            pw.print("Content-Length: " + size + "\r\n");
             return size;
         }
 

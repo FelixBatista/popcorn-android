@@ -25,7 +25,7 @@ class ShowDetailSeasonFragment : BaseDetailFragment() {
         list.setOnItemClickListener { view ->
             val episode = episodes.getOrNull(list.indexOfChild(view))
             if (show != null && episode != null && parentFragmentManager.findFragmentByTag("episode_dialog") == null) {
-                EpisodeDialogFragment.newInstance(show.forEpisodeDialog(), episode)
+                EpisodeDialogFragment.newInstance(show, episode)
                     .show(parentFragmentManager, "episode_dialog")
             }
         }

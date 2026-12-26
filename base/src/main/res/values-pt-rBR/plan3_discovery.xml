@@ -1,0 +1,15 @@
+<resources>
+    <string name="plan3_smart_downloads">Baixar próximos episódios automaticamente</string>
+    <string name="plan3_smart_downloads_metered">Permitir downloads automáticos em redes limitadas</string>
+    <string name="plan3_smart_downloads_quota">Limite de armazenamento dos downloads automáticos</string>
+    <string name="plan3_recommended">Recomendado</string>
+    <string name="plan3_recommendation_uncertain">Recomendado · informações limitadas</string>
+    <string name="plan3_search_filters">Filtros de busca</string>
+    <string name="plan3_genre">Gênero</string>
+    <string name="plan3_year">Ano</string>
+    <string name="plan3_certification">Classificação etária</string>
+    <string name="plan3_similar">Títulos semelhantes</string>
+    <string name="plan3_discover">Descobrir</string>
+    <string name="plan3_voice_search">Busca por voz</string>
+    <string name="plan3_clear_filters">Limpar filtros</string>
+</resources>

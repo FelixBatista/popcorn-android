@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import butter.droid.base.R
+import butter.droid.base.utils.LibraryStore
 import kotlin.math.roundToInt
 
 /** Settings shared by the phone and TV interfaces. */
@@ -23,6 +24,7 @@ class ServiceEndpointsActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (LibraryStore.activeProfile(this).child) { finish(); return }
         padding = (24 * resources.displayMetrics.density).roundToInt()
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -45,6 +47,7 @@ class ServiceEndpointsActivity : Activity() {
             catalog.setText(ServiceEndpoints.defaultCatalog())
             streams.setText(ServiceEndpoints.defaultStreams())
             anime.setText("")
+            subtitleKey.setText("")
         }
         button(android.R.string.cancel, ::finish)
     }
@@ -65,6 +68,7 @@ class ServiceEndpointsActivity : Activity() {
     }
 
     private fun save() {
+        if (LibraryStore.activeProfile(this).child) { finish(); return }
         val catalogUrl = ServiceEndpoints.normalize(catalog.text.toString())
         val streamUrl = ServiceEndpoints.normalize(streams.text.toString())
         val animeUrl = ServiceEndpoints.normalize(anime.text.toString())

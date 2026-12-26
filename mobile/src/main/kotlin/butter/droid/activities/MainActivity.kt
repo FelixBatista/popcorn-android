@@ -23,11 +23,13 @@ import butter.droid.base.beaming.BeamPlayerNotificationService
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.manager.youtube.YouTubeManager
+import butter.droid.base.library.LibraryActivity
 import butter.droid.base.providers.media.AnimeProvider
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentSourceResolver
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.reportUsableFrame
 import butter.droid.base.utils.ProviderUtils
 import butter.droid.base.vpn.VPNManager
@@ -62,7 +64,9 @@ class MainActivity : ButterBaseActivity(), ProviderManager.OnProviderChangeListe
         }
         val data = intent.data
         if (intent.action == Intent.ACTION_VIEW && data != null) {
+            if (!LibraryStore.allows(this, null)) { finish(); return }
             TorrentSourceResolver.resolve(this, data) { location ->
+                if (!LibraryStore.allows(this, null)) { finish(); return@resolve }
                 StreamLoadingActivity.startActivity(this, StreamInfo(location))
                 finish()
             }
@@ -133,6 +137,8 @@ class MainActivity : ButterBaseActivity(), ProviderManager.OnProviderChangeListe
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             isVisible = VideoPlayerActivity.hasActivePlayer()
         }
+        menu.add(Menu.NONE, MENU_LIBRARY, Menu.NONE, R.string.plan3_library)
+        menu.add(Menu.NONE, MENU_DEVICES, Menu.NONE, R.string.plan3_devices)
         return true
     }
 
@@ -143,6 +149,11 @@ class MainActivity : ButterBaseActivity(), ProviderManager.OnProviderChangeListe
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
         MENU_RETURN_TO_PLAYER -> VideoPlayerActivity.returnToActivePlayer(this)
+        MENU_LIBRARY -> { startActivity(Intent(this, LibraryActivity::class.java)); true }
+        MENU_DEVICES -> {
+            startActivity(Intent().setClassName(this, "butter.droid.base.pairing.PairingActivity"))
+            true
+        }
         android.R.id.home -> false
         R.id.action_playertests -> { openPlayerTestDialog(); true }
         R.id.action_search -> { SearchActivity.startActivity(this); true }
@@ -206,5 +217,9 @@ class MainActivity : ButterBaseActivity(), ProviderManager.OnProviderChangeListe
         else VideoPlayerActivity.startActivity(this, info, 0)
     }
 
-    private companion object { const val MENU_RETURN_TO_PLAYER = 0x7201 }
+    private companion object {
+        const val MENU_RETURN_TO_PLAYER = 0x7201
+        const val MENU_LIBRARY = 0x7302
+        const val MENU_DEVICES = 0x7303
+    }
 }

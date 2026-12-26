@@ -25,6 +25,7 @@ import butter.droid.base.torrent.Magnet
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentHealth
 import butter.droid.base.utils.LocaleUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.PrefUtils
 import butter.droid.fragments.base.BaseDetailFragment
@@ -86,9 +87,13 @@ class MovieDetailFragment : BaseDetailFragment() {
                     .show(parentFragmentManager, "overlay_fragment")
             }
         }
+        view.findViewById<View>(R.id.similar_titles).setOnClickListener {
+            butter.droid.activities.SearchActivity.startSimilar(requireContext(), current)
+        }
         val trailer = view.findViewById<Button>(R.id.watch_trailer)
         trailer.visibility = if (current.trailer.isNullOrEmpty()) View.GONE else View.VISIBLE
         trailer.setOnClickListener {
+            if (!LibraryStore.allows(context, current)) return@setOnClickListener
             val url = current.trailer ?: return@setOnClickListener
             if (youtube.isYouTubeUrl(url)) youtube.openVideo(context, url)
             else VideoPlayerActivity.startActivity(requireContext(), StreamInfo(current, null, null, "", null, "", url))

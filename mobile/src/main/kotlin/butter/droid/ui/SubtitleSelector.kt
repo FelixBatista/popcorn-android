@@ -12,6 +12,8 @@ import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.utils.LocaleUtils
+import butter.droid.base.utils.LibraryStore
+import org.popcorntime.shared.TrackLanguage
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StringUtils
 import butter.droid.base.utils.ThreadUtils
@@ -56,8 +58,11 @@ class SubtitleSelector(
                 }
                 selector.setData(names)
                 selector.setListener { position, _ -> select(position) }
-                val preferred = PrefUtils.get(root.context, Prefs.SUBTITLE_DEFAULT, "en")
-                val index = languages.indexOf(preferred).coerceAtLeast(0)
+                val profile = LibraryStore.activeProfileId(root.context)
+                val preferred = LibraryStore.getLanguage(root.context, profile, "subtitle")
+                    ?.takeIf { it.isNotEmpty() } ?: PrefUtils.get(root.context, Prefs.SUBTITLE_DEFAULT, "en")
+                val index = languages.indexOf(preferred).takeIf { it >= 0 }
+                    ?: TrackLanguage.preferred(languages.drop(1), preferred)?.plus(1) ?: 0
                 selector.setDefault(index)
                 select(index)
                 selector.isClickable = true

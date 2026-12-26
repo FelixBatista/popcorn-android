@@ -10,4 +10,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-dependencies { api project(':stream-torrent'); implementation project(':shared') }
+dependencies {
+    api project(':stream-torrent')
+    implementation project(':shared')
+    testImplementation 'junit:junit:4.13.2'
+}

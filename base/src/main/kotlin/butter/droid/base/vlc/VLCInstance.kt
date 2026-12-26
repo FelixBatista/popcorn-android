@@ -11,7 +11,7 @@ object VLCInstance {
     @JvmStatic fun get(context: Context): LibVLC {
         val app = context.applicationContext
         check(VLCUtil.hasCompatibleCPU(app)) { "LibVLC initialization failed: " + VLCUtil.getErrorMsg() }
-        val chroma = PrefUtils.get(app, Prefs.PIXEL_FORMAT, "")
+        val chroma = PrefUtils.get(app, Prefs.PIXEL_FORMAT, "RV16")
         return LibVLC(app, VLCOptions.getLibOptions(app, true, "UTF-8", true, chroma, false))
     }
 

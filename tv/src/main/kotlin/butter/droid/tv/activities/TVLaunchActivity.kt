@@ -9,6 +9,7 @@ import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentSourceResolver
 import butter.droid.base.utils.PrefUtils
+import butter.droid.base.utils.LibraryStore
 import butter.droid.tv.service.RecommendationScheduler
 
 class TVLaunchActivity : Activity() {
@@ -22,7 +23,9 @@ class TVLaunchActivity : Activity() {
         RecommendationScheduler.scheduleIfEnabled(this)
         val data = intent.data
         if (intent.action == Intent.ACTION_VIEW && data != null) {
+            if (!LibraryStore.allows(this, null)) { finish(); return }
             TorrentSourceResolver.resolve(this, data) { location ->
+                if (!LibraryStore.allows(this, null)) { finish(); return@resolve }
                 TVStreamLoadingActivity.startActivity(this, StreamInfo(location))
                 finish()
             }

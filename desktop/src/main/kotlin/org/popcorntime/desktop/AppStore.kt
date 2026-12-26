@@ -19,6 +19,10 @@ class AppStore(val directory: Path) {
 
     @Synchronized fun setting(key: String, default: String): String = values.getProperty(key, default)
 
+    @Synchronized fun setSetting(key: String, value: String) {
+        values.setProperty(key, value)
+    }
+
     @Synchronized fun position(id: String): Long = values.getProperty("position." + id)?.toLongOrNull()?.coerceAtLeast(0) ?: 0
 
     @Synchronized fun savePosition(id: String, positionMs: Long) {
@@ -40,7 +44,12 @@ class AppStore(val directory: Path) {
                 values.getProperty(prefix + "index")?.toIntOrNull(),
                 DownloadPolicy.restorePhase(phase),
                 values.getProperty(prefix + "progress")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0f,
-                values.getProperty(prefix + "path"))
+                values.getProperty(prefix + "path"),
+                profileId = values.getProperty(prefix + "profile", "default"),
+                mediaId = values.getProperty(prefix + "media"),
+                titleId = values.getProperty(prefix + "titleId"),
+                automatic = values.getProperty(prefix + "automatic") == "true",
+                sizeBytes = values.getProperty(prefix + "size")?.toLongOrNull())
         }
 
     @Synchronized fun saveDownloads(downloads: List<Download>) {
@@ -54,6 +63,11 @@ class AppStore(val directory: Path) {
             values.setProperty(prefix + "progress", item.progress.toString())
             item.fileIndex?.let { values.setProperty(prefix + "index", it.toString()) }
             item.path?.let { values.setProperty(prefix + "path", it) }
+            values.setProperty(prefix + "profile", item.profileId)
+            values.setProperty(prefix + "automatic", item.automatic.toString())
+            item.mediaId?.let { values.setProperty(prefix + "media", it) }
+            item.titleId?.let { values.setProperty(prefix + "titleId", it) }
+            item.sizeBytes?.let { values.setProperty(prefix + "size", it.toString()) }
         }
         flush()
     }

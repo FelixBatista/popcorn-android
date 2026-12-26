@@ -199,107 +199,48 @@ public class SimpleWebServer extends NanoHTTPD {
         return respond(Collections.unmodifiableMap(header), session, uri);
     }
 
-    /**
-     * Serves file from homeDir and its' subdirectories (only). Uses only URI,
-     * ignores all headers and HTTP parameters.
-     */
+    /** Serves a selected file with the same byte-range rules as the video endpoint. */
     public Response serveFile(String uri, Map<String, String> header, File file, String mime) {
-        Response res;
-        try {
-            // Calculate etag
-            String etag = Integer.toHexString((file.getAbsolutePath() + file.lastModified() + "" + file.length()).hashCode());
-
-            // Support (simple) skipping:
-            long startFrom = 0;
-            long endAt = -1;
-            String range = header.get("range");
-            if (range != null) {
-                if (range.startsWith("bytes=")) {
-                    range = range.substring("bytes=".length());
-                    int minus = range.indexOf('-');
-                    try {
-                        if (minus > 0) {
-                            startFrom = Long.parseLong(range.substring(0, minus));
-                            endAt = Long.parseLong(range.substring(minus + 1));
-                        }
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-            }
-
-            // get if-range header. If present, it must match etag or else we
-            // should ignore the range request
-            String ifRange = header.get("if-range");
-            boolean headerIfRangeMissingOrMatching = (ifRange == null || etag.equals(ifRange));
-
-            String ifNoneMatch = header.get("if-none-match");
-            boolean headerIfNoneMatchPresentAndMatching = ifNoneMatch != null && ("*".equals(ifNoneMatch) || ifNoneMatch.equals(etag));
-
-            // Change return code and add Content-Range header when skipping is
-            // requested
-            long fileLen = file.length();
-
-            if (headerIfRangeMissingOrMatching && range != null && startFrom >= 0 && startFrom < fileLen) {
-                // range request that matches current etag
-                // and the startFrom of the range is satisfiable
-                if (headerIfNoneMatchPresentAndMatching) {
-                    // range request that matches current etag
-                    // and the startFrom of the range is satisfiable
-                    // would return range from file
-                    // respond with not-modified
-                    res = newFixedLengthResponse(Response.Status.NOT_MODIFIED, mime, "");
-                    res.addHeader("ETag", etag);
-                } else {
-                    if (endAt < 0) {
-                        endAt = fileLen - 1;
-                    }
-                    long newLen = endAt - startFrom + 1;
-                    if (newLen < 0) {
-                        newLen = 0;
-                    }
-
-                    FileInputStream fis = new FileInputStream(file);
-                    fis.skip(startFrom);
-
-                    res = newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mime, fis, newLen);
-                    res.addHeader("Accept-Ranges", "bytes");
-                    res.addHeader("Content-Length", "" + newLen);
-                    res.addHeader("Content-Range", "bytes " + startFrom + "-" + endAt + "/" + fileLen);
-                    res.addHeader("ETag", etag);
-                }
-            } else {
-
-                if (headerIfRangeMissingOrMatching && range != null && startFrom >= fileLen) {
-                    // return the size of the file
-                    // 4xx responses are not trumped by if-none-match
-                    res = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, NanoHTTPD.MIME_PLAINTEXT, "");
-                    res.addHeader("Content-Range", "bytes */" + fileLen);
-                    res.addHeader("ETag", etag);
-                } else if (range == null && headerIfNoneMatchPresentAndMatching) {
-                    // full-file-fetch request
-                    // would return entire file
-                    // respond with not-modified
-                    res = newFixedLengthResponse(Response.Status.NOT_MODIFIED, mime, "");
-                    res.addHeader("ETag", etag);
-                } else if (!headerIfRangeMissingOrMatching && headerIfNoneMatchPresentAndMatching) {
-                    // range request that doesn't match current etag
-                    // would return entire (different) file
-                    // respond with not-modified
-
-                    res = newFixedLengthResponse(Response.Status.NOT_MODIFIED, mime, "");
-                    res.addHeader("ETag", etag);
-                } else {
-                    // supply the file
-                    res = newFixedFileResponse(file, mime);
-                    res.addHeader("Content-Length", "" + fileLen);
-                    res.addHeader("ETag", etag);
-                }
-            }
-        } catch (IOException ioe) {
-            res = getForbiddenResponse("Reading file failed.");
+        long size = file.length();
+        String etag = "\"" + Integer.toHexString((file.getAbsolutePath() + file.lastModified() + ":" + size).hashCode()) + "\"";
+        String ifNoneMatch = header.get("if-none-match");
+        if ("*".equals(ifNoneMatch) || etag.equals(ifNoneMatch)) {
+            Response response = newFixedLengthResponse(Response.Status.NOT_MODIFIED, mime, "");
+            response.addHeader("ETag", etag);
+            return response;
         }
 
-        return res;
+        String rangeHeader = header.get("range");
+        String ifRange = header.get("if-range");
+        if (ifRange != null && !etag.equals(ifRange)) rangeHeader = null;
+        org.popcorntime.shared.HttpByteRange range = rangeHeader == null ? null :
+                org.popcorntime.shared.HttpByteRange.Companion.parse(rangeHeader, size);
+        if (rangeHeader != null && range == null) {
+            Response response = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, NanoHTTPD.MIME_PLAINTEXT, "");
+            response.addHeader("Content-Range", "bytes */" + size);
+            response.addHeader("ETag", etag);
+            return response;
+        }
+
+        try {
+            FileInputStream stream = new FileInputStream(file);
+            try {
+                stream.getChannel().position(range == null ? 0 : range.getStart());
+            } catch (IOException error) {
+                stream.close();
+                throw error;
+            }
+            Response response = newFixedLengthResponse(range == null ? Response.Status.OK : Response.Status.PARTIAL_CONTENT,
+                    mime, stream, range == null ? size : range.getLength());
+            response.addHeader("Accept-Ranges", "bytes");
+            response.addHeader("ETag", etag);
+            if (range != null) {
+                response.addHeader("Content-Range", "bytes " + range.getStart() + "-" + range.getEndInclusive() + "/" + size);
+            }
+            return response;
+        } catch (IOException error) {
+            return getForbiddenResponse("Reading file failed.");
+        }
     }
 
     protected Response newFixedFileResponse(File file, String mime) throws FileNotFoundException {

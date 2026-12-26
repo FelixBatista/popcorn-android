@@ -1,0 +1,15 @@
+<resources>
+    <string name="plan3_smart_downloads">Download next episodes automatically</string>
+    <string name="plan3_smart_downloads_metered">Allow automatic downloads on metered networks</string>
+    <string name="plan3_smart_downloads_quota">Automatic download storage limit</string>
+    <string name="plan3_recommended">Recommended</string>
+    <string name="plan3_recommendation_uncertain">Recommended · limited information</string>
+    <string name="plan3_search_filters">Search filters</string>
+    <string name="plan3_genre">Genre</string>
+    <string name="plan3_year">Year</string>
+    <string name="plan3_certification">Age rating</string>
+    <string name="plan3_similar">Similar titles</string>
+    <string name="plan3_discover">Discover</string>
+    <string name="plan3_voice_search">Voice search</string>
+    <string name="plan3_clear_filters">Clear filters</string>
+</resources>

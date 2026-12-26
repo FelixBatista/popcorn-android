@@ -83,6 +83,18 @@ class StreamInfo(
     fun getMedia() = media
     fun setSubtitleLanguage(value: String?) { subtitleLanguage = value }
     fun setVideoLocation(value: String?) { videoLocation = value }
+
+    /** Keeps title metadata while discarding the old source's transient playback URL. */
+    fun withSource(url: String?, file: String?, quality: String?): StreamInfo =
+        StreamInfo(media, null, url, file, subtitleLanguage, quality, null).also { copy ->
+            copy.title = title
+            copy.imageUrl = imageUrl
+            copy.headerImageUrl = headerImageUrl
+            copy.showTitle = showTitle
+            copy.showEpisodeTitle = showEpisodeTitle
+            copy.isShow = isShow
+            copy.color = color
+        }
     override fun describeContents() = 0
 
     override fun writeToParcel(dest: Parcel, flags: Int) {

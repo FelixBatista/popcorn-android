@@ -11,6 +11,8 @@ import androidx.leanback.widget.Action
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
+import butter.droid.base.utils.StreamRecommendations
+import butter.droid.base.utils.LibraryStore
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.MediaProvider
@@ -24,6 +26,7 @@ import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
+import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVStreamLoadingActivity
 import butter.droid.tv.presenters.ShowDetailsDescriptionPresenter
 import butter.droid.tv.presenters.showdetail.EpisodeCardPresenter
@@ -51,6 +54,8 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
     override fun detailPresenter(): AbstractDetailsDescriptionPresenter = ShowDetailsDescriptionPresenter()
 
     override fun onDetailLoaded() {
+        addLibraryActions()
+        addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
         if (show.episodes.isNotEmpty()) addAction(Action(1, getString(R.string.tv_browse_episodes)))
         show.episodes.groupBy { it.season }.toSortedMap(reverseOrder()).forEach { (season, episodes) ->
             val presenter = EpisodeCardPresenter(requireActivity()).apply { setOnClickListener(this@TVShowDetailsFragment) }
@@ -61,11 +66,19 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
     }
 
     override fun onActionClicked(action: Action) {
+        val host = activity ?: return
+        if (!LibraryStore.allows(host, show)) return
+        if (handleLibraryAction(action)) return
+        if (action.id == SIMILAR_ACTION) {
+            activity?.let { TVSearchActivity.startSimilar(it, mediaItem) }
+            return
+        }
         if (action.id == 1L) setSelectedPosition(1, true)
     }
 
     override fun onEpisodeClicked(episode: Episode) {
         val host = activity ?: return
+        if (!LibraryStore.allows(host, episode)) return
         if (loadingEpisode) return
         if (!episode.torrents.isNullOrEmpty()) {
             showStreams(episode)
@@ -90,7 +103,9 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
 
     private fun showStreams(episode: Episode) {
         val host = activity ?: return
-        val choices = episode.torrents.orEmpty().entries.sortedBy { it.key }
+        val choices = StreamRecommendations.order(host, episode.torrents.orEmpty().entries.sortedBy { it.key }, { it.value }) {
+            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
         if (choices.size == 1) {
             select(episode, choices.first())
         } else if (choices.isNotEmpty()) {
@@ -102,6 +117,7 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
 
     private fun select(episode: Episode, source: Map.Entry<String, Media.Torrent>) {
         val host = activity ?: return
+        if (!LibraryStore.allows(host, episode)) return
         val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
         val info = StreamInfo(episode, show, source.value.url, source.value.file, subtitle, source.key)
         TVStreamLoadingActivity.startActivity(host, info, show)
@@ -116,6 +132,7 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
     }
 
     companion object {
+        private const val SIMILAR_ACTION = 9103L
         @JvmStatic fun newInstance(media: Media): Fragment = TVShowDetailsFragment().apply {
             arguments = Bundle().apply { putParcelable(EXTRA_ITEM, media) }
         }

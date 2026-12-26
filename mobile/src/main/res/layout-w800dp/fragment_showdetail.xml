@@ -100,6 +100,12 @@
                 >
                 <Button
                     style="@style/Theme.Butter.DetailButton"
+                    android:id="@+id/similar_titles"
+                    android:layout_marginEnd="@dimen/detail_button_margin"
+                    android:text="@string/plan3_similar" />
+
+                <Button
+                    style="@style/Theme.Butter.DetailButton"
                     android:id="@+id/read_more"
                     android:layout_marginRight="@dimen/detail_button_margin"
                     android:layout_marginEnd="@dimen/detail_button_margin"

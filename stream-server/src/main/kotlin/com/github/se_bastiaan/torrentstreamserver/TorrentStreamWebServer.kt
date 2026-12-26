@@ -12,6 +12,7 @@ import org.popcorntime.shared.HttpByteRange
 
 /** Serves verified torrent data and optional subtitles to the player or a casting device. */
 class TorrentStreamWebServer(host: String?, port: Int) : SimpleWebServer(host, port, true) {
+    private val access = StreamAccessPath()
     @Volatile private var torrent: Torrent? = null
     @Volatile private var srtSubtitleFile: File? = null
     @Volatile private var vttSubtitleFile: File? = null
@@ -29,23 +30,25 @@ class TorrentStreamWebServer(host: String?, port: Int) : SimpleWebServer(host, p
         val file = torrent?.videoFile ?: return null
         val extension = file.extension.lowercase(Locale.ROOT).takeIf { it in extensions } ?: "bin"
         val host = hostname?.takeUnless { it == "0.0.0.0" } ?: "127.0.0.1"
-        return "http://$host:$listeningPort/video.$extension"
+        return "http://$host:$listeningPort${access.path("video.$extension")}"
     }
 
     override fun serve(session: IHTTPSession): Response {
+        if (session.method != NanoHTTPD.Method.GET && session.method != NanoHTTPD.Method.HEAD)
+            return getForbiddenResponse("Unsupported method")
+        val current = torrent ?: return getNotFoundResponse()
         val uri = session.uri
-        val extension = uri.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val extension = current.videoFile.extension.lowercase(Locale.ROOT).takeIf { it in extensions } ?: "bin"
         val type = extensions[extension]
-        if (type != null) {
-            val current = torrent ?: return getNotFoundResponse()
+        if (type != null && access.matches(uri, "video.$extension")) {
             return serveTorrent(current, session, type).also { type.setHeaders(it) }
         }
-        val subtitleType = when (extension) {
-            "srt" -> FileType.SRT
-            "vtt" -> FileType.VTT
+        val subtitleType = when {
+            access.matches(uri, "video.srt") -> FileType.SRT
+            access.matches(uri, "video.vtt") -> FileType.VTT
             else -> return getForbiddenResponse("Unsupported location")
         }
-        val file = if (extension == "srt") srtSubtitleFile else vttSubtitleFile
+        val file = if (subtitleType == FileType.SRT) srtSubtitleFile else vttSubtitleFile
         return if (file == null || !file.isFile) getNotFoundResponse()
         else serveFile(uri, session.headers, file, subtitleType.mimeType).also { subtitleType.setHeaders(it) }
     }

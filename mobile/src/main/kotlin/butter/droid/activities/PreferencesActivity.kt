@@ -9,7 +9,6 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.appcompat.widget.Toolbar
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -18,6 +17,7 @@ import butter.droid.R
 import butter.droid.activities.base.ButterBaseActivity
 import butter.droid.adapters.PreferencesListAdapter
 import butter.droid.base.content.preferences.PrefItem
+import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.content.preferences.PreferencesHandler
 import butter.droid.base.fragments.dialog.NumberPickerDialogFragment
 import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment
@@ -33,11 +33,17 @@ import android.widget.EditText
 import java.io.File
 
 class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPreferenceChangeListener, PreferencesHandler {
+    override val needsTorrentService: Boolean get() = false
     private var items: List<PrefItem> = emptyList()
     private lateinit var list: RecyclerView
     private lateinit var toolbar: Toolbar
     private lateinit var root: ViewGroup
     private lateinit var layout: LinearLayoutManager
+    private lateinit var adapter: PreferencesListAdapter
+    private var activePreferenceKey: String? = null
+    private var directoryDialog: AlertDialog? = null
+    private var directoryPath: EditText? = null
+    private var restoredDirectoryPath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         MobileButterApplication.getAppContext().component.inject(this)
@@ -51,32 +57,75 @@ class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPref
         ToolbarUtils.updateToolbarHeight(this, toolbar)
         layout = LinearLayoutManager(this)
         list.layoutManager = layout
+        // The list occupies the available screen space independently of its item count.
+        list.setHasFixedSize(true)
+        items = PreferencesHandler.ItemsGenerator.generate(this, updateManager, false)
+        adapter = PreferencesListAdapter(items) { item ->
+            activePreferenceKey = item.prefKey
+            item.onClick()
+        }
+        list.adapter = adapter
         PrefUtils.getPrefs(this).registerOnSharedPreferenceChangeListener(this)
-        refresh()
+        restoreSelection(savedInstanceState)
     }
 
-    private fun refresh() {
-        val position = layout.findFirstVisibleItemPosition().coerceAtLeast(0)
-        val offset = layout.findViewByPosition(position)?.top ?: 0
+    private fun restoreSelection(state: Bundle?) {
+        if (state == null) return
+        // The selection callbacks live in the activity and are recreated by opening the same row.
+        val restoredDialogs = listOf(DIALOG, ARRAY_DIALOG).mapNotNull(supportFragmentManager::findFragmentByTag)
+        if (restoredDialogs.isNotEmpty()) {
+            supportFragmentManager.beginTransaction().apply { restoredDialogs.forEach { remove(it) } }.commitNow()
+        }
+        val key = state.getString(STATE_SELECTION_KEY) ?: return
+        val item = items.firstOrNull { it.prefKey == key && it.isClickable } ?: return
+        if (restoredDialogs.isEmpty() && !state.containsKey(STATE_DIRECTORY_PATH)) return
+        restoredDirectoryPath = if (state.containsKey(STATE_DIRECTORY_PATH)) state.getString(STATE_DIRECTORY_PATH).orEmpty() else null
+        activePreferenceKey = key
+        item.onClick()
+        restoredDirectoryPath = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        val selectionOpen = supportFragmentManager.findFragmentByTag(DIALOG) != null ||
+            supportFragmentManager.findFragmentByTag(ARRAY_DIALOG) != null || directoryDialog?.isShowing == true
+        if (selectionOpen) {
+            outState.putString(STATE_SELECTION_KEY, activePreferenceKey)
+            if (directoryDialog?.isShowing == true) outState.putString(STATE_DIRECTORY_PATH, directoryPath?.text?.toString().orEmpty())
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun rebuildForConfiguration() {
         items = PreferencesHandler.ItemsGenerator.generate(this, updateManager, false)
-        list.adapter = PreferencesListAdapter(items)
-        layout.scrollToPositionWithOffset(position, offset)
+        adapter.replaceItems(items)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (::list.isInitialized) {
-            refresh()
+            rebuildForConfiguration()
             toolbar.minimumHeight = ResourceUtils.getAttributeDimension(this, theme, R.attr.actionBarSize).toInt()
         }
     }
 
     override fun onSharedPreferenceChanged(preferences: SharedPreferences?, key: String?) {
-        if (::list.isInitialized && items.any { it.prefKey == key }) refresh()
+        if (!::adapter.isInitialized) return
+        if (key == null) {
+            adapter.replaceItems(items)
+            return
+        }
+        // Some rows display a related preference in addition to their own key.
+        val keys = when (key) {
+            Prefs.DEFAULT_PLAYER_NAME -> setOf(Prefs.DEFAULT_PLAYER_NAME, Prefs.DEFAULT_PLAYER)
+            Prefs.SUBTITLE_SIZE_AUTO -> setOf(Prefs.SUBTITLE_SIZE_AUTO, Prefs.SUBTITLE_SIZE)
+            else -> setOf(key)
+        }
+        adapter.refreshPreferences(keys)
     }
 
     override fun onDestroy() {
         PrefUtils.getPrefs(this).unregisterOnSharedPreferenceChangeListener(this)
+        directoryDialog?.dismiss()
         super.onDestroy()
     }
 
@@ -123,6 +172,10 @@ class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPref
             PreferencesHandler.SelectionMode.NUMBER -> openNumber(false)
             PreferencesHandler.SelectionMode.NUMBER_SEEK -> openNumber(true)
             PreferencesHandler.SelectionMode.DIRECTORY -> {
+                restoredDirectoryPath?.let {
+                    chooseDirectory(onClickListener, it)
+                    return
+                }
                 val choices = arrayOf(getString(R.string.storage_automatic), getString(R.string.storage_choose))
                 StringArraySelectorDialogFragment.show(supportFragmentManager, title, choices, -1) { dialog, index ->
                     dialog.dismiss()
@@ -133,16 +186,24 @@ class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPref
         }
     }
 
-    private fun chooseDirectory(callback: PreferencesHandler.OnSelectionListener) {
+    private fun chooseDirectory(callback: PreferencesHandler.OnSelectionListener, restoredPath: String? = null) {
         val roots = (StorageUtils.getAllStorageLocations(this).values + filesDir).distinct()
         val path = EditText(this).apply {
             setSingleLine()
-            setText(roots.first().absolutePath)
+            setText(restoredPath ?: roots.first().absolutePath)
         }
         val dialog = AlertDialog.Builder(this).setTitle(R.string.storage_choose).setView(path)
             .setNeutralButton(R.string.storage_location, null)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok, null).create()
+        directoryDialog = dialog
+        directoryPath = path
+        dialog.setOnDismissListener {
+            if (directoryDialog === dialog) {
+                directoryDialog = null
+                directoryPath = null
+            }
+        }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 AlertDialog.Builder(this).setItems(roots.map { it.absolutePath }.toTypedArray()) { _, index ->
@@ -167,6 +228,9 @@ class PreferencesActivity : ButterBaseActivity(), SharedPreferences.OnSharedPref
 
     companion object {
         private const val DIALOG = "pref_fragment"
+        private const val ARRAY_DIALOG = "overlay_fragment"
+        private const val STATE_SELECTION_KEY = "selection_key"
+        private const val STATE_DIRECTORY_PATH = "directory_path"
         @JvmStatic fun getIntent(context: Context) = Intent(context, PreferencesActivity::class.java)
         @JvmStatic fun startActivity(activity: Activity): Intent = getIntent(activity).also(activity::startActivity)
     }

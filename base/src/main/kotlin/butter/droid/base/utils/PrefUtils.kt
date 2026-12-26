@@ -2,12 +2,24 @@
 package butter.droid.base.utils
 
 import android.content.Context
+import android.content.SharedPreferences
 import butter.droid.base.Constants
 import butter.droid.base.content.ObscuredSharedPreferences
 
 object PrefUtils {
-    @JvmStatic fun getPrefs(context: Context) =
-        ObscuredSharedPreferences(context, context.getSharedPreferences(Constants.PREFS_FILE, Context.MODE_PRIVATE))
+    private data class CachedPreferences(val delegate: SharedPreferences, val wrapper: ObscuredSharedPreferences)
+    @Volatile private var cachedPreferences: CachedPreferences? = null
+
+    @JvmStatic fun getPrefs(context: Context): ObscuredSharedPreferences {
+        val delegate = context.getSharedPreferences(Constants.PREFS_FILE, Context.MODE_PRIVATE)
+        cachedPreferences?.takeIf { it.delegate === delegate }?.let { return it.wrapper }
+        return synchronized(this) {
+            cachedPreferences?.takeIf { it.delegate === delegate }?.wrapper
+                ?: ObscuredSharedPreferences(context.applicationContext ?: context, delegate).also {
+                    cachedPreferences = CachedPreferences(delegate, it)
+                }
+        }
+    }
 
     @JvmStatic fun clear(context: Context) { getPrefs(context).edit().clear().apply() }
     @JvmStatic fun remove(context: Context, key: String) { getPrefs(context).edit().remove(key).apply() }

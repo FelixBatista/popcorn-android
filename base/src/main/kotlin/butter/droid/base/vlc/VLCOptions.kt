@@ -34,10 +34,15 @@ object VLCOptions {
             add("--avcodec-skip-idct"); add(if (frameSkip) "2" else "0")
             add("--subsdec-encoding"); add(subtitlesEncoding)
             add("--stats")
+            addAll(chromaOptions(chroma))
             if (caching > 0) add("--network-caching=$caching")
             add(if (verbose) "-vvv" else "--quiet")
         }
     }
+
+    internal fun chromaOptions(chroma: String?): List<String> =
+        if (chroma in setOf("RV16", "RV32", "YV12")) listOf("--android-display-chroma", checkNotNull(chroma))
+        else emptyList()
 
     private fun deblocking(): Int {
         val machine = VLCUtil.getMachineSpecs() ?: return -1

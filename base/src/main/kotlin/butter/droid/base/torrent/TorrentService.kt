@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -51,7 +52,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /** Owns the Android torrent session, foreground notification, and persistent download queue. */
-open class TorrentService : Service(), TorrentServerListener {
+open class TorrentService : Service(), TorrentServerListener, SharedPreferences.OnSharedPreferenceChangeListener {
     fun interface DownloadListener {
         fun onDownloadsChanged()
     }
@@ -135,6 +136,7 @@ open class TorrentService : Service(), TorrentServerListener {
             setTorrentOptions(torrentOptions())
             startTorrentStream()
         }
+        PrefUtils.getPrefs(this).registerOnSharedPreferenceChangeListener(this)
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) connectivity?.registerDefaultNetworkCallback(networkCallback)
@@ -165,6 +167,7 @@ open class TorrentService : Service(), TorrentServerListener {
 
     override fun onDestroy() {
         Timber.d("onDestroy")
+        PrefUtils.getPrefs(this).unregisterOnSharedPreferenceChangeListener(this)
         activeDownload?.takeIf { it.getStatus() == DownloadItem.DOWNLOADING }?.let {
             it.setStatus(DownloadItem.QUEUED)
             persistDownloads()
@@ -196,6 +199,21 @@ open class TorrentService : Service(), TorrentServerListener {
     override fun onRebind(intent: Intent) {
         super.onRebind(intent)
         if (inForeground) stopServiceNotification()
+    }
+
+    override fun onSharedPreferenceChanged(preferences: SharedPreferences?, key: String?) {
+        if (!::server.isInitialized) return
+        when (key) {
+            Prefs.LIBTORRENT_CONNECTION_LIMIT, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, Prefs.LIBTORRENT_UPLOAD_LIMIT -> {
+                val options = server.getOptions().toBuilder()
+                    .maxConnections(PrefUtils.get(this, Prefs.LIBTORRENT_CONNECTION_LIMIT, 200))
+                    .maxDownloadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_DOWNLOAD_LIMIT, 0))
+                    .maxUploadSpeed(PrefUtils.get(this, Prefs.LIBTORRENT_UPLOAD_LIMIT, 0))
+                    .build()
+                server.setTorrentOptions(options)
+            }
+            Prefs.WIFI_ONLY -> startNextDownload()
+        }
     }
 
     private fun torrentOptions(directory: File = StorageUtils.getDownloadDirectory(this)): TorrentOptions =

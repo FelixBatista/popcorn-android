@@ -20,11 +20,13 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import butter.droid.base.manager.provider.ProviderManager
+import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.MediaProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.utils.ThreadUtils
+import butter.droid.base.utils.PrefUtils
 import butter.droid.tv.BuildConfig
 import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
@@ -78,6 +80,11 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         if (BuildConfig.DEBUG) more.add(MorePresenter.MoreItem(R.id.more_player_tests, getString(R.string.tests), R.drawable.more_player_tests, null))
         more.add(MorePresenter.MoreItem(R.id.more_item_settings, getString(R.string.preferences), R.drawable.ic_settings, null))
         rows.add(ListRow(HeaderItem(4, getString(R.string.more)), more))
+
+        if (savedInstanceState == null &&
+            PrefUtils.get(activity, Prefs.DEFAULT_PROVIDER, ProviderManager.PROVIDER_TYPE_MOVIE) == ProviderManager.PROVIDER_TYPE_SHOW) {
+            setSelectedPosition(1, false)
+        }
 
         load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows, 1, R.string.encountered_error)
         load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies, 0, R.string.movies_error)

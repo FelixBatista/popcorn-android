@@ -32,6 +32,7 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import butter.droid.base.activities.TorrentActivity
+import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.fragments.BaseVideoPlayerFragment
 import butter.droid.base.manager.provider.ProviderManager
@@ -356,7 +357,9 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
 
     private fun showSources(episode: Episode) {
         val host = activity ?: return
-        val entries = episode.torrents.orEmpty().entries.toList()
+        val entries = DefaultQuality.prioritize(host, episode.torrents.orEmpty().entries.sortedBy { it.key }) {
+            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
         val dialog = AlertDialog.Builder(host).setTitle(episode.title)
         when (entries.size) {
             0 -> dialog.setMessage(R.string.no_video_found).show()

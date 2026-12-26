@@ -20,7 +20,7 @@ class PrefItem private constructor(private val context: Context) {
 
     val title: String get() = context.getString(titleResource)
     val value: Any get() {
-        val key = prefKey.orEmpty()
+        val key = prefKey ?: return defaultValue ?: ""
         return when (val default = defaultValue) {
             is Int -> PrefUtils.get(context, key, default)
             is Long -> PrefUtils.get(context, key, default)

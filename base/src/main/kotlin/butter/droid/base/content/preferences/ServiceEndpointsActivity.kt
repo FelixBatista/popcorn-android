@@ -45,6 +45,7 @@ class ServiceEndpointsActivity : Activity() {
             catalog.setText(ServiceEndpoints.defaultCatalog())
             streams.setText(ServiceEndpoints.defaultStreams())
             anime.setText("")
+            subtitleKey.setText("")
         }
         button(android.R.string.cancel, ::finish)
     }

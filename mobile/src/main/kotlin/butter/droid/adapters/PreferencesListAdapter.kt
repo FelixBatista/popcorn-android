@@ -14,7 +14,21 @@ import androidx.recyclerview.widget.RecyclerView
 import butter.droid.R
 import butter.droid.base.content.preferences.PrefItem
 
-class PreferencesListAdapter(private val items: List<PrefItem>) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+class PreferencesListAdapter(
+    private var items: List<PrefItem>,
+    private val onItemClick: (PrefItem) -> Unit
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    fun replaceItems(newItems: List<PrefItem>) {
+        items = newItems
+        notifyDataSetChanged()
+    }
+
+    fun refreshPreferences(keys: Set<String>) {
+        items.forEachIndexed { index, item ->
+            if (item.prefKey?.let(keys::contains) == true) notifyItemChanged(index)
+        }
+    }
+
     override fun getItemCount() = items.size
     override fun getItemViewType(position: Int) = if (items[position].isTitle) HEADER else ROW
 
@@ -38,7 +52,7 @@ class PreferencesListAdapter(private val items: List<PrefItem>) : RecyclerView.A
                 holder.check.visibility = if (checked != null) View.VISIBLE else View.GONE
                 holder.check.isChecked = if (checked != null) item.value as Boolean else false
                 holder.itemView.setOnClickListener {
-                    items.getOrNull(holder.bindingAdapterPosition)?.takeIf { it.isClickable }?.onClick()
+                    items.getOrNull(holder.bindingAdapterPosition)?.takeIf { it.isClickable }?.let(onItemClick)
                 }
                 holder.itemView.isClickable = item.isClickable
             }

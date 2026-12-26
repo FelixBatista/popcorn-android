@@ -12,12 +12,10 @@ import butter.droid.tv.R
 
 @Suppress("DEPRECATION")
 class TVPreferencesListFragment : GuidedStepFragment() {
-    fun interface SelectionListener { fun onSelect(position: Int) }
-    private var listener: SelectionListener? = null
-
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        setSelectedActionPosition(arguments?.getInt(CURRENT, 0)?.coerceAtLeast(0) ?: 0)
+        val count = arguments?.getStringArray(ITEMS)?.size ?: 0
+        if (count > 0) setSelectedActionPosition((arguments?.getInt(CURRENT, 0) ?: 0).coerceIn(0, count - 1))
     }
 
     override fun onCreateGuidance(savedInstanceState: Bundle?): GuidanceStylist.Guidance =
@@ -28,14 +26,20 @@ class TVPreferencesListFragment : GuidedStepFragment() {
         val args = arguments
         val current = args?.getInt(CURRENT, -1) ?: -1
         args?.getStringArray(ITEMS)?.forEachIndexed { index, item ->
-            actions.add(GuidedAction.Builder().id(index.toLong()).checked(index == current).title(item).build())
+            actions.add(GuidedAction.Builder().id(index.toLong()).checkSetId(GuidedAction.DEFAULT_CHECK_SET_ID)
+                .checked(index == current).title(item).build())
         }
         super.onCreateActions(actions, savedInstanceState)
     }
 
     override fun onGuidedActionClicked(action: GuidedAction) {
         super.onGuidedActionClicked(action)
-        listener?.onSelect(action.id.toInt())
+        val position = action.id.toInt()
+        val args = arguments ?: return
+        val items = args.getStringArray(ITEMS) ?: return
+        if (position !in items.indices) return
+        val value = if (args.getBoolean(RETURN_ITEM) && position > 0) items[position] else null
+        (targetFragment as? TVPreferencesFragment)?.onPreferenceSelected(args.getInt(ROW), position, value)
         fragmentManager?.popBackStack()
     }
 
@@ -43,14 +47,18 @@ class TVPreferencesListFragment : GuidedStepFragment() {
         private const val TITLE = "title"
         private const val ITEMS = "items"
         private const val CURRENT = "current"
-        @JvmStatic fun newInstance(title: String, items: Array<String>, current: Int, listener: SelectionListener) =
+        private const val ROW = "row"
+        private const val RETURN_ITEM = "return_item"
+
+        @JvmStatic fun newInstance(title: String, items: Array<String>, current: Int, row: Int, returnItem: Boolean) =
             TVPreferencesListFragment().apply {
                 arguments = Bundle().apply {
                     putString(TITLE, title)
                     putStringArray(ITEMS, items)
                     putInt(CURRENT, current)
+                    putInt(ROW, row)
+                    putBoolean(RETURN_ITEM, returnItem)
                 }
-                this.listener = listener
             }
     }
 }

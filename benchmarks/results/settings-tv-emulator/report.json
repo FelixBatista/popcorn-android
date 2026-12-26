@@ -1,0 +1,258 @@
+{
+  "date": "2026-12-26",
+  "baseline_commit": "ba1d894862b15da3b83cf310e0257d8ac66519ca",
+  "updated_revision": "working tree on feature/plan-1-performance-kmp",
+  "environment": "Android TV emulator, API 36, x86_64, debug",
+  "method": "Three alternating rounds per revision. Direct Settings Activity launch with am start -W -f 0x10008000. One force-stopped cold launch and eight warm launches per round. TotalTime in milliseconds.",
+  "temporary_build_changes": "Both builds used a temporary debug manifest exposing the Settings Activity and a separate application ID for benchmarking.",
+  "apk_sha256": {
+    "baseline": "47378b075246be59f08b5047986108e22fd1d86379d507f3b2a62d1b1ed7642b",
+    "updated": "412068f692fe7f82118fbf2f6c1d214492d59dd03069643852f6560066cde19b"
+  },
+  "measurements": {
+    "baseline": [
+      {
+        "cold": {
+          "ms": 1130,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 121,
+            "state": "WARM"
+          },
+          {
+            "ms": 140,
+            "state": "WARM"
+          },
+          {
+            "ms": 156,
+            "state": "WARM"
+          },
+          {
+            "ms": 103,
+            "state": "WARM"
+          },
+          {
+            "ms": 107,
+            "state": "WARM"
+          },
+          {
+            "ms": 98,
+            "state": "WARM"
+          },
+          {
+            "ms": 88,
+            "state": "WARM"
+          },
+          {
+            "ms": 121,
+            "state": "WARM"
+          }
+        ]
+      },
+      {
+        "cold": {
+          "ms": 1179,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 89,
+            "state": "WARM"
+          },
+          {
+            "ms": 81,
+            "state": "WARM"
+          },
+          {
+            "ms": 97,
+            "state": "WARM"
+          },
+          {
+            "ms": 87,
+            "state": "WARM"
+          },
+          {
+            "ms": 105,
+            "state": "WARM"
+          },
+          {
+            "ms": 118,
+            "state": "WARM"
+          },
+          {
+            "ms": 91,
+            "state": "WARM"
+          },
+          {
+            "ms": 163,
+            "state": "WARM"
+          }
+        ]
+      },
+      {
+        "cold": {
+          "ms": 1250,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 97,
+            "state": "WARM"
+          },
+          {
+            "ms": 97,
+            "state": "WARM"
+          },
+          {
+            "ms": 90,
+            "state": "WARM"
+          },
+          {
+            "ms": 77,
+            "state": "WARM"
+          },
+          {
+            "ms": 80,
+            "state": "WARM"
+          },
+          {
+            "ms": 80,
+            "state": "WARM"
+          },
+          {
+            "ms": 94,
+            "state": "WARM"
+          },
+          {
+            "ms": 81,
+            "state": "WARM"
+          }
+        ]
+      }
+    ],
+    "updated": [
+      {
+        "cold": {
+          "ms": 1100,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 78,
+            "state": "WARM"
+          },
+          {
+            "ms": 142,
+            "state": "WARM"
+          },
+          {
+            "ms": 148,
+            "state": "WARM"
+          },
+          {
+            "ms": 136,
+            "state": "WARM"
+          },
+          {
+            "ms": 86,
+            "state": "WARM"
+          },
+          {
+            "ms": 150,
+            "state": "WARM"
+          },
+          {
+            "ms": 84,
+            "state": "WARM"
+          },
+          {
+            "ms": 94,
+            "state": "WARM"
+          }
+        ]
+      },
+      {
+        "cold": {
+          "ms": 1156,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 88,
+            "state": "WARM"
+          },
+          {
+            "ms": 77,
+            "state": "WARM"
+          },
+          {
+            "ms": 78,
+            "state": "WARM"
+          },
+          {
+            "ms": 70,
+            "state": "WARM"
+          },
+          {
+            "ms": 77,
+            "state": "WARM"
+          },
+          {
+            "ms": 86,
+            "state": "WARM"
+          },
+          {
+            "ms": 88,
+            "state": "WARM"
+          },
+          {
+            "ms": 74,
+            "state": "WARM"
+          }
+        ]
+      },
+      {
+        "cold": {
+          "ms": 1218,
+          "state": "COLD"
+        },
+        "warm": [
+          {
+            "ms": 91,
+            "state": "WARM"
+          },
+          {
+            "ms": 89,
+            "state": "WARM"
+          },
+          {
+            "ms": 76,
+            "state": "WARM"
+          },
+          {
+            "ms": 93,
+            "state": "WARM"
+          },
+          {
+            "ms": 101,
+            "state": "WARM"
+          },
+          {
+            "ms": 101,
+            "state": "WARM"
+          },
+          {
+            "ms": 90,
+            "state": "WARM"
+          },
+          {
+            "ms": 96,
+            "state": "WARM"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -17,6 +17,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import butter.droid.R
+import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.PrefUtils
@@ -103,7 +104,11 @@ class StreamPicker(
             (filter == null || filter == all || filter == label) &&
                 (it.torrent.sizeBytes == 0L || it.torrent.sizeBytes <= maxBytes)
         }.sortedWith(compareByDescending<Choice> { it.torrent.seeds ?: 0 }.thenByDescending { it.torrent.sizeBytes })
-        if (selected !in visible) selected = visible.firstOrNull()
+        if (selected !in visible) {
+            selected = DefaultQuality.prioritize(context, visible) {
+                it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key
+            }.firstOrNull()
+        }
         play.isEnabled = selected != null
         play.alpha = if (selected == null) 0.45f else 1f
         onSelection(selected)

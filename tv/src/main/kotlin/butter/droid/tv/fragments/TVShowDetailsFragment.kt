@@ -11,6 +11,7 @@ import androidx.leanback.widget.Action
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
+import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.MediaProvider
@@ -90,7 +91,9 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
 
     private fun showStreams(episode: Episode) {
         val host = activity ?: return
-        val choices = episode.torrents.orEmpty().entries.sortedBy { it.key }
+        val choices = DefaultQuality.prioritize(host, episode.torrents.orEmpty().entries.sortedBy { it.key }) {
+            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
         if (choices.size == 1) {
             select(episode, choices.first())
         } else if (choices.isNotEmpty()) {

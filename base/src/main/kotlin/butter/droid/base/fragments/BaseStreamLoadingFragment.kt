@@ -273,8 +273,20 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     }
 
     private fun loadSubtitles() {
-        val media = mStreamInfo?.getMedia() ?: return
+        val info = mStreamInfo ?: return
+        val media = info.getMedia() ?: return
+        val language = info.getSubtitleLanguage()
+        val preferred = PrefUtils.get(requireActivity(), Prefs.SUBTITLE_DEFAULT, "en")
+        if (language == SubsProvider.SUBTITLE_LANGUAGE_NONE ||
+            (language == null && preferred == SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
+            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+            return
+        }
         val provider = providerManager.currentSubsProvider ?: return
+        if (!provider.isAvailable()) {
+            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+            return
+        }
         when (media) {
             is Episode -> provider.getList(media, this)
             is Movie -> provider.getList(media, this)

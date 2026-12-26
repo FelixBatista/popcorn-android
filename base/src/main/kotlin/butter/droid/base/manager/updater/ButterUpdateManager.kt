@@ -43,7 +43,7 @@ class ButterUpdateManager @Inject constructor(
     private val active = AtomicBoolean(false)
     @Volatile private var listener: Listener? = null
     private val interval = if (Constants.DEBUG_ENABLED) 3 * HOUR else 2 * DAY
-    private var lastUpdate = PrefUtils.get(context, LAST_UPDATE, 0L)
+    @Volatile private var lastUpdate = PrefUtils.get(context, LAST_UPDATE, 0L)
     private val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionCode }
         catch (_: Exception) { -1 }
     private val periodic = Runnable { checkUpdates(false) }
@@ -63,10 +63,14 @@ class ButterUpdateManager @Inject constructor(
         }
     }
 
-    fun setListener(value: Listener?) { listener = value }
-    fun checkUpdatesManually() = checkUpdates(true)
+    enum class CheckResult { AVAILABLE, CURRENT, UNAVAILABLE, FAILED, BUSY }
 
-    fun checkUpdates(forced: Boolean) {
+    fun setListener(value: Listener?) { listener = value }
+    fun checkUpdatesManually(onResult: ((CheckResult) -> Unit)? = null) = checkUpdates(true, onResult)
+
+    fun checkUpdates(forced: Boolean) = checkUpdates(forced, null)
+
+    private fun checkUpdates(forced: Boolean, onResult: ((CheckResult) -> Unit)?) {
         val now = System.currentTimeMillis()
         if (!forced && BuildConfig.UPDATE_URLS.isNotEmpty()) {
             main.removeCallbacks(periodic)
@@ -74,7 +78,6 @@ class ButterUpdateManager @Inject constructor(
         }
         if (!forced && (!PrefUtils.get(context, Prefs.AUTOMATIC_UPDATES, true) ||
                 (PrefUtils.get(context, Prefs.WIFI_ONLY, true) && !NetworkUtils.isWifiConnected(context)))) return
-        PrefUtils.save(context, LAST_UPDATE_CHECK, now)
         if (!forced && BuildConfig.GIT_BRANCH.contains("local")) return
         if (!forced && now - lastUpdate < interval) {
             val file = PrefUtils.get(context, UPDATE_FILE, "")
@@ -82,17 +85,17 @@ class ButterUpdateManager @Inject constructor(
             return
         }
         val urls = BuildConfig.UPDATE_URLS.filter { trustedUrl(it) }
-        if (urls.isEmpty() || !active.compareAndSet(false, true)) return
-        lastUpdate = now
-        PrefUtils.save(context, LAST_UPDATE, now)
-        fetch(urls, 0)
+        if (urls.isEmpty()) { report(onResult, CheckResult.UNAVAILABLE); return }
+        if (!active.compareAndSet(false, true)) { report(onResult, CheckResult.BUSY); return }
+        PrefUtils.save(context, LAST_UPDATE_CHECK, now)
+        fetch(urls, 0, onResult)
     }
 
-    private fun fetch(urls: List<String>, index: Int) {
-        if (index >= urls.size) { finish(STATUS_NO_UPDATE); return }
+    private fun fetch(urls: List<String>, index: Int, onResult: ((CheckResult) -> Unit)?) {
+        if (index >= urls.size) { finish(STATUS_NO_UPDATE, CheckResult.FAILED, onResult); return }
         val request = Request.Builder().url(urls[index]).build()
         client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = fetch(urls, index + 1)
+            override fun onFailure(call: Call, e: IOException) = fetch(urls, index + 1, onResult)
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use {
@@ -107,24 +110,26 @@ class ButterUpdateManager @Inject constructor(
                         val remote = info?.path("versionCode")?.asInt(-1) ?: -1
                         val checksum = info?.path("checksum")?.asText().orEmpty()
                         val url = info?.path("updateUrl")?.asText().orEmpty()
+                        if (remote <= 0) throw IOException("Update feed has no matching build")
                         val replace = remote > version || (!VersionUtils.isUsingCorrectBuild() && remote >= version)
-                        if (remote > 0 && replace && trustedUrl(url) && CHECKSUM.matches(checksum)) {
-                            download(url, checksum)
-                        } else finish(STATUS_NO_UPDATE)
+                        if (replace) {
+                            if (!trustedUrl(url) || !CHECKSUM.matches(checksum)) throw IOException("Invalid update metadata")
+                            download(url, checksum, onResult)
+                        } else finish(STATUS_NO_UPDATE, CheckResult.CURRENT, onResult)
                     }
                 } catch (error: Exception) {
                     Timber.w(error, "Could not read update feed")
-                    fetch(urls, index + 1)
+                    fetch(urls, index + 1, onResult)
                 }
             }
         })
     }
 
-    private fun download(url: String, checksum: String) {
+    private fun download(url: String, checksum: String, onResult: ((CheckResult) -> Unit)?) {
         client.newCall(Request.Builder().url(url).build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 Timber.w(e, "Could not download update")
-                finish(STATUS_NO_UPDATE)
+                finish(STATUS_NO_UPDATE, CheckResult.FAILED, onResult)
             }
             override fun onResponse(call: Call, response: Response) {
                 var partial: File? = null
@@ -161,10 +166,10 @@ class ButterUpdateManager @Inject constructor(
                     PrefUtils.save(context, UPDATE_FILE, path)
                     PrefUtils.save(context, SHA_TIME, System.currentTimeMillis())
                     main.post { listener?.updateAvailable(path) }
-                    finish(STATUS_GOT_UPDATE)
+                    finish(STATUS_GOT_UPDATE, CheckResult.AVAILABLE, onResult)
                 } catch (error: Exception) {
                     Timber.w(error, "Could not store verified update")
-                    finish(STATUS_NO_UPDATE)
+                    finish(STATUS_NO_UPDATE, CheckResult.FAILED, onResult)
                 } finally { partial?.delete() }
             }
         })
@@ -174,9 +179,17 @@ class ButterUpdateManager @Inject constructor(
         it.isDirectory || it.mkdirs()
     }
 
-    private fun finish(status: String) {
+    private fun finish(status: String, result: CheckResult, onResult: ((CheckResult) -> Unit)?) {
+        if (result == CheckResult.CURRENT || result == CheckResult.AVAILABLE) {
+            lastUpdate = System.currentTimeMillis()
+            PrefUtils.save(context, LAST_UPDATE, lastUpdate)
+        }
         active.set(false)
-        main.post { setChanged(); notifyObservers(status) }
+        main.post { setChanged(); notifyObservers(status); onResult?.invoke(result) }
+    }
+
+    private fun report(onResult: ((CheckResult) -> Unit)?, result: CheckResult) {
+        if (onResult != null) main.post { onResult(result) }
     }
 
     private fun trustedUrl(value: String): Boolean = value.toHttpUrlOrNull()?.let {

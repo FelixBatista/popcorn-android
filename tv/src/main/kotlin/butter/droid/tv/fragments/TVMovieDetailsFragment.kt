@@ -8,6 +8,7 @@ import androidx.fragment.app.Fragment
 import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
 import butter.droid.base.ButterApplication
+import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.manager.youtube.YouTubeManager
@@ -49,7 +50,10 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
         val content = PrefUtils.get(host, Prefs.CONTENT_LOCALE, language)
         val locale = LocaleUtils.toLocale(content).language
         val sources = movie.torrents.orEmpty().let { it[locale] ?: it.values.firstOrNull() }.orEmpty()
-        sources.entries.sortedBy { it.key }.forEachIndexed { index, (quality, torrent) ->
+        val ordered = DefaultQuality.prioritize(host, sources.entries.sortedBy { it.key }) {
+            it.value.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
+        ordered.forEachIndexed { index, (quality, torrent) ->
             addAction(WatchAction(index.toLong(), getString(R.string.watch), quality, torrent))
         }
         if (!movie.trailer.isNullOrBlank()) {

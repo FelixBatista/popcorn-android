@@ -37,6 +37,7 @@
 	<string name="error_files">Error: Couldn\'t write files</string>
     <string name="overview_not_available">Sorry! There is no overview available.</string>
     <string name="unknown_error">Something went wrong</string>
+    <string name="settings_link_open_failed">Could not open this link on this device.</string>
     <string name="torrent_failed">Failed to retrieve torrent</string>
     <string name="running">Running in background</string>
     <string name="tap_to_close">Tap to close</string>
@@ -141,6 +142,10 @@
     <string name="auto_updates">Automatic updates</string>
     <string name="check_for_updates">Check for updates</string>
     <string name="last_check">Last check</string>
+    <string name="update_check_current">You have the latest version.</string>
+    <string name="update_check_unavailable">Updates are unavailable for this build.</string>
+    <string name="update_check_failed">Could not check for updates. Try again later.</string>
+    <string name="update_check_busy">An update check is already in progress.</string>
     <string name="about_app">About</string>
     <string name="version">Version</string>
     <string name="changelog">Changelog</string>

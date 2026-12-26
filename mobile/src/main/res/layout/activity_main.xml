@@ -42,7 +42,7 @@
                 style="@style/Theme.Butter.TabLayout"
                 android:layout_width="match_parent"
                 android:layout_height="?attr/actionBarSize"
-                android:background="?attr/colorPrimary" />
+                android:background="@color/cinema_surface" />
 		</com.google.android.material.appbar.AppBarLayout>
 
 		<FrameLayout

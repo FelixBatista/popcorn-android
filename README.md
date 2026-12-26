@@ -18,6 +18,8 @@ O Plano 1 aprimora a reprodução, o streaming por torrent e a medição de dese
 | `torrent-engine` | Transferência e servidor HTTP de intervalos no desktop. |
 | `desktop` | Interface Compose Desktop, catálogo, reprodução VLC e fila de downloads. |
 
+A identidade visual Cinema e as orientações de atualização na TV estão em [docs/design.md](docs/design.md).
+
 ## Ambiente
 
 Instale Git e JDK 17. Para compilar os aplicativos Android e executar o Gradle do projeto, instale o Android SDK com a plataforma `android-36` e as ferramentas `35.0.0`. Configure `ANDROID_HOME` ou o arquivo local `local.properties`. O wrapper fixa a versão do Gradle e verifica a soma de verificação.

@@ -41,7 +41,7 @@ class ShowDetailFragment : BaseDetailFragment() {
                 tab.translationY = 0f
             } else {
                 top.alpha = 0f
-                tab.setBackgroundColor(current.color)
+                tab.setBackgroundColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_surface))
                 tab.translationY = (y - header).toFloat()
             }
         }
@@ -86,7 +86,7 @@ class ShowDetailFragment : BaseDetailFragment() {
             }
             more.setOnClickListener { showSynopsis(current.synopsis) }
             Picasso.get().load(current.image).fit().centerCrop().into(cover)
-            tab.setSelectedTabIndicatorColor(current.color)
+            tab.setSelectedTabIndicatorColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_accent))
         } else {
             root.findViewById<View>(R.id.background)?.let { background ->
                 background.post {
@@ -101,7 +101,7 @@ class ShowDetailFragment : BaseDetailFragment() {
         }
         val seasons = current.episodes.map { it.season }.distinct().sorted()
         (seasons.filter { it != 0 } + seasons.filter { it == 0 }).forEach { season ->
-            pages.add(ShowDetailSeasonFragment.newInstance(season, current.color))
+            pages.add(ShowDetailSeasonFragment.newInstance(season, androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_surface)))
         }
         val adapter = ShowDetailPagerAdapter(detailActivity, childFragmentManager, pages)
         pager.adapter = adapter

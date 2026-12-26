@@ -31,7 +31,7 @@
 
         <item name="android:colorPrimary">@color/primary</item>
         <item name="android:colorPrimaryDark">@color/primary_dark</item>
-        <item name="android:colorAccent">@color/primary_dark</item>
+        <item name="android:colorAccent">@color/cinema_accent</item>
     </style>
 
 
@@ -55,15 +55,19 @@
 
 
     <style name="Theme.Butter.TV" parent="@style/Theme.Leanback">
+        <item name="android:windowBackground">@color/cinema_background</item>
+        <item name="android:colorBackground">@color/cinema_background</item>
+        <item name="defaultBrandColor">@color/cinema_surface</item>
+        <item name="defaultBrandColorDark">@color/cinema_background</item>
         <item name="android:colorPrimary">@color/primary</item>
         <item name="android:colorPrimaryDark">@color/primary_dark</item>
-        <item name="android:colorAccent">@color/primary_dark</item>
+        <item name="android:colorAccent">@color/cinema_accent</item>
 
         <item name="android:colorControlNormal">@color/accent</item>
-        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:colorControlActivated">@color/cinema_accent</item>
 
-        <item name="playbackProgressPrimaryColor">@color/accent</item>
-        <item name="playbackControlsIconHighlightColor">@color/primary</item>
+        <item name="playbackProgressPrimaryColor">@color/cinema_accent</item>
+        <item name="playbackControlsIconHighlightColor">@color/cinema_accent</item>
     </style>
 
 </resources>

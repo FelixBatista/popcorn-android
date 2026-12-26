@@ -9,7 +9,7 @@ class MovieDetailsDescriptionPresenter : AbstractDetailsDescriptionPresenter() {
     override fun onBindDescription(holder: ViewHolder, item: Any) {
         val media = item as? Media
         holder.title.text = media?.title
-        holder.subtitle.text = media?.genre
+        holder.subtitle.text = listOfNotNull(media?.year, media?.genre, media?.rating?.let { "★ $it" }).joinToString("  ·  ")
         holder.body.text = (media as? Movie)?.synopsis
     }
 }

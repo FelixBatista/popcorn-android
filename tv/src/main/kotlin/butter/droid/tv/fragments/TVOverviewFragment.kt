@@ -12,6 +12,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
 import androidx.leanback.app.BrowseFragment
 import androidx.leanback.widget.ArrayObjectAdapter
+import androidx.leanback.widget.ClassPresenterSelector
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
@@ -39,9 +40,10 @@ import butter.droid.tv.activities.TVMediaGridActivity
 import butter.droid.tv.activities.TVPreferencesActivity
 import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
+import butter.droid.tv.presenters.FeaturedRow
+import butter.droid.tv.presenters.FeaturedRowPresenter
 import butter.droid.tv.presenters.MediaCardPresenter
 import butter.droid.tv.presenters.MorePresenter
-import butter.droid.tv.utils.BackgroundUpdater
 
 /** Leanback home screen for the movie and series catalogs. */
 @Suppress("DEPRECATION")
@@ -50,8 +52,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
     private lateinit var rows: ArrayObjectAdapter
     private lateinit var movies: ArrayObjectAdapter
     private lateinit var shows: ArrayObjectAdapter
-    private var background: BackgroundUpdater? = null
-    private var selectedRow = 0
+    private var featured: FeaturedRow = FeaturedRow(null)
     private var profileId: String? = null
     private var continueRow: ListRow? = null
     private var continueEntries = emptyList<LibraryStore.Entry>()
@@ -66,21 +67,38 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         super.onActivityCreated(savedInstanceState)
         val activity = host()
         profileId = LibraryStore.activeProfileId(activity)
-        background = BackgroundUpdater().also { it.initialise(activity, R.color.black) }
-        rows = ArrayObjectAdapter(ListRowPresenter().apply { setShadowEnabled(false) })
+        featured = FeaturedRow(null)
+        val presenters = ClassPresenterSelector()
+            .addClassPresenter(FeaturedRow::class.java, FeaturedRowPresenter(
+                open = { media ->
+                    if (profileId == LibraryStore.activeProfileId(host()) && LibraryStore.allows(host(), media)) {
+                        TVMediaDetailActivity.startActivity(host(), media)
+                    }
+                },
+                retry = {
+                    updateFeatured(FeaturedRow(null))
+                    movies.clear()
+                    movies.add(MediaCardPresenter.MediaCardItem(true))
+                    load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies)
+                },
+                search = { TVSearchActivity.startActivity(host()) },
+            ))
+            .addClassPresenter(ListRow::class.java, ListRowPresenter().apply { setShadowEnabled(false) })
+        rows = ArrayObjectAdapter(presenters)
         adapter = rows
         badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.header_logo)
         title = getString(R.string.app_name)
-        headersState = HEADERS_ENABLED
+        headersState = HEADERS_DISABLED
         isHeadersTransitionOnBackEnabled = true
-        brandColor = ContextCompat.getColor(activity, R.color.primary)
-        searchAffordanceColor = ContextCompat.getColor(activity, R.color.primary_dark)
+        brandColor = ContextCompat.getColor(activity, R.color.cinema_background)
+        searchAffordanceColor = ContextCompat.getColor(activity, R.color.cinema_surface)
         setOnSearchClickedListener { TVSearchActivity.startActivity(host()) }
         onItemViewClickedListener = this
         onItemViewSelectedListener = this
 
         movies = ArrayObjectAdapter(MediaCardPresenter(activity)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
         shows = ArrayObjectAdapter(MediaCardPresenter(activity)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
+        rows.add(featured)
         rows.add(ListRow(HeaderItem(0, getString(R.string.top_movies)), movies))
         rows.add(ListRow(HeaderItem(1, getString(R.string.latest_shows)), shows))
         addNavigationRow(R.string.more_movies, ProviderManager.PROVIDER_TYPE_MOVIE)
@@ -94,11 +112,11 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
 
         if (savedInstanceState == null &&
             PrefUtils.get(activity, Prefs.DEFAULT_PROVIDER, ProviderManager.PROVIDER_TYPE_MOVIE) == ProviderManager.PROVIDER_TYPE_SHOW) {
-            setSelectedPosition(1, false)
+            setSelectedPosition(2, false)
         }
 
-        load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows, 1, R.string.encountered_error)
-        load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies, 0, R.string.movies_error)
+        load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows)
+        load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies)
     }
 
     private fun host() = checkNotNull(activity)
@@ -111,10 +129,15 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         rows.add(ListRow(HeaderItem(type.toLong() + 2, getString(label)), items))
     }
 
-    private fun load(type: Int, sort: MediaProvider.Filters.Sort, target: ArrayObjectAdapter, row: Int, error: Int) {
+    private fun updateFeatured(value: FeaturedRow) {
+        val index = rows.indexOf(featured)
+        if (index >= 0) rows.replace(index, value.also { featured = it })
+    }
+
+    private fun load(type: Int, sort: MediaProvider.Filters.Sort, target: ArrayObjectAdapter) {
         val root = view
         val filters = MediaProvider.Filters().apply { this.sort = sort; order = MediaProvider.Filters.Order.DESC }
-        providers.getMediaProvider(type)?.getList(null, filters, object : MediaProvider.Callback {
+        val callback = object : MediaProvider.Callback {
             override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) {
                 val context = activity?.applicationContext ?: return
                 val profile = LibraryStore.activeProfile(context)
@@ -124,13 +147,22 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     if (view !== root || !isAdded || profile.id != LibraryStore.activeProfileId(context)) return@runOnUiThread
                     target.clear()
                     target.addAll(0, list)
-                    if (selectedRow == row) background?.updateBackgroundAsync(allowed.firstOrNull()?.headerImage)
+                    if (type == ProviderManager.PROVIDER_TYPE_MOVIE && ::rows.isInitialized) {
+                        updateFeatured(FeaturedRow(allowed.firstOrNull(), allowed.isEmpty()))
+                    }
                 }
             }
             override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
-                if (view === root && isAdded) Toast.makeText(host(), error, Toast.LENGTH_SHORT).show()
+                if (view === root && isAdded && profileId == LibraryStore.activeProfileId(host())) {
+                    target.clear()
+                    if (type == ProviderManager.PROVIDER_TYPE_MOVIE) updateFeatured(FeaturedRow(null, true))
+                    Toast.makeText(host(), R.string.movies_error, Toast.LENGTH_SHORT).show()
+                }
             }
-        })
+        }
+        val provider = providers.getMediaProvider(type)
+        if (provider == null) callback.onFailure(IllegalStateException("Catalog unavailable"))
+        else provider.getList(null, filters, callback)
     }
 
     override fun onItemClicked(itemHolder: Presenter.ViewHolder, item: Any?, rowHolder: RowPresenter.ViewHolder, row: Row) {
@@ -161,13 +193,10 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
     override fun onItemSelected(itemHolder: Presenter.ViewHolder?, item: Any?, rowHolder: RowPresenter.ViewHolder?, row: Row?) {
         val context = activity ?: return
         if (profileId != LibraryStore.activeProfileId(context)) return
-        selectedRow = (row as? ListRow)?.headerItem?.id?.toInt() ?: -1
+        val selectedRow = (row as? ListRow)?.headerItem?.id?.toInt() ?: -1
         when (selectedRow) {
             0, 2 -> providers.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_MOVIE)
             1, 3 -> providers.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_SHOW)
-        }
-        if (item is MediaCardPresenter.MediaCardItem && !item.isLoading) {
-            background?.updateBackgroundAsync(item.media?.headerImage)
         }
     }
 
@@ -216,12 +245,6 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             }.show()
     }
 
-    override fun onDestroy() {
-        background?.destroy()
-        background = null
-        super.onDestroy()
-    }
-
     override fun onResume() {
         super.onResume()
         val host = activity ?: return
@@ -234,9 +257,9 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             continueEntries = emptyList()
             movies.clear()
             shows.clear()
-            background?.updateBackgroundAsync(null)
-            load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows, 1, R.string.encountered_error)
-            load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies, 0, R.string.movies_error)
+            updateFeatured(FeaturedRow(null))
+            load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows)
+            load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies)
         }
         refreshContinue(host)
         butter.droid.tv.service.WatchNextPublisher.sync(host)
@@ -253,6 +276,8 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             activity?.runOnUiThread {
                 if (!isAdded || view == null || request != continueGeneration ||
                     profile != LibraryStore.activeProfileId(context)) return@runOnUiThread
+                val previous = selectedPosition.takeIf { it in 0 until rows.size() }?.let(rows::get)
+                val wasContinue = previous === continueRow && continueRow != null
                 continueRow?.let { rows.remove(it) }
                 continueRow = null
                 continueEntries = entries
@@ -263,7 +288,13 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     }
                     val row = ListRow(HeaderItem(100, getString(R.string.plan3_continue)), cards)
                     continueRow = row
-                    rows.add(0, row)
+                    rows.add(1, row)
+                }
+                // Inserting the asynchronous history row must keep the same focused section.
+                val desired = if (wasContinue) continueRow ?: featured else previous
+                if (desired != null) {
+                    val index = rows.indexOf(desired)
+                    if (index >= 0 && selectedPosition != index) setSelectedPosition(index, false)
                 }
             }
         }

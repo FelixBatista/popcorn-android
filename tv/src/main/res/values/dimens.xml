@@ -18,11 +18,11 @@
 
 <resources>
 
-    <!-- 1.5 ratio, height to width-->
-    <dimen name="card_width">120dp</dimen>
-    <dimen name="card_height">180dp</dimen>
-    <dimen name="card_thumbnail_width">160dp</dimen>
-    <dimen name="card_thumbnail_height">90dp</dimen>
+    <!-- Landscape artwork for the catalog and episode rows. -->
+    <dimen name="card_width">224dp</dimen>
+    <dimen name="card_height">126dp</dimen>
+    <dimen name="card_thumbnail_width">224dp</dimen>
+    <dimen name="card_thumbnail_height">126dp</dimen>
     <dimen name="card_noimage_padding">16dp</dimen>
 
     <dimen name="player_control_button_size">96dp</dimen>

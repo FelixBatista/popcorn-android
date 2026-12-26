@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_featured">Em destaque</string>
+    <string name="tv_view_details">Ver detalhes</string>
+    <string name="tv_retry">Tentar novamente</string>
+</resources>

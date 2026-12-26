@@ -30,7 +30,6 @@ import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.torrent.TorrentHealth
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.LibraryStore
-import butter.droid.base.utils.PixelUtils
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.fragments.base.BaseDetailFragment
@@ -108,7 +107,8 @@ class MovieDetailFragment : BaseDetailFragment() {
             else VideoPlayerActivity.startActivity(requireContext(), StreamInfo(current, null, null, "", null, "", url))
         }
         val play = view.findViewById<ImageButton>(R.id.play_button)
-        play.background = PixelUtils.changeDrawableColor(context, R.drawable.play_button_circle, current.color)
+        play.setBackgroundResource(R.drawable.cinema_primary_button)
+        play.setColorFilter(androidx.core.content.ContextCompat.getColor(context, R.color.cinema_primary_text))
         val health = view.findViewById<ImageView>(R.id.health)
         val openMagnet = view.findViewById<ImageButton>(R.id.magnet)
         fun streamHealth(torrent: Media.Torrent) =

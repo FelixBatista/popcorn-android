@@ -32,7 +32,12 @@ android {
         }
         optimized {
             initWith release
-            applicationIdSuffix = '.dev'
+            // Allow an in-place update of an existing development installation.
+            def optimizedSuffix = providers.gradleProperty('tvOptimizedApplicationIdSuffix').orElse('.dev').get()
+            if (!(optimizedSuffix ==~ /(?:\.[A-Za-z][A-Za-z0-9_]*)+/)) {
+                throw new GradleException("Invalid TV application ID suffix: " + optimizedSuffix)
+            }
+            applicationIdSuffix = optimizedSuffix
             versionNameSuffix = '-optimized'
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']

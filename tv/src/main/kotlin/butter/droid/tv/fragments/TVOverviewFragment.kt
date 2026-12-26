@@ -60,6 +60,9 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // BrowseFragment creates its RowsFragment in onCreateView. Disable headers
+        // before then so it can create the rows even with a lazily supplied adapter.
+        headersState = HEADERS_DISABLED
         providers = TVButterApplication.getAppContext().component.providerManager()
     }
 
@@ -88,7 +91,6 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         adapter = rows
         badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.header_logo)
         title = getString(R.string.app_name)
-        headersState = HEADERS_DISABLED
         isHeadersTransitionOnBackEnabled = true
         brandColor = ContextCompat.getColor(activity, R.color.cinema_background)
         searchAffordanceColor = ContextCompat.getColor(activity, R.color.cinema_surface)

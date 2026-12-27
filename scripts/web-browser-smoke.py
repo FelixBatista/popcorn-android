@@ -88,7 +88,8 @@ def main():
         for index in (1, 2):
             filename = f"video-360-{index}.mp4"
             shutil.copyfile(temp / "fixtures/video.mp4", temp / "fixtures" / filename)
-            movie_streams.append({"title": f"Teste 360p {index} MP4 H.264", "fixtureFile": filename})
+            movie_streams.append({"title": f"Teste 360p {index} MP4 H.264", "fixtureFile": filename,
+                                  "seeds": 50 - index})
         series = catalog["details"]["series:tt90000002"]["meta"]
         if not any(video["id"] == "tt90000002:1:2" for video in series["videos"]):
             series["videos"].append({"id": "tt90000002:1:2", "season": 1, "episode": 2, "title": "Segundo episódio"})

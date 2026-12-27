@@ -370,19 +370,21 @@ private fun mergeSources(group: List<PlayableSource>): PlayableSource {
 }
 
 /**
- * Keep transport order while merging duplicate metadata. Rank only by availability
- * and stable identity here. Browser-local codec and language choices rank the result.
+ * Merge duplicate metadata and return the most-seeded sources first. The browser
+ * can apply its device constraints when choosing an automatic source.
  */
 internal fun prepareSources(found: List<PlayableSource>): List<Pair<PlayableSource, Int>> {
-    val groups = found.take(MAX_PROVIDER_STREAMS).groupBy { it.selectionIdentity() }.entries
+    val groups = found.sortedWith(compareByDescending<PlayableSource> { it.seeds?.takeIf { n -> n >= 0 } ?: -1 }
+        .thenBy { it.selectionIdentity() }).take(MAX_PROVIDER_STREAMS).groupBy { it.selectionIdentity() }.entries
     val merged = groups.map { (id, entries) -> id to mergeSources(entries) }
     val order = SourceSelectionPolicy.order(
         merged.map { (id, source) -> SourceOption(id = id, seeds = source.seeds) },
         SourceEnvironment(),
     ).mapIndexed { index, option -> option.id to index }.toMap()
     // Apply the response limit after ranking so a late, well-seeded source is
-    // retained. Preserve transport order among the selected entries.
+    // retained and appears at the top of the list.
     return merged.filter { (id, _) -> order.getValue(id) < MAX_API_STREAMS }
+        .sortedBy { (id, _) -> order.getValue(id) }
         .map { (id, source) -> source to order.getValue(id) }
 }
 
@@ -482,6 +484,11 @@ internal class RemoteProvider(
 
     override fun streams(type: TitleType, id: String): List<PlayableSource> =
         CatalogCodec.streams(get(streams, "stream/${type.apiName}/${CatalogPaths.encode(id)}.json"))
+            // Providers can return a long, unsorted list. Rank before applying the
+            // work budget so a highly seeded source cannot be discarded by position.
+            .sortedWith(compareByDescending<StreamSource> {
+                it.seeds?.takeIf { count -> count >= 0 } ?: labelEvidence(it.label).seeds ?: -1
+            }.thenBy { it.location })
             .take(MAX_PROVIDER_STREAMS).let { sources ->
                 val budget = TrackerLookupBudget()
                 sources.mapNotNull { it.playable(usePublicTrackers, lookupBudget = budget) }

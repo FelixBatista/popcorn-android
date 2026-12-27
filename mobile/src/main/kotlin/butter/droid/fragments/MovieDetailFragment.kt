@@ -136,7 +136,7 @@ class MovieDetailFragment : BaseDetailFragment() {
         openMagnet.setOnClickListener { if (canUseCurrent()) magnet?.open(requireActivity()) }
         fun info(choice: StreamPicker.Choice) = StreamInfo(
             current, null, choice.torrent.url, choice.torrent.file, subtitle, choice.key
-        )
+        ).also { if (choice.automatic) it.markAutomatic() }
         fun playChoice(choice: StreamPicker.Choice) {
             if (canUseCurrent()) (activity as? FragmentListener)?.playStream(info(choice))
         }

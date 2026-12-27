@@ -209,7 +209,7 @@ class TorrentStream private constructor(options: TorrentOptions) {
                     native.remove(handle)
                     return
                 }
-                val torrent = Torrent(handle, internalListener, configuration.prepareSize, file)
+                val torrent = Torrent(handle, listenerFor(request), configuration.prepareSize, file)
                 activeTorrent = torrent
                 native.addListener(torrent)
                 sessionHandler.removeCallbacks(preparationCheck)
@@ -355,19 +355,24 @@ class TorrentStream private constructor(options: TorrentOptions) {
         }
     }
 
-    private fun notifyListeners(action: (TorrentListener) -> Unit) {
-        listeners.forEach { listener -> ThreadUtils.runOnUiThread { action(listener) } }
+    private fun notifyListeners(request: Long = generation, action: (TorrentListener) -> Unit) {
+        listeners.forEach { listener ->
+            ThreadUtils.runOnUiThread {
+                // A stopped source can still have callbacks queued on the UI thread.
+                if (request == generation && listener in listeners) action(listener)
+            }
+        }
     }
 
-    private val internalListener = object : TorrentListener {
+    private fun listenerFor(request: Long) = object : TorrentListener {
         override fun onStreamPrepared(torrent: Torrent) {
-            notifyListeners { it.onStreamPrepared(torrent) }
-            if (configuration.autoDownload == true) torrent.startDownload()
+            notifyListeners(request) { it.onStreamPrepared(torrent) }
+            if (request == generation && configuration.autoDownload == true) torrent.startDownload()
         }
-        override fun onStreamStarted(torrent: Torrent) = notifyListeners { it.onStreamStarted(torrent) }
-        override fun onStreamReady(torrent: Torrent) = notifyListeners { it.onStreamReady(torrent) }
-        override fun onStreamError(torrent: Torrent?, error: Exception) = notifyListeners { it.onStreamError(torrent, error) }
-        override fun onStreamProgress(torrent: Torrent, status: StreamStatus) = notifyListeners { it.onStreamProgress(torrent, status) }
+        override fun onStreamStarted(torrent: Torrent) = notifyListeners(request) { it.onStreamStarted(torrent) }
+        override fun onStreamReady(torrent: Torrent) = notifyListeners(request) { it.onStreamReady(torrent) }
+        override fun onStreamError(torrent: Torrent?, error: Exception) = notifyListeners(request) { it.onStreamError(torrent, error) }
+        override fun onStreamProgress(torrent: Torrent, status: StreamStatus) = notifyListeners(request) { it.onStreamProgress(torrent, status) }
         override fun onStreamStopped() = Unit
     }
 

@@ -405,7 +405,7 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
             onPlay = { choice ->
                 val torrent = choice.torrent
                 onTorrentSelected(currentShow, episode, torrent,
-                    torrent.quality?.takeIf(String::isNotBlank) ?: choice.key, profileId)
+                    torrent.quality?.takeIf(String::isNotBlank) ?: choice.key, profileId, choice.automatic)
             },
         )
         streamPicker = picker
@@ -413,12 +413,13 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
     }
 
     private fun onTorrentSelected(currentShow: Show, episode: Episode, torrent: Media.Torrent, quality: String,
-                                  profileId: String) {
+                                  profileId: String, automatic: Boolean = false) {
         val host = activity ?: return
         if (show !== currentShow || !TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)) return
         (host as? TorrentActivity)?.getTorrentService()?.stopStreaming()
         val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
         val stream = StreamInfo(episode, currentShow, torrent.url, torrent.file, subtitle, quality)
+        if (automatic) stream.markAutomatic()
         if (host is TVVideoPlayerActivity) host.skipTo(stream, currentShow)
         else TVStreamLoadingActivity.startActivity(host, stream, currentShow)
     }

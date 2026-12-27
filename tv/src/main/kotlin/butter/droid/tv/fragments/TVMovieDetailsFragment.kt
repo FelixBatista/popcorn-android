@@ -61,12 +61,12 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
         val autoLabel = if (height != null) getString(butter.droid.base.R.string.adaptive_quality,
             when (height) { "1440p" -> "2K"; "2160p" -> "4K"; "4320p" -> "8K"; else -> height })
             else butter.droid.base.utils.StreamRecommendations.automaticLabel(host)
+        addAction(WatchAction(qualities.size.toLong() + 1, getString(butter.droid.base.R.string.adaptive_all_versions), null))
         addAction(WatchAction(100L, autoLabel, "__auto__"))
         qualities.forEachIndexed { index, quality ->
             val label = TVStreamPicker.qualityLabel(host, quality)
             addAction(WatchAction(index.toLong(), getString(R.string.tv_stream_watch_quality, label), quality))
         }
-        addAction(WatchAction(qualities.size.toLong() + 1, getString(R.string.tv_stream_all_sources), null))
         if (!movie.trailer.isNullOrBlank()) {
             addAction(TrailerAction(qualities.size.toLong() + 2, getString(R.string.watch), getString(R.string.trailer)))
         }
@@ -126,6 +126,7 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
                     val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
                     val qualityLabel = torrent.quality?.takeIf(String::isNotBlank) ?: choice.key
                     val info = StreamInfo(current, null, torrent.url, torrent.file, subtitle, qualityLabel)
+                    if (choice.automatic) info.markAutomatic()
                     TVStreamLoadingActivity.startActivity(host, info)
                 }
             },

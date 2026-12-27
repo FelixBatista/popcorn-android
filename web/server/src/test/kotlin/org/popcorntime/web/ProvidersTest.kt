@@ -117,7 +117,7 @@ class ProvidersTest {
         val input = listOf(first, other, same, unknown, zero)
         val prepared = prepareSources(input)
         assertEquals(4, prepared.size)
-        assertEquals(listOf(hash, "f".repeat(40), "e".repeat(40), "d".repeat(40)),
+        assertEquals(listOf(hash, "f".repeat(40), "d".repeat(40), "e".repeat(40)),
             prepared.map { it.first.magnet!!.substringAfterLast(':') })
         val merged = prepared.first().first
         assertEquals(12, merged.seeds)
@@ -127,7 +127,7 @@ class ProvidersTest {
         val ranks = prepared.associate { it.first.torrentIdentity() to it.second }
         assertEquals(ranks, prepareSources(input.reversed()).associate { it.first.torrentIdentity() to it.second })
         assertEquals(0, ranks[merged.torrentIdentity()])
-        assertEquals(3, ranks[zero.torrentIdentity()])
+        assertEquals(2, ranks[zero.torrentIdentity()])
     }
 
     @Test fun keepsCandidatesBeyondTwoHundredAndNeverExposesPrivateLocations() {
@@ -137,7 +137,8 @@ class ProvidersTest {
         }
         val prepared = prepareSources(input)
         assertEquals(301, prepared.size)
-        assertEquals(0, prepared.last().second)
+        assertEquals(0, prepared.first().second)
+        assertEquals((301 downTo 1).toList(), prepared.map { it.first.seeds })
         val clean = publicSourceText("Film /home/user/private.mkv magnet:?xt=urn:btih:$hash https://tracker.example/announce $hash", 1000)
         assertFalse(clean.contains("/home/"))
         assertFalse(clean.contains("magnet:"))
@@ -157,6 +158,17 @@ class ProvidersTest {
         assertEquals(forward, identities(input.reversed()))
         assertEquals(0, forward[input.last().torrentIdentity()])
         assertFalse(forward.containsKey(input.first().torrentIdentity()))
+    }
+
+    @Test fun providerBudgetNeverDropsHighlySeededSourcesAtTheEnd() {
+        val input = (1..2100).map { index ->
+            val hash = index.toString(16).padStart(40, '0')
+            PlayableSource("Video $index", magnet = "magnet:?xt=urn:btih:$hash", seeds = index)
+        }
+        val prepared = prepareSources(input)
+        assertEquals(1024, prepared.size)
+        assertEquals((2100 downTo 1077).toList(), prepared.map { it.first.seeds })
+        assertEquals(prepared.map { it.first.seeds }, prepareSources(input.reversed()).map { it.first.seeds })
     }
 
     @Test fun dnsBudgetIsSharedAcrossSourcesInAResponse() {

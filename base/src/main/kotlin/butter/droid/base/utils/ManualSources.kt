@@ -21,6 +21,7 @@ object ManualSources {
     fun choices(info: StreamInfo): List<Choice> {
         if (!isStreaming(info)) return emptyList()
         val currentUrl = info.getTorrentUrl()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val currentFile = info.getTorrentFile().orEmpty()
         val media = info.getMedia()
         val sources = when (media) {
             is Movie -> media.torrents.orEmpty().toSortedMap().flatMap { (language, qualities) ->
@@ -31,8 +32,9 @@ object ManualSources {
         }
         return sources.asSequence()
             .filter { (_, torrent) -> !torrent.url.isNullOrBlank() }
-            .distinctBy { (_, torrent) -> torrent.url }
-            .filterNot { (_, torrent) -> torrent.url == currentUrl }
+            .distinctBy { (_, torrent) -> torrent.url to torrent.file.orEmpty() }
+            .filterNot { (_, torrent) -> torrent.url == currentUrl &&
+                (currentFile.isBlank() || torrent.file.orEmpty() == currentFile) }
             .mapIndexed { index, (label, torrent) -> Choice(label, torrent, option(index.toString(), label, torrent)) }
             .toList()
     }

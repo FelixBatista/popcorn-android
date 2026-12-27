@@ -8,22 +8,26 @@ import butter.droid.base.providers.media.models.Media
 object StreamOptions {
     const val PAGE_SIZE = 7
 
-    data class Choice(val key: String, val torrent: Media.Torrent)
+    data class Choice(val key: String, val torrent: Media.Torrent, val automatic: Boolean = false)
     data class Group(val quality: String, val choices: List<Choice>)
+
+    /** Display versions across all resolutions. Unknown counts follow known zero counts. */
+    fun <T> bySeeders(items: List<T>, seeds: (T) -> Int?, identity: (T) -> String): List<T> =
+        items.sortedWith(compareByDescending<T> { seeds(it)?.takeIf { count -> count >= 0 } ?: -1 }
+            .thenBy { identity(it) }).distinctBy(identity)
 
     private val resolutionPattern = Regex(
         """(?i)(?<![a-z0-9])(\d{3,4}p|8k|4k|2k)(?![a-z0-9])"""
     )
 
-    /** Groups resolutions and orders healthy streams first, then by seeders and fewer peers. */
+    /** Groups resolutions for filtering and orders each group by seeders. */
     fun groups(streams: Map<String, Media.Torrent>): List<Group> =
         streams.entries.map { Choice(it.key, it.value) }
             .groupBy { quality(it.key, it.torrent) }
             .map { (quality, choices) ->
                 Group(quality, choices.sortedWith(
-                    compareByDescending<Choice> { isHealthy(it.torrent) }
-                        .thenByDescending { (it.torrent.seeds ?: 0).coerceAtLeast(0) }
-                        .thenBy { (it.torrent.peers ?: 0).coerceAtLeast(0) }
+                    compareByDescending<Choice> { it.torrent.seeds?.takeIf { count -> count >= 0 } ?: -1 }
+                        .thenBy { it.torrent.peers?.takeIf { count -> count >= 0 } ?: Int.MAX_VALUE }
                         .thenByDescending { it.torrent.sizeBytes }
                         .thenBy { it.key }
                 ))

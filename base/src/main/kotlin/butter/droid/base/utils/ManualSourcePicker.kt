@@ -19,9 +19,18 @@ object ManualSourcePicker {
             Toast.makeText(activity, R.string.player_sources_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
+        val labels = choices.map { choice ->
+            val count = choice.torrent.seeds?.takeIf { it >= 0 }?.toString()
+                ?: activity.getString(R.string.adaptive_panel_unknown)
+            activity.getString(R.string.adaptive_version_seeds, choice.label, count)
+        }.toTypedArray()
         AlertDialog.Builder(activity).setTitle(R.string.player_change_source)
-            .setItems(choices.map { it.label }.toTypedArray()) { _, index ->
+            .setItems(labels) { _, index ->
                 val choice = choices[index]
+                if (!StreamRecommendations.isCompatible(activity, choice.torrent, choice.label)) {
+                    Toast.makeText(activity, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
                 val previousPosition = position().coerceAtLeast(0)
                 val decision = ManualSourcePolicy.decide(ManualSources.current(info, duration), choice.option, previousPosition)
                 fun switch() {

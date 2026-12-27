@@ -6,16 +6,18 @@ const vm = require('node:vm');
 
 const app = fs.readFileSync(path.join(__dirname, '../client/app.js'), 'utf8');
 const quality = app.slice(app.indexOf('function streamQuality('), app.indexOf('function episodeControls('));
+const ranking = app.slice(app.indexOf('// An unknown count ranks'), app.indexOf('function audioAvailability('));
 const selection = app.slice(app.indexOf('function streamFormat('), app.indexOf('function playbackName('));
-const api = vm.runInNewContext(quality + selection + `
+const api = vm.runInNewContext(quality + ranking + selection + `
   ({ streamQuality, streamFormat, streamRank, playbackChoices, normalizeLanguage,
-    preferredAudioValue, streamDescription })
+    preferredAudioValue, streamDescription, rankVersionSources, seedCount })
 `, { preferences: {}, navigator: { languages: ['invalid-tag!', 'pt_BR'], language: 'en' } });
 
 const supported = () => true;
 const browser = type => !/hvc1|dtsc|mlpa|ec-3/.test(type);
 const stream = (id, height, languages = [], extra = {}) => ({
   id, filename: 'Film.' + (height ? height + 'p.' : '') + 'x264.AAC.mp4',
+  seeds: 64,
   audioLanguages: languages, audioEvidence: languages.length ? 'structured' : 'unknown',
   ...extra
 });
@@ -51,17 +53,36 @@ test('formats distinguish supported, incompatible, and uncertain probes', () => 
 
 test('automatic fallbacks follow the ranking while manual resolution stays fixed', () => {
   const streams = [
-    { id: 'a', filename: 'Film.1080p.mp4' }, { id: 'b', label: '720p' },
-    { id: 'c', label: '1080p' }, { id: 'd', label: '1080p' }, { id: 'e', label: '1080p' },
-    { id: 'f', label: 'Unknown' }
+    { id: 'a', filename: 'Film.1080p.mp4', seeds: 90 }, { id: 'b', label: '720p', seeds: 70 },
+    { id: 'c', label: '1080p', seeds: 60 }, { id: 'd', label: '1080p', seeds: 50 },
+    { id: 'e', label: '1080p', seeds: 40 }, { id: 'f', label: 'Unknown' }
   ];
   assert.equal(ids(api.playbackChoices(streams, '1080')), 'a,c,d');
   assert.equal(ids(api.playbackChoices(streams, '720')), 'b');
   assert.equal(ids(api.playbackChoices(streams)), 'a,b,c');
-  assert.equal(ids(api.playbackChoices([streams[5], { id: 'g' }])), 'f,g');
+  assert.equal(ids(api.playbackChoices([streams[5], { id: 'g' }])), '');
   assert.equal(api.playbackChoices(streams, '2160').length, 0);
-  assert.equal(ids(api.playbackChoices([{ id: 'a', label: '720p' }, { id: 'a', label: '720p' },
-    { id: 'b', label: '720p' }])), 'a,b');
+  assert.equal(ids(api.playbackChoices([{ id: 'a', label: '720p', seeds: 20 }, { id: 'a', label: '720p', seeds: 20 },
+    { id: 'b', label: '720p', seeds: 20 }])), 'a,b');
+});
+
+test('all versions sort by seed count globally, with language used only to break ties', () => {
+  const options = [
+    stream('low-pt', 2160, ['pt-BR'], { seeds: 2 }),
+    stream('unknown', 1080, ['pt-BR'], { seeds: null }),
+    stream('high-en', 720, ['en'], { seeds: 913 }),
+    stream('medium', 1080, ['fr'], { seeds: 298 }),
+    stream('zero', 1080, ['pt-BR'], { seeds: 0 }),
+    stream('high-pt', 360, ['pt-BR'], { seeds: 913 }),
+    stream('other', 1080, [], { seeds: 98 }),
+    stream('ten', 1080, [], { seeds: 10 })
+  ];
+  assert.equal(ids(api.rankVersionSources(options, 'fr')),
+    'high-pt,high-en,medium,other,ten,low-pt,zero,unknown');
+  assert.equal(ids(api.playbackChoices(options)), 'high-en,high-pt,medium');
+  assert.equal(ids(api.playbackChoices(options, '1080')), 'medium,other');
+  assert.match(api.streamDescription(options[0]), /^2 seeders · fora da seleção automática/);
+  assert.match(api.streamDescription(options[1]), /^Seeders desconhecidos · fora da seleção automática/);
 });
 
 function detailsHarness(preferredQuality = '', decide = null) {
@@ -223,4 +244,44 @@ test('version buttons are created only while the list is open', async () => {
   assert.equal(list.children.length, 2);
   versions.open = false; versions.emit('toggle');
   assert.equal(list.children.length, 0);
+});
+
+test('the full versions list is seed-sorted even after a manual resolution or a failed decision', async () => {
+  const h = detailsHarness('', async () => { throw Error('offline'); });
+  h.streams.resolve({ streams: [
+    stream('low', 720, ['pt-BR'], { seeds: 2 }),
+    stream('top', 1080, ['en'], { seeds: 913 }),
+    stream('middle', 720, ['fr'], { seeds: 298 }),
+    stream('unknown', 1080, [], { seeds: null })
+  ] });
+  h.details.resolve({ title: fullTitle });
+  await flush();
+  const versions = h.find('details'), list = versions.children[1];
+  versions.open = true; versions.emit('toggle');
+  assert.equal(Array.from(list.children, n => n.dataset.sourceId).join(','), 'top,middle,low,unknown');
+  const quality = h.find('quality-select');
+  quality.value = '720'; quality.emit('change');
+  await flush();
+  assert.equal(Array.from(list.children, n => n.dataset.sourceId).join(','), 'top,middle,low,unknown');
+});
+
+test('automatic rejects low or unknown counts even if returned by the server, but an explicit version may be opened', async () => {
+  const decide = async streams => ({
+    ceiling: 1080, height: null, sourceId: null, orderedIds: streams.map(s => s.id), confidence: 'unknown'
+  });
+  const streams = [stream('low', 720, [], { seeds: 2 }), stream('unknown', 1080, [], { seeds: null })];
+  const h = detailsHarness('', decide);
+  h.streams.resolve({ streams });
+  h.details.resolve({ title: fullTitle });
+  await flush();
+  h.buttons.find(b => b.dataset.action === 'play').emit('click');
+  await assert.rejects(h.plays[0].options.resolveSource(new AbortController().signal), error => error.code === 'unavailable');
+  const manual = detailsHarness('', decide);
+  manual.streams.resolve({ streams });
+  manual.details.resolve({ title: fullTitle });
+  await flush();
+  const versions = manual.find('details');
+  versions.open = true; versions.emit('toggle');
+  manual.buttons.find(b => b.dataset.sourceId === 'low').emit('click');
+  assert.equal(ids(await manual.plays[0].options.resolveSource(new AbortController().signal)), 'low');
 });

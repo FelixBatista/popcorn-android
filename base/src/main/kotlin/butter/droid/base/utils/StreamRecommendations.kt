@@ -8,6 +8,7 @@ import android.os.Build
 import butter.droid.base.R
 import butter.droid.base.ButterApplication
 import butter.droid.base.content.preferences.Prefs
+import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
 import org.popcorntime.shared.AdaptivePlayback
 import org.popcorntime.shared.DecodeLimit
@@ -121,19 +122,23 @@ object StreamRecommendations {
 
     fun <T> order(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String,
                   originalLanguage: String? = null): List<T> {
-        val options = items.map { option(torrent(it), label(it)) }
-        val byId = items.zip(options).groupBy { it.second.id }
-        val decision = AdaptivePlayback.decide(options, profile(context, originalLanguage))
-        val ordered = decision.ordered.mapNotNull { byId[it.id]?.firstOrNull()?.first }
-        val seen = ordered.map { identity(torrent(it)) }.toSet()
-        return ordered + items.filter { identity(torrent(it)) !in seen }
+        // A manual version list includes every resolution, independent of automatic eligibility.
+        return StreamOptions.bySeeders(items, { torrent(it).seeds }, { identity(torrent(it)) })
+    }
+
+    /** Explicit versions may exceed the recommendation, but must fit known technical limits. */
+    fun isCompatible(context: Context, torrent: Media.Torrent, label: String): Boolean {
+        val source = option(torrent, label)
+        val height = source.height ?: 360
+        return AdaptivePlayback.decide(listOf(source.copy(height = height)),
+            profile(context).copy(overrideHeight = height)).ordered.isNotEmpty()
     }
 
     fun <T> recommended(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String,
                         originalLanguage: String? = null): T? {
         val options = items.map { option(torrent(it), label(it)) }
         val source = AdaptivePlayback.decide(options, profile(context, originalLanguage)).source ?: return null
-        return items.getOrNull(options.indexOfFirst { it.id == source.id })
+        return items.getOrNull(options.indexOf(source))
     }
 
     fun order(context: Context, torrents: List<Media.Torrent>): List<Media.Torrent> =

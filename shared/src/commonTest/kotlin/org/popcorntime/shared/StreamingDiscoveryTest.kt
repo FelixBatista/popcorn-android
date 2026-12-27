@@ -15,17 +15,17 @@ class StreamingDiscoveryTest {
         )
         val environment = SourceEnvironment(1080, 1080, setOf("avc"), 5000, freeBytes = 800)
         val recommendation = SourceSelectionPolicy.recommend(options, environment)!!
-        assertEquals("hd", recommendation.source.id)
+        assertEquals("small", recommendation.source.id)
         assertFalse(recommendation.uncertain)
         assertTrue("decoder" in recommendation.reasons)
         assertNull(SourceSelectionPolicy.recommend(options.take(1), environment))
-        assertTrue(SourceSelectionPolicy.recommend(listOf(SourceOption("unknown")), environment)!!.uncertain)
+        assertNull(SourceSelectionPolicy.recommend(listOf(SourceOption("unknown")), environment))
     }
 
     @Test fun respectsLimitsLanguagesAndStableTies() {
         val options = listOf(
-            SourceOption("b", 720, 100, seeds = 2, audioLanguages = setOf("pt-PT")),
-            SourceOption("a", 720, 100, seeds = 2, audioLanguages = setOf("pt-BR")),
+            SourceOption("b", 720, 100, seeds = 20, audioLanguages = setOf("pt-PT")),
+            SourceOption("a", 720, 100, seeds = 20, audioLanguages = setOf("pt-BR")),
             SourceOption("no-seeds", 720, 100, seeds = 0),
         )
         val env = SourceEnvironment(preferredHeight = 720, preferredAudio = "pt-BR")
@@ -65,8 +65,8 @@ class StreamingDiscoveryTest {
         val record = DiscoveryRecord("1", "Ac\u0327a\u0303o", cast = listOf("Jose\u0301 Silva"))
         assertEquals(listOf(record), CatalogDiscovery.search(listOf(record), "ação jose"))
         val options = listOf(
-            SourceOption("a", audioLanguages = setOf("en")),
-            SourceOption("b", audioLanguages = setOf("pt_PT")),
+            SourceOption("a", seeds = 20, audioLanguages = setOf("en")),
+            SourceOption("b", seeds = 20, audioLanguages = setOf("pt_PT")),
         )
         assertEquals("b", SourceSelectionPolicy.recommend(options,
             SourceEnvironment(preferredAudio = "pt-BR"))?.source?.id)

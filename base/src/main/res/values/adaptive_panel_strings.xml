@@ -14,6 +14,9 @@
     <string name="adaptive_preparing">Preparing playback</string>
     <string name="adaptive_panel_unknown">Unknown</string>
     <string name="adaptive_panel_above">Above recommendation</string>
+    <string name="adaptive_warning_info">Resolution warning</string>
+    <string name="adaptive_warning_message">You chose %1$s. The estimated limit for this device and connection is %2$s. Playback may pause.</string>
+    <string name="adaptive_warning_no_limit">You chose %1$s. The current device and connection estimates cannot support the lowest resolution. Playback may pause.</string>
     <string name="adaptive_panel_accelerated">Hardware decoding available</string>
     <string name="adaptive_panel_explanation">Your current device and connection support an estimated resolution up to %1$s. For each title, automatic playback also considers your preferred audio language and the number of seeders. You can choose a fixed resolution here.</string>
 </resources>

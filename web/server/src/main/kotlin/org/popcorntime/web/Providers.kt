@@ -369,23 +369,49 @@ private fun mergeSources(group: List<PlayableSource>): PlayableSource {
     )
 }
 
+/** Keep the best source for each resolution and declared audio language when a limit applies. */
+private fun <T> diverseSources(
+    ranked: List<T>, limit: Int, metadata: (T) -> Pair<Int?, Set<String>>,
+): List<T> {
+    if (ranked.size <= limit) return ranked
+    val representatives = mutableSetOf<Int>()
+    val seen = mutableSetOf<Pair<Int?, String?>>()
+    ranked.forEachIndexed { index, source ->
+        val (height, languages) = metadata(source)
+        val keys: List<String?> = languages.mapNotNull(LanguageCodes::normalize)
+            .takeIf { it.isNotEmpty() } ?: listOf(null)
+        for (language in keys) {
+            if (seen.add(height to language)) representatives.add(index)
+        }
+    }
+    if (representatives.size >= limit) {
+        return ranked.filterIndexed { index, _ -> index in representatives }.take(limit)
+    }
+    val selected = representatives.toMutableSet()
+    for (index in ranked.indices) {
+        if (selected.size >= limit) break
+        selected.add(index)
+    }
+    return ranked.filterIndexed { index, _ -> index in selected }
+}
+
 /**
- * Merge duplicate metadata and return the most-seeded sources first. The browser
- * can apply its device constraints when choosing an automatic source.
+ * Merge duplicate metadata and retain sources across resolutions and audio
+ * languages before applying the response limit. The browser selects playback.
  */
 internal fun prepareSources(found: List<PlayableSource>): List<Pair<PlayableSource, Int>> {
     val groups = found.sortedWith(compareByDescending<PlayableSource> { it.seeds?.takeIf { n -> n >= 0 } ?: -1 }
-        .thenBy { it.selectionIdentity() }).take(MAX_PROVIDER_STREAMS).groupBy { it.selectionIdentity() }.entries
+        .thenBy { it.selectionIdentity() }).groupBy { it.selectionIdentity() }.entries
     val merged = groups.map { (id, entries) -> id to mergeSources(entries) }
     val order = SourceSelectionPolicy.order(
         merged.map { (id, source) -> SourceOption(id = id, seeds = source.seeds) },
         SourceEnvironment(),
     ).mapIndexed { index, option -> option.id to index }.toMap()
-    // Apply the response limit after ranking so a late, well-seeded source is
-    // retained and appears at the top of the list.
-    return merged.filter { (id, _) -> order.getValue(id) < MAX_API_STREAMS }
-        .sortedBy { (id, _) -> order.getValue(id) }
-        .map { (id, source) -> source to order.getValue(id) }
+    val ranked = merged.sortedBy { (id, _) -> order.getValue(id) }
+    return diverseSources(ranked, MAX_API_STREAMS) { (_, source) ->
+        val metadata = listOfNotNull(source.filename, source.label).joinToString(" ")
+        SourceSelectionPolicy.height(metadata) to source.audioLanguages
+    }.mapIndexed { index, (_, source) -> source to index }
 }
 
 private val privateUri = Regex("""(?i)(?:magnet:\?|(?:https?|udp|file)://)\S+""")
@@ -484,12 +510,15 @@ internal class RemoteProvider(
 
     override fun streams(type: TitleType, id: String): List<PlayableSource> =
         CatalogCodec.streams(get(streams, "stream/${type.apiName}/${CatalogPaths.encode(id)}.json"))
-            // Providers can return a long, unsorted list. Rank before applying the
-            // work budget so a highly seeded source cannot be discarded by position.
+            // Rank before applying the work budget and retain different resolutions
+            // and declared audio languages for the device's selection policy.
             .sortedWith(compareByDescending<StreamSource> {
                 it.seeds?.takeIf { count -> count >= 0 } ?: labelEvidence(it.label).seeds ?: -1
             }.thenBy { it.location })
-            .take(MAX_PROVIDER_STREAMS).let { sources ->
+            .let { ranked -> diverseSources(ranked, MAX_PROVIDER_STREAMS) { source ->
+                val metadata = listOfNotNull(source.filename, source.label).joinToString(" ")
+                SourceSelectionPolicy.height(metadata) to source.audioLanguages.ifEmpty { labelEvidence(source.label).audio }
+            } }.let { sources ->
                 val budget = TrackerLookupBudget()
                 sources.mapNotNull { it.playable(usePublicTrackers, lookupBudget = budget) }
             }

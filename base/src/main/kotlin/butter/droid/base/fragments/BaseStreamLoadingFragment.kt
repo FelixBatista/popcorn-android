@@ -36,6 +36,7 @@ import butter.droid.base.vlc.VlcPlaybackWarmup
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstreamserver.TorrentServerListener
+import org.popcorntime.shared.SourceSelectionPolicy
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -289,11 +290,25 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, Su
         if (automaticSwitchScheduled) return true
         attemptedAutomaticSources.add(AutomaticSourceRetry.key(info.getTorrentUrl(), info.getTorrentFile()))
         if (attemptedAutomaticSources.size >= AutomaticSourceRetry.MAX_ATTEMPTS) return false
-        val choices = ManualSources.choices(info).filter {
+        val allChoices = ManualSources.choices(info)
+        val choices = allChoices.filter {
             AutomaticSourceRetry.key(it.torrent.url, it.torrent.file) !in attemptedAutomaticSources
         }
-        val next = StreamRecommendations.recommended(host, choices, { it.torrent }, { it.label },
-            info.getMedia()?.originalLanguage) ?: return false
+        val attemptedHeight = if (attemptedAutomaticSources.size == 2) {
+            val previousHeights = allChoices.filter {
+                AutomaticSourceRetry.key(it.torrent.url, it.torrent.file) in attemptedAutomaticSources
+            }.map { it.option.height }
+            val heights = previousHeights + SourceSelectionPolicy.height(info.getQuality())
+            heights.takeIf { it.size == 2 }?.distinct()?.singleOrNull()
+        } else null
+        val lowerChoices = if (attemptedHeight != null) choices.filter {
+            val height = it.option.height
+            height != null && height < attemptedHeight
+        } else emptyList()
+        val originalLanguage = info.getMedia()?.originalLanguage
+        val next = StreamRecommendations.recommended(host, lowerChoices, { it.torrent }, { it.label }, originalLanguage)
+            ?: StreamRecommendations.recommended(host, choices, { it.torrent }, { it.label }, originalLanguage)
+            ?: return false
         attemptedAutomaticSources.add(AutomaticSourceRetry.key(next.torrent.url, next.torrent.file))
         automaticSwitchScheduled = true
         warmup?.let(VlcPlaybackWarmup::cancel)

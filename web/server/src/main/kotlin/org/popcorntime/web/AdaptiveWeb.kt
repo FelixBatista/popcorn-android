@@ -197,9 +197,11 @@ internal fun adaptiveResponse(body: JsonObject, registry: SourceRegistry): JsonO
     val decision = AdaptivePlayback.decide(options, environment)
     return buildJsonObject {
         put("ceiling", decision.ceiling)
+        put("warningCeiling", AdaptivePlayback.warningCeiling(environment))
         put("height", decision.height?.let { JsonPrimitive(it) } ?: JsonNull)
         put("sourceId", decision.source?.id?.let { JsonPrimitive(it) } ?: JsonNull)
         putJsonArray("orderedIds") { decision.ordered.forEach { add(it.id) } }
+        putJsonArray("compatibleIds") { decision.compatible.forEach { add(it.id) } }
         put("confidence", decision.confidence)
         put("reason", decision.reason)
     }

@@ -31,6 +31,8 @@ data class AdaptiveDecision(
     val ordered: List<SourceOption>,
     val confidence: String,
     val reason: String,
+    /** Sources that may be selected explicitly, including low or unknown seeder counts. */
+    val compatible: List<SourceOption> = emptyList(),
 )
 
 /**
@@ -90,6 +92,11 @@ object AdaptivePlayback {
                 (rate != null || level.height <= 720)
         }?.height ?: 0
     }
+
+    /** Excludes the provisional network cap when explaining a manual choice. */
+    fun warningCeiling(profile: AdaptiveProfile): Int = ceiling(
+        profile.copy(bandwidthKbps = profile.bandwidthKbps?.takeIf { it >= 0 } ?: Long.MAX_VALUE)
+    )
 
     private fun levelFor(height: Int?): Level? {
         val valid = height?.takeIf { it > 0 } ?: return null
@@ -225,43 +232,73 @@ object AdaptivePlayback {
                 .thenByDescending { completeness(it) }.thenBy { metadataKey(it) }.thenBy { it.id })!!
         }
 
-    private fun ranking(profile: AdaptiveProfile): Comparator<SourceOption> =
-        SourceSelectionPolicy.seedRanking(profile.preferredAudio, profile.originalLanguage) { source ->
+    private fun ranking(profile: AdaptiveProfile): Comparator<SourceOption> {
+        val preferred = language(profile.preferredAudio)
+        val original = language(profile.originalLanguage)
+        fun audioScore(source: SourceOption): Int =
+            if (preferred == null) 0 else languageMatch(source.audioLanguages, preferred)
+        fun hintScore(source: SourceOption): Int =
+            if (preferred == null) 0 else languageMatch(source.audioHints, preferred)
+        fun originalScore(source: SourceOption): Int =
+            if (original == null) 0 else languageMatch(source.audioLanguages, original)
+        fun codecScore(source: SourceOption): Int {
             val limit = decodeLimit(source.codec, profile)
-            when {
+            return when {
                 limit?.hardwareAccelerated == true -> 2
                 codecName(source.codec) != null && (profile.supportedCodecs != null || limit != null) -> 1
                 else -> 0
             }
         }
+        return compareByDescending<SourceOption> { it.height ?: 0 }
+            .thenByDescending(::audioScore)
+            .thenByDescending(::seedCount)
+            .thenByDescending(::hintScore)
+            .thenByDescending(::originalScore)
+            .thenByDescending(::codecScore)
+            .thenBy { it.id }.thenBy { it.torrentId.orEmpty() }.thenBy { it.fileIndex ?: -1 }
+    }
+
+    /** Leave a recovery attempt for a lower resolution when the first two share one. */
+    private fun recoveryOrder(ranked: List<SourceOption>): List<SourceOption> {
+        if (ranked.size < 3 || ranked[0].height != ranked[1].height || ranked[1].height != ranked[2].height) {
+            return ranked
+        }
+        val lower = ranked.indexOfFirst { it.height != ranked[0].height }
+        if (lower < 0) return ranked
+        return ranked.toMutableList().apply { add(2, removeAt(lower)) }
+    }
 
     fun decide(options: List<SourceOption>, profile: AdaptiveProfile): AdaptiveDecision {
         val limit = ceiling(profile)
         val manual = profile.overrideHeight
-        val candidates = deduplicate(options).filter { source ->
-            val height = source.height?.takeIf { it > 0 }
+        val compatible = deduplicate(options).filter { source ->
             codecCompatible(source, profile) && decoderCompatible(source, profile) &&
-                storageCompatible(source, profile) &&
-                // The device and network estimates inform the UI. Only verified
-                // decoder limits and storage exclude a source from automatic
-                // selection. A manual resolution remains an exact constraint.
-                (manual == null || (manual > 0 && height == manual))
+                storageCompatible(source, profile)
         }
-        val ordered = candidates.sortedWith(ranking(profile))
+        val viable = compatible.filter { source ->
+            val height = source.height?.takeIf { it > 0 }
+            if (manual != null) {
+                manual > 0 && height == manual
+            } else {
+                height != null && height <= limit && memoryCompatible(source, profile) && rateCompatible(source, profile)
+            }
+        }
+        val candidates = viable.filter { seedCount(it) >= MIN_SEEDERS }
+        val ordered = recoveryOrder(candidates.sortedWith(ranking(profile)))
         // A resolution override still chooses a source automatically. An explicitly
         // selected torrent is handled separately by the caller.
-        val best = ordered.firstOrNull { seedCount(it) >= MIN_SEEDERS }
+        val best = ordered.firstOrNull()
         if (best == null) {
             val reason = when {
-                ordered.isNotEmpty() -> "Nenhuma fonte compatível tem pelo menos $MIN_SEEDERS seeders conhecidos. Escolha uma versão manualmente ou tente novamente mais tarde."
+                viable.isNotEmpty() -> "Nenhuma fonte elegível tem pelo menos $MIN_SEEDERS seeders conhecidos. Escolha uma versão manualmente ou tente novamente mais tarde."
                 manual != null -> "A resolução escolhida não está disponível ou não é compatível. Escolha outra opção ou volte ao automático."
                 else -> "Nenhuma fonte compatível está disponível. Tente outra versão."
             }
             val confidence = when {
-                ordered.any { seedCount(it) >= 0 } -> "low"
+                compatible.any { seedCount(it) >= 0 } -> "low"
                 else -> "unknown"
             }
-            return AdaptiveDecision(limit, null, null, ordered, confidence, reason)
+            return AdaptiveDecision(limit, null, null, ordered, confidence, reason, compatible)
         }
 
         val seeds = seedCount(best)
@@ -269,6 +306,7 @@ object AdaptivePlayback {
         val aboveEstimate = best.height?.let { it > limit } == true
         val estimatedMemoryRisk = !memoryCompatible(best, profile)
         val estimatedRateRisk = !rateCompatible(best, profile)
+        val warningLimit = warningCeiling(profile)
         val confidence = when {
             manual != null -> "manual"
             aboveEstimate || estimatedMemoryRisk || estimatedRateRisk ||
@@ -282,20 +320,23 @@ object AdaptivePlayback {
             else -> "high"
         }
         val reason = when {
-            manual != null && manual > limit ->
-                "Resolução escolhida acima do teto recomendado de ${limit}p. A reprodução pode sofrer pausas. A fonte tem $seeds seeders."
+            manual != null && warningLimit == 0 ->
+                "O aparelho e a conexão podem não sustentar a resolução escolhida. A fonte tem $seeds seeders."
+            manual != null && manual > warningLimit ->
+                "Resolução escolhida acima do teto recomendado de ${warningLimit}p. A reprodução pode sofrer pausas. A fonte tem $seeds seeders."
             manual != null -> "Resolução escolhida manualmente. A fonte tem $seeds seeders."
-            else -> "A fonte com maior disponibilidade entre as compatíveis tem $seeds seeders."
+            else -> "A versão recomendada tem $seeds seeders."
         }
         val estimateWarning = when {
-            aboveEstimate && limit > 0 -> " A resolução supera o teto estimado de ${limit}p e a reprodução pode sofrer pausas."
-            aboveEstimate -> " O aparelho e a conexão ainda não indicam uma resolução recomendada para esta fonte."
+            aboveEstimate && manual == null && limit > 0 -> " A resolução supera o teto estimado de ${limit}p e a reprodução pode sofrer pausas."
+            aboveEstimate && manual == null -> " O aparelho e a conexão ainda não indicam uma resolução recomendada para esta fonte."
             estimatedRateRisk -> " A taxa da fonte pode superar a conexão medida e causar pausas."
             estimatedMemoryRisk -> " A memória estimada pode ser insuficiente para esta resolução."
             else -> ""
         }
 
         return AdaptiveDecision(limit, best.height, best, ordered, confidence,
-            reason + (if (manual != null && manual > limit) "" else estimateWarning) + audioExplanation(best, profile))
+            reason + (if (manual != null && (warningLimit == 0 || manual > warningLimit)) "" else estimateWarning) +
+                audioExplanation(best, profile), compatible)
     }
 }

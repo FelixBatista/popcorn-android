@@ -14,6 +14,9 @@
     <string name="adaptive_preparing">Preparando reprodução</string>
     <string name="adaptive_panel_unknown">Desconhecido</string>
     <string name="adaptive_panel_above">Acima da recomendação</string>
+    <string name="adaptive_warning_info">Atenção à resolução</string>
+    <string name="adaptive_warning_message">Você escolheu %1$s. A estimativa para este aparelho e conexão é de até %2$s. A reprodução pode apresentar pausas.</string>
+    <string name="adaptive_warning_no_limit">Você escolheu %1$s. A estimativa atual do aparelho e da conexão fica abaixo da menor resolução. A reprodução pode apresentar pausas.</string>
     <string name="adaptive_panel_accelerated">Decodificação por hardware disponível</string>
     <string name="adaptive_panel_explanation">Seu aparelho e sua conexão permitem uma resolução estimada de até %1$s. Para cada título, a reprodução automática também considera o idioma de áudio preferido e o número de seeders. Você pode escolher uma resolução fixa aqui.</string>
 </resources>

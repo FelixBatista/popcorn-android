@@ -38,7 +38,7 @@ class AdaptivePlaybackTest {
         assertEquals(0, AdaptivePlayback.ceiling(profile.copy(screenHeight = 300)))
     }
 
-    @Test fun respectsMemoryAndCacheInAdditionToNetworkAndScreen() {
+    @Test fun respectsMemoryCacheAndDecoderInAdditionToNetworkAndScreen() {
         assertEquals(1080, AdaptivePlayback.ceiling(profile.copy(ramMb = 2048)))
         assertEquals(480, AdaptivePlayback.ceiling(profile.copy(ramMb = 1024)))
         assertEquals(0, AdaptivePlayback.ceiling(profile.copy(ramMb = 1023)))
@@ -48,185 +48,134 @@ class AdaptivePlaybackTest {
         assertEquals(0, AdaptivePlayback.ceiling(profile.copy(supportedCodecs = emptySet())))
     }
 
-    @Test fun prefersMostSeedersAcrossLanguagesAndResolutions() {
-        val pt2k = source("pt-2k", 1440, 4)
-        val pt1080 = source("pt-1080", 1080, 64)
-        val en2k = source("en-2k", 1440, 110, "en")
-        val original = source("original", 1440, 150, "ja")
-        val options = listOf(pt2k, pt1080, en2k, original)
+    @Test fun prefersResolutionThenDeclaredAudioThenSeeders() {
+        val pt1080 = source("pt1080", 1080, 35)
+        val en1080 = source("en1080", 1080, 300, "en")
+        val pt720 = source("pt720", 720, 800)
+        val options = listOf(pt720, en1080, pt1080)
         for (items in listOf(options, options.reversed())) {
-            val decision = AdaptivePlayback.decide(items, profile)
-            assertEquals(1440, decision.ceiling)
-            assertEquals(1440, decision.height)
-            assertEquals(original, decision.source)
-            assertEquals(listOf(original, en2k, pt1080, pt2k), decision.ordered)
-            assertEquals("high", decision.confidence)
-            assertTrue("150 seeders" in decision.reason)
+            val result = AdaptivePlayback.decide(items, profile)
+            assertEquals(pt1080, result.source)
+            assertEquals(listOf(pt1080, en1080, pt720), result.ordered)
         }
-        assertEquals(en2k, decide(pt2k, pt1080.copy(seeds = 19), en2k).source)
-        assertEquals(pt1080, decide(pt2k, pt1080).source)
+        assertEquals(en1080, decide(pt1080.copy(seeds = 19), en1080, pt720).source)
+        assertEquals(pt720, decide(pt1080.copy(seeds = 19), en1080.copy(seeds = 19), pt720).source)
+        val betterPt = pt1080.copy(id = "better", seeds = 40)
+        assertEquals(betterPt, decide(pt1080, betterPt, en1080).source)
     }
 
-    @Test fun twentyIsInclusiveAndIndividualCountsAreNeverAdded() {
-        val nineteen = source("19", 1440, 19)
-        val twenty = source("20", 1080, 20)
-        val twentyOne = source("21", 720, 21)
-        assertEquals(twentyOne, decide(nineteen, twenty, twentyOne).source)
-        assertEquals(twentyOne, decide(nineteen, twentyOne).source)
-        val low = decide(nineteen, nineteen.copy(id = "another", seeds = 2))
-        assertNull(low.source)
-        assertEquals(listOf(nineteen, nineteen.copy(id = "another", seeds = 2)), low.ordered)
-        assertEquals("low", low.confidence)
-        assertTrue("20 seeders" in low.reason)
+    @Test fun favorsExactRegionalAndMultilingualAudioBeforeSeeders() {
+        val regional = source("regional", 1080, 900, "pt-PT")
+        val exact = source("exact", 1080, 20, "pt_BR")
+        val multilingual = source("multi", 1080, 30, "en").copy(audioLanguages = setOf("en", "pt-BR"))
+        val hint = source("hint", 1080, 1000, null).copy(audioHints = setOf("pt-BR"))
+        assertEquals(multilingual, decide(regional, exact, multilingual, hint).source)
+        assertEquals(exact, decide(regional, exact, hint).source)
+        assertEquals(regional, decide(regional, hint).source)
+        assertEquals(hint, decide(hint).source)
+        assertTrue("indício" in decide(hint).reason)
     }
 
-    @Test fun neverAutomaticallyPlaysLowZeroOrUnknownSeederCounts() {
-        val low = source("low", 1440, 3)
-        val better = source("better", 720, 19)
+    @Test fun requiresTwentyKnownSeedersAndPreservesExplicitCompatibility() {
+        val nineteen = source("19", 1080, 19)
+        val twenty = source("20", 720, 20)
         val unknown = source("unknown", 1080, null)
-        val zero = source("zero", 1440, 0)
-        val result = decide(zero, unknown, low, better)
-        assertNull(result.source)
-        assertEquals(listOf(better, low, zero, unknown), result.ordered)
-        assertEquals("low", result.confidence)
-        assertNull(decide(zero, unknown).source)
+        val zero = source("zero", 720, 0)
+        val result = decide(nineteen, twenty, unknown, zero)
+        assertEquals(twenty, result.source)
+        assertEquals(listOf(twenty), result.ordered)
+        assertEquals(setOf(nineteen, twenty, unknown, zero), result.compatible.toSet())
+        val low = decide(nineteen, unknown)
+        assertNull(low.source)
+        assertTrue(low.ordered.isEmpty())
+        assertEquals("low", low.confidence)
         assertEquals("unknown", decide(unknown).confidence)
-        assertNull(decide(zero).source)
-        assertEquals("low", decide(zero).confidence)
+        assertNull(decide().source)
     }
 
-    @Test fun languageOnlyBreaksEqualSeederCountsAndHintsAreIdentified() {
-        val hinted = source("hint", 1440, 200, null).copy(audioHints = setOf("pt-BR"))
-        val en = source("en", 1080, 20, "eng")
-        val pt = source("pt", 720, 20, "Português (Brasil)")
-        assertEquals(pt, decide(en, pt).source)
-        assertEquals(hinted, decide(hinted, en).source)
-        val hintDecision = decide(hinted, source("unknown", 1080, 300, null))
-        assertEquals("unknown", hintDecision.source?.id)
-        assertEquals("unknown", hintDecision.confidence)
-        val other = source("other", 1440, 100, "fr")
-        assertEquals(hinted, decide(other, hinted).source)
-        assertEquals(other, decide(other).source)
-        assertTrue("idioma" in decide(other).reason.lowercase())
-        assertEquals(pt, decide(pt, en).source)
-        assertEquals(other.copy(seeds = 201), decide(pt, other.copy(seeds = 201)).source)
+    @Test fun excludesSourcesAboveCeilingOrRateAndKeepsManualChoices() {
+        val high = source("high", 2160, 100)
+        val rate = source("rate", 720, 200).copy(bitrateKbps = 7001)
+        val good = source("good", 720, 20).copy(bitrateKbps = 7000)
+        val unknown = SourceOption("unknown", seeds = 100)
+        val limited = profile.copy(screenHeight = 1080, bandwidthKbps = 10_000)
+        val result = decide(high, rate, good, unknown, p = limited)
+        assertEquals(good, result.source)
+        assertEquals(listOf(good), result.ordered)
+        assertEquals(setOf(high, rate, good, unknown), result.compatible.toSet())
+        val manual = decide(high, rate, good, p = limited.copy(overrideHeight = 2160))
+        assertEquals(high, manual.source)
+        assertEquals("manual", manual.confidence)
+        assertTrue("acima" in manual.reason)
+        assertNull(decide(high.copy(seeds = 19), p = limited.copy(overrideHeight = 2160)).source)
+        assertNull(decide(high, p = limited.copy(overrideHeight = 720)).source)
     }
 
-    @Test fun dieHardListsHighSeedersBeforeLowPreferredLanguageSources() {
-        val options = listOf(
-            source("one", 1080, 1),
-            source("two", 720, 2),
-            source("ten", 1080, 10),
-            source("unknown", 1080, null),
-            source("24", 1080, 24),
-            source("39", 1080, 39),
-            source("98", 1080, 98),
-            source("298", 1080, 298, "en"),
-            source("913", 1080, 913, null),
-            source("zero", 720, 0),
-        )
-        val expected = listOf("913", "298", "98", "39", "24", "ten", "two", "one", "zero", "unknown")
-        for (items in listOf(options, options.reversed())) {
-            val result = AdaptivePlayback.decide(items, profile)
-            assertEquals("913", result.source?.id)
-            assertEquals(expected, result.ordered.map { it.id })
-        }
-    }
-
-    @Test fun technicalEstimateDoesNotHideTheMostSeededCompatibleSource() {
-        val high = source("1080p", 1080, 1058, "en")
-        val low = source("720p", 720, 206)
-        val limited = profile.copy(screenHeight = 720, bandwidthKbps = 6000, ramMb = 2048)
-        val decision = decide(low, high, p = limited)
-        assertEquals(720, decision.ceiling)
-        assertEquals(high, decision.source)
-        assertEquals(listOf(high, low), decision.ordered)
-        assertEquals("unknown", decision.confidence)
-        assertTrue("teto estimado" in decision.reason)
-        assertEquals(low, decide(high, low, p = limited.copy(overrideHeight = 720)).source)
-    }
-
-    @Test fun deduplicatesTorrentAndFileWithoutCombiningSeeders() {
-        val a = source("provider-a", 1440, 12).copy(torrentId = "torrent", fileIndex = 0)
-        val b = a.copy(id = "provider-b", seeds = 11)
-        val file2 = a.copy(id = "file-2", fileIndex = 1, height = 1080, seeds = 20)
-        val options = listOf(a, b, file2)
-        for (items in listOf(options, options.reversed())) {
-            val result = AdaptivePlayback.decide(items, profile)
-            assertEquals(file2, result.source)
-            assertEquals(listOf(file2, a), result.ordered)
-        }
-        val onlyDuplicates = decide(a, b)
-        assertEquals(1, onlyDuplicates.ordered.size)
-        assertEquals("low", onlyDuplicates.confidence)
-        val sameId = a.copy(id = "same", seeds = 30)
-        val anotherFile = sameId.copy(fileIndex = 1)
-        assertEquals(listOf(sameId, anotherFile), decide(anotherFile, sameId).ordered)
-        assertEquals(decide(sameId, anotherFile).ordered, decide(anotherFile, sameId).ordered)
-    }
-
-    @Test fun tieBreaksByRegionalVariantCodecAndStableIdentity() {
-        val ptPt = source("a", 1080, 30, "pt-PT")
-        val ptBr = source("z", 1080, 30, "pt_BR")
-        val unknownCodec = ptBr.copy(id = "b", codec = null)
-        val tie = ptBr.copy(id = "c")
-        val options = listOf(ptPt, ptBr, unknownCodec, tie)
-        assertEquals(tie, AdaptivePlayback.decide(options, profile).source)
-        assertEquals(tie, AdaptivePlayback.decide(options.reversed(), profile).source)
-        val moreSeeds = ptPt.copy(seeds = 31)
-        assertEquals(moreSeeds, decide(ptBr, moreSeeds).source)
-    }
-
-    @Test fun rejectsIncompatibleCodecsAndStorageButWarnsAboutRate() {
-        val codec = source("hevc", 1080, 100).copy(codec = "h.265")
-        val disk = source("disk", 1080, 100).copy(sizeBytes = 20_000 * mib)
-        val rate = source("rate", 1080, 100).copy(bitrateKbps = 33_601)
-        val good = source("good", 1080, 20)
-        val result = decide(codec, disk, rate, good, p = profile.copy(supportedCodecs = setOf("avc1")))
-        assertEquals(rate, result.source)
-        assertEquals(listOf(rate, good), result.ordered)
-        assertTrue("taxa" in result.reason)
-        assertEquals("unknown", result.confidence)
-        assertNull(decide(codec, disk, p = profile.copy(supportedCodecs = setOf("avc"))).source)
-        assertNull(decide(good, p = profile.copy(freeBytes = reserve + 100 * mib)).source)
-        assertNotNull(decide(good.copy(bitrateKbps = 33_600)).source)
-    }
-
-    @Test fun usesFileSizeAndDurationForRateWhenDeclaredRateIsMissing() {
+    @Test fun usesFileSizeAndDurationForRateAndFormatEstimatesWhenAbsent() {
         val slow = source("slow", 720, 100).copy(sizeBytes = 10_000_000, durationMs = 1000)
-        assertEquals(slow, decide(slow).source)
-        assertTrue("taxa" in decide(slow).reason)
         val explicit = slow.copy(bitrateKbps = 1000)
+        assertNull(decide(slow).source)
         assertEquals(explicit, decide(explicit).source)
+        val fastHdr = source("hdr", 1440, 100).copy(fps = 60.0, bitDepth = 10, hdr = true)
+        assertNull(decide(fastHdr).source)
+        assertEquals(fastHdr.copy(bitrateKbps = 16_000), decide(fastHdr.copy(bitrateKbps = 16_000)).source)
+        assertEquals(fastHdr, decide(fastHdr, p = profile.copy(bandwidthKbps = 80_000)).source)
     }
 
-    @Test fun manualHeightMayExceedRecommendationButStillRequiresCodecAndSpace() {
-        val high = source("high", 2160, 20).copy(bitrateKbps = 40_000, sizeBytes = 1000 * mib)
-        val low = source("low", 720, 100)
-        val manual = profile.copy(screenHeight = 720, bandwidthKbps = 10_000, overrideHeight = 2160)
-        val decision = decide(low, high, p = manual)
-        assertEquals(720, decision.ceiling)
-        assertEquals(2160, decision.height)
-        assertEquals(high, decision.source)
-        assertEquals("manual", decision.confidence)
-        assertTrue("acima" in decision.reason)
-        assertNull(decide(low, p = manual).source)
-        assertNull(decide(high.copy(seeds = 19), p = manual).source)
-        assertNull(decide(high, p = manual.copy(supportedCodecs = setOf("hevc"))).source)
-        assertNull(decide(high, p = manual.copy(freeBytes = reserve + 999 * mib)).source)
-        assertEquals(low, decide(low, high, p = manual.copy(overrideHeight = null)).source)
+    @Test fun limitsStorageCodecsAndValidatedDecodersEvenForManualChoices() {
+        val avc = DecodeLimit(maxHeight = 1080, maxFps = 30.0, maxBitDepth = 8,
+            hardwareAccelerated = true, hdrSupported = false)
+        val hevc = DecodeLimit(maxHeight = 2160, maxFps = 60.0, maxBitDepth = 10, hdrSupported = true)
+        val device = profile.copy(screenHeight = 2160, bandwidthKbps = 100_000, ramMb = 8192,
+            supportedCodecs = setOf("avc", "hevc"), decodeLimits = mapOf("avc1" to avc, "h265" to hevc))
+        val good = source("good", 2160, 20).copy(codec = "hvc1", bitrateKbps = 32_000,
+            fps = 60.0, bitDepth = 10, hdr = true)
+        val tooTall = source("height", 1440, 100)
+        val tooFast = source("fps", 1080, 100).copy(fps = 60.0)
+        val tooDeep = source("depth", 1080, 100).copy(bitDepth = 10)
+        val hdr = source("hdr", 1080, 100).copy(hdr = true)
+        assertEquals(2160, AdaptivePlayback.ceiling(device))
+        assertEquals(1080, AdaptivePlayback.ceiling(device.copy(supportedCodecs = setOf("avc"))))
+        val result = decide(tooTall, tooFast, tooDeep, hdr, good, p = device)
+        assertEquals(listOf(good), result.ordered)
+        assertEquals(listOf(good), result.compatible)
+        assertNull(decide(tooTall, p = device.copy(overrideHeight = 1440)).source)
+        assertNull(decide(good, p = device.copy(freeBytes = 0)).source)
+        assertNull(decide(good.copy(sizeBytes = 20_000 * mib), p = device).source)
     }
 
-    @Test fun missingSignalsRemainUncertainAndEmptyInputHasNoSource() {
-        val unknown = SourceOption("unknown")
-        val result = AdaptivePlayback.decide(listOf(unknown), AdaptiveProfile())
-        assertEquals(720, result.ceiling)
-        assertNull(result.source)
-        assertEquals(listOf(unknown), result.ordered)
-        assertEquals("unknown", result.confidence)
-        assertNull(AdaptivePlayback.decide(emptyList(), profile).source)
-        assertTrue(AdaptivePlayback.decide(emptyList(), profile).ordered.isEmpty())
-        assertEquals(2160, decide(source("too-high", 2160, 100)).height)
+    @Test fun deduplicatesTorrentFilesWithoutAddingSeeders() {
+        val a = source("provider-a", 1080, 20).copy(torrentId = "torrent", fileIndex = 0)
+        val b = a.copy(id = "provider-b", seeds = 19)
+        val file = a.copy(id = "file-2", fileIndex = 1, height = 720)
+        for (items in listOf(listOf(a, b, file), listOf(file, b, a))) {
+            val result = AdaptivePlayback.decide(items, profile)
+            assertEquals(listOf(a, file), result.ordered)
+            assertEquals(setOf(a, file), result.compatible.toSet())
+        }
+        assertNull(decide(a.copy(seeds = 12), b.copy(seeds = 11)).source)
+    }
+
+    @Test fun reservesThirdAttemptForLowerResolution() {
+        val first = source("first", 1080, 50)
+        val second = source("second", 1080, 40)
+        val third = source("third", 1080, 30)
+        val lower = source("lower", 720, 500)
+        val result = decide(third, lower, first, second)
+        assertEquals(listOf(first, second, lower, third), result.ordered)
+        assertEquals(listOf(first, second, third), decide(third, lower, first, second,
+            p = profile.copy(overrideHeight = 1080)).ordered)
+    }
+
+    @Test fun missingNetworkUsesProvisionalCeilingAndManualUnknownsRemainCompatible() {
+        val unknown = SourceOption("unknown", seeds = 100)
+        val high = source("high", 1080, 100)
+        val low = source("low", 720, 20)
+        val result = decide(unknown, high, low, p = AdaptiveProfile())
+        assertEquals(low, result.source)
+        assertEquals(listOf(low), result.ordered)
+        assertEquals(setOf(unknown, high, low), result.compatible.toSet())
+        assertNotNull(decide(high, p = AdaptiveProfile(overrideHeight = 1080)).source)
     }
 
     @Test fun parsesResolutionLabelsAndCodecAliases() {
@@ -239,58 +188,24 @@ class AdaptivePlaybackTest {
         assertEquals(hevc, decide(hevc, p = profile.copy(supportedCodecs = setOf("H.265"))).source)
     }
 
-    @Test fun respectsKnownDecoderLimitsForEachCodecAndManualSelection() {
-        val avc = DecodeLimit(maxHeight = 1080, maxFps = 30.0, maxBitDepth = 8,
-            hardwareAccelerated = true, hdrSupported = false)
-        val hevc = DecodeLimit(maxHeight = 2160, maxFps = 60.0, maxBitDepth = 10,
-            hardwareAccelerated = false, hdrSupported = true)
-        val device = profile.copy(screenHeight = 2160, bandwidthKbps = 100_000, ramMb = 8192,
-            supportedCodecs = setOf("avc", "hevc"), decodeLimits = mapOf("avc1" to avc, "h265" to hevc))
-        assertEquals(2160, AdaptivePlayback.ceiling(device))
-        assertEquals(1080, AdaptivePlayback.ceiling(device.copy(supportedCodecs = setOf("avc"))))
-        val good = source("good", 2160, 20).copy(codec = "hevc", bitrateKbps = 32_000,
-            fps = 60.0, bitDepth = 10, hdr = true)
-        val tooTall = source("height", 1440, 100).copy(fps = 24.0, bitDepth = 8, hdr = false)
-        val tooFast = source("fps", 1080, 100).copy(fps = 60.0, bitDepth = 8, hdr = false)
-        val tooDeep = source("depth", 1080, 100).copy(fps = 30.0, bitDepth = 10, hdr = false)
-        val hdr = source("hdr", 1080, 100).copy(fps = 30.0, bitDepth = 8, hdr = true)
-        assertEquals(listOf(good), decide(tooTall, tooFast, tooDeep, hdr, good, p = device).ordered)
-        assertNull(decide(tooTall, p = device.copy(overrideHeight = 1440)).source)
-        assertNull(decide(tooFast, p = device.copy(overrideHeight = 1080)).source)
-        assertEquals(good, decide(good, p = device.copy(overrideHeight = 2160)).source)
-    }
-
-    @Test fun incompleteDecoderLimitsRemainUnknownAndHardwareBreaksTies() {
+    @Test fun decoderEvidenceAndUnknownMetadataRemainDistinct() {
         val device = profile.copy(supportedCodecs = setOf("avc", "hevc"),
-            decodeLimits = mapOf("avc" to DecodeLimit(maxHeight = 720, hardwareAccelerated = true)))
-        assertEquals(1440, AdaptivePlayback.ceiling(device))
+            decodeLimits = mapOf("avc" to DecodeLimit(maxHeight = 720, maxFps = 30.0, hardwareAccelerated = true)))
         val avc = source("avc", 720, 30)
         val hevc = avc.copy(id = "hevc", codec = "hevc")
         assertEquals(avc, decide(hevc, avc, p = device).source)
-        val bounded = device.copy(decodeLimits = mapOf("avc" to DecodeLimit(maxHeight = 720, maxFps = 30.0)))
-        assertEquals("unknown", decide(avc, p = bounded).confidence)
-        assertEquals("high", decide(avc.copy(fps = 24.0), p = bounded).confidence)
-    }
-
-    @Test fun validatedDecoderCapacityTakesPrecedenceOverRamEstimates() {
-        val device = profile.copy(ramMb = 1024, supportedCodecs = setOf("avc", "hevc"),
+        assertEquals("unknown", decide(avc, p = device).confidence)
+        assertEquals("high", decide(avc.copy(fps = 24.0), p = device).confidence)
+        val validated = device.copy(ramMb = 1024,
             decodeLimits = mapOf("avc" to DecodeLimit(maxHeight = 1440, hardwareAccelerated = true)))
-        assertEquals(1440, AdaptivePlayback.ceiling(device))
-        val avc = source("avc", 1440, 20)
-        val unknownHevc = avc.copy(id = "hevc", codec = "hevc", seeds = 100)
-        val decision = decide(unknownHevc, avc, p = device)
-        assertEquals(unknownHevc, decision.source)
-        assertEquals("unknown", decision.confidence)
-        assertTrue("memória" in decision.reason || "teto estimado" in decision.reason)
-        assertEquals(480, AdaptivePlayback.ceiling(device.copy(decodeLimits = null)))
+        assertEquals(1440, AdaptivePlayback.ceiling(validated))
+        assertEquals(480, AdaptivePlayback.ceiling(validated.copy(decodeLimits = null)))
     }
 
-    @Test fun estimatesHigherFormatRatesOnlyWhenTheFileRateIsUnknown() {
-        val fastHdr = source("hdr", 1440, 100).copy(fps = 60.0, bitDepth = 10, hdr = true)
-        assertEquals(fastHdr, decide(fastHdr).source)
-        assertTrue("taxa" in decide(fastHdr).reason || "teto estimado" in decide(fastHdr).reason)
-        val measured = fastHdr.copy(bitrateKbps = 16_000)
-        assertEquals(measured, decide(measured).source)
-        assertEquals(fastHdr, decide(fastHdr, p = profile.copy(bandwidthKbps = 80_000)).source)
+    @Test fun warningsUseKnownConstraintsWhenNetworkIsUnmeasured() {
+        assertEquals(720, AdaptivePlayback.ceiling(AdaptiveProfile()))
+        assertEquals(4320, AdaptivePlayback.warningCeiling(AdaptiveProfile()))
+        assertEquals(1080, AdaptivePlayback.warningCeiling(AdaptiveProfile(screenHeight = 1080)))
+        assertEquals(0, AdaptivePlayback.warningCeiling(AdaptiveProfile(bandwidthKbps = 0)))
     }
 }

@@ -393,6 +393,24 @@ private fun automaticResolutionLabel(ceiling: Int): String =
     if (ceiling > 0) "Automático · ${resolutionLabel(ceiling)}" else "Automático"
 
 @Composable
+private fun ResolutionInfo(c: AppController, height: Int? = null) {
+    val ceiling = c.adaptiveWarningCeiling()
+    val warning = height != null && height > ceiling
+    val description = if (warning) "Atenção à resolução" else "Como funciona a resolução automática"
+    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(surface)
+        .semantics { contentDescription = description }
+        .clickable {
+            val message = if (warning) {
+                if (ceiling > 0) "Você escolheu ${resolutionLabel(height)}. A estimativa para este aparelho e conexão é de até ${resolutionLabel(ceiling)}. A reprodução pode apresentar pausas."
+                else "Você escolheu ${resolutionLabel(height)}. A estimativa atual do aparelho e da conexão fica abaixo da menor resolução. A reprodução pode apresentar pausas."
+            } else c.adaptiveExplanation()
+            DesktopDialogs.info(message)
+        }.padding(horizontal = 15.dp, vertical = 10.dp)) {
+        Label(if (warning) "⚠︎" else "ⓘ", 18, if (warning) Color(0xFFFFC857) else muted, true)
+    }
+}
+
+@Composable
 private fun SpeedChart(samples: List<Long>) {
     if (samples.isEmpty()) {
         Label("Sem amostras", 13, muted)
@@ -433,7 +451,7 @@ private fun AdaptivePlaybackCard(c: AppController) {
                     Label("Até $ceiling", 18, foreground, true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Action("Alterar", { selector = true }, true)
-                        Action("ⓘ", { DesktopDialogs.info(c.adaptiveExplanation()) })
+                        ResolutionInfo(c, c.preferredResolution().toIntOrNull())
                     }
                 }
             }
@@ -468,14 +486,14 @@ private fun ResolutionSelector(c: AppController, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss) {
         Column(Modifier.widthIn(min = 260.dp, max = 420.dp).background(background, RoundedCornerShape(18.dp))
             .verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Label("Resolução de reprodução", 21, foreground, true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Label("Resolução de reprodução", 21, foreground, true)
+                ResolutionInfo(c, pending.toIntOrNull())
+            }
             Label("Limite recomendado · ${resolutionLabel(ceiling)}", 15, muted)
             listOf("auto", "4320", "2160", "1440", "1080", "720", "480", "360").forEach { value ->
                 Action(if (value == "auto") automaticResolutionLabel(ceiling) else resolutionLabel(value.toInt()),
                     { pending = value }, pending == value)
-            }
-            if ((pending.toIntOrNull() ?: 0) > ceiling) {
-                Label("Esta resolução excede o limite recomendado e pode causar pausas.", 14, accent)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Action("Aplicar", { c.setResolution(pending); dismiss() }, true)
@@ -530,7 +548,7 @@ private fun StreamsScreen(c: AppController) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Action("Assistir · Automático" + (recommendation.height?.let { " · ${resolutionLabel(it)}" } ?: ""), {
                 c.play(best.location, c.selected?.title.orEmpty(), c.streamVideoId, best.fileIndex, stream = best,
-                    automaticCandidates = c.streams.toList())
+                    automaticCandidates = c.automaticSources(c.streams))
             }, true)
             Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
         }
@@ -543,7 +561,6 @@ private fun StreamsScreen(c: AppController) {
                 if (recommended) {
                     val resolution = recommendation.height?.let { "${it}p" } ?: "resolução desconhecida"
                     Label("Automático · $resolution · " + (stream.seeds?.let { "$it seeders" } ?: "seeders desconhecidos"), 13, accent)
-                    Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
                 }
                 Label(stream.label, 15)
                 Label((stream.seeds?.takeIf { it >= 0 }?.let { "$it seeders" } ?: "Seeders desconhecidos") +
@@ -743,8 +760,11 @@ private fun SettingsScreen(c: AppController) {
         Action(if (outline) "Contorno ativado" else "Contorno desativado", { outline = !outline }, outline)
         Label("Fontes e downloads", 20, foreground, true)
         Label("Resolução", 17, foreground, true)
-        Action(if (height == "auto") automaticResolutionLabel(c.adaptiveCeiling()) else resolutionLabel(height.toIntOrNull() ?: 0),
-            { resolutionSelector = true }, true)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(if (height == "auto") automaticResolutionLabel(c.adaptiveCeiling()) else resolutionLabel(height.toIntOrNull() ?: 0),
+                { resolutionSelector = true }, true)
+            ResolutionInfo(c, height.toIntOrNull())
+        }
         if (resolutionSelector) ResolutionSelector(c) {
             height = c.preferredResolution()
             resolutionSelector = false

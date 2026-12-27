@@ -1,15 +1,17 @@
 # Reprodução automática
 
-O motor compartilhado estima a resolução com base na tela, na conexão, na memória, no armazenamento e nos decodificadores conhecidos. A seleção automática prioriza a disponibilidade de um torrent, medida pelo número de seeders informado pelo provedor. Resolução e disponibilidade são sinais independentes.
+O motor compartilhado estima a resolução com base na tela, na conexão, na memória, no armazenamento e nos decodificadores conhecidos. A seleção automática combina essa estimativa com a disponibilidade e o áudio anunciado de cada torrent.
 
 ## Como a escolha funciona
 
 - A tabela inicial em `AdaptivePlayback.kt` usa 360p, 480p, 720p, 1080p, 1440p (2K), 2160p e 4320p. Os valores de referência são para SDR a 30 fps e precisam de calibração em aparelhos reais.
 - A estimativa usa 70% da velocidade medida e considera tela, memória, cache e decodificador. Sem medição de rede, o teto provisório é 720p.
-- A escolha automática considera fontes compatíveis com pelo menos 20 seeders e tenta primeiro a de maior contagem. O idioma preferido desempata contagens iguais. Tela, rede e memória geram avisos de possível pausa quando a fonte supera a estimativa. Limites comprovados do decodificador e de armazenamento impedem a seleção. Legendas não contam como áudio.
+- A escolha automática começa pela maior resolução elegível dentro do teto estimado. Nessa resolução, prefere o áudio solicitado e escolhe a fonte com mais seeders nesse idioma. Se faltar o idioma, escolhe a fonte mais disponível na mesma resolução. Ao descer de resolução, procura o idioma novamente. A fonte precisa ter pelo menos 20 seeders conhecidos. Legendas e indícios de idioma não confirmam faixas de áudio.
+- O motor considera o bitrate informado, estimado por tamanho e duração ou pela tabela de referência. Limites conhecidos de decodificação e armazenamento impedem a seleção. Uma resolução manual acima da capacidade estimada pode ser escolhida quando tecnicamente compatível.
 - A lista de versões aparece em ordem decrescente de seeders, incluindo fontes de baixa disponibilidade para escolha manual. Fontes sem contagem conhecida ficam no fim. Sem uma fonte suficientemente disponível, o automático não inicia a reprodução. Contagens de fontes diferentes não são somadas.
-- Em uma falha antes da reprodução, o automático tenta a próxima fonte elegível, em ordem de seeders. A escolha explícita de uma versão permanece selecionada. Uma resolução fixa restringe as fontes à resolução escolhida.
+- Em uma falha recuperável antes da reprodução, o automático pode tentar até três fontes. Uma tentativa é reservada para uma resolução inferior elegível quando as primeiras fontes são da mesma resolução. A escolha explícita de uma versão permanece selecionada. Uma resolução fixa restringe as fontes à resolução escolhida.
 - O teto exibido na tela inicial independe de um título. A resolução automática do título também depende das fontes retornadas pelo provedor. O valor pode mudar quando as fontes chegam.
+- O seletor mantém o ícone de informação no automático. Uma escolha manual acima da capacidade estimada mostra um ícone amarelo. A explicação abre ao pressioná-lo.
 
 ## Medição e privacidade
 

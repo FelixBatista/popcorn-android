@@ -6,9 +6,9 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.TextUtils
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -188,7 +188,7 @@ class StreamPicker(
         }
         val popup = PopupWindow(scroll, width, height, true).apply {
             isOutsideTouchable = true
-            setBackgroundDrawable(roundedBackground(color(R.color.bg_dark), color(R.color.div_white), 12))
+            setBackgroundDrawable(roundedBackground(color(R.color.cinema_surface), color(R.color.cinema_border), 14))
             elevation = dp(8).toFloat()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setTouchModal(false)
         }
@@ -324,10 +324,16 @@ class StreamPicker(
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index) as? TextView ?: continue
             val isExpanded = button.tag == expanded
-            button.background = roundedBackground(
-                if (isExpanded) color(R.color.accent) else color(R.color.div_white),
-                if (isExpanded) color(R.color.accent) else color(R.color.div_white), 22
-            )
+            button.background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused),
+                    roundedBackground(color(R.color.cinema_selected), color(R.color.cinema_accent), 20))
+                addState(intArrayOf(android.R.attr.state_pressed),
+                    roundedBackground(color(R.color.cinema_selected), color(R.color.cinema_accent), 20))
+                addState(intArrayOf(), roundedBackground(
+                    color(if (isExpanded) R.color.cinema_selected else R.color.cinema_raised),
+                    color(if (isExpanded) R.color.cinema_hero_border else R.color.cinema_border), 20
+                ))
+            }
             button.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 0, 0, if (isExpanded) R.drawable.ic_stream_chevron_up else R.drawable.ic_stream_chevron_down, 0
             )
@@ -541,9 +547,12 @@ class StreamPicker(
     }
 
     private fun selectableBackground(view: View) {
-        val attr = TypedValue()
-        if (context.theme.resolveAttribute(android.R.attr.selectableItemBackground, attr, true)) {
-            view.setBackgroundResource(attr.resourceId)
+        view.background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused),
+                roundedBackground(color(R.color.cinema_selected), color(R.color.cinema_accent), 10))
+            addState(intArrayOf(android.R.attr.state_pressed),
+                roundedBackground(color(R.color.cinema_selected), color(R.color.cinema_hero_border), 10))
+            addState(intArrayOf(), roundedBackground(Color.TRANSPARENT, Color.TRANSPARENT, 10))
         }
     }
 

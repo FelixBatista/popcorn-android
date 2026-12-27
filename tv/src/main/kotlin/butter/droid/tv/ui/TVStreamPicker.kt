@@ -6,7 +6,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
@@ -19,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
@@ -175,7 +175,7 @@ class TVStreamPicker(
         list = rows
         scroll = scrolling
         val popup = PopupWindow(scrolling, popupWidth, minOf(dp(64), popupMaxHeight), true).apply {
-            setBackgroundDrawable(rounded(Color.rgb(36, 38, 48)))
+            setBackgroundDrawable(rounded(color(R.color.cinema_surface), color(R.color.cinema_border), 14))
             isOutsideTouchable = true
             isClippingEnabled = true
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
@@ -294,14 +294,14 @@ class TVStreamPicker(
             qualityBar.addView(TextView(host).apply {
                 setText(if (failed) R.string.tv_stream_load_failed else R.string.loading)
                 textSize = 16f
-                setTextColor(Color.LTGRAY)
+                setTextColor(color(R.color.cinema_secondary))
                 setPadding(dp(12), dp(12), dp(12), dp(12))
             })
             if (failed) qualityBar.addView(TextView(host).apply {
                 id = R.id.tv_stream_retry
                 setText(R.string.tv_stream_retry)
                 textSize = 16f
-                setTextColor(Color.WHITE)
+                setTextColor(color(R.color.cinema_text))
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = focusBackground()
                 isFocusable = true
@@ -314,7 +314,7 @@ class TVStreamPicker(
             val button = TextView(host).apply {
                 tag = quality
                 textSize = 16f
-                setTextColor(Color.WHITE)
+                setTextColor(color(R.color.cinema_text))
                 gravity = Gravity.CENTER
                 setPadding(dp(15), dp(8), dp(15), dp(8))
                 isFocusable = true
@@ -415,7 +415,7 @@ class TVStreamPicker(
             row.addView(TextView(host).apply {
                 text = name
                 textSize = 15f
-                setTextColor(Color.WHITE)
+                setTextColor(color(R.color.cinema_text))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
@@ -423,7 +423,7 @@ class TVStreamPicker(
                 id = R.id.tv_stream_metadata
                 text = metadata
                 textSize = 13f
-                setTextColor(Color.LTGRAY)
+                setTextColor(color(R.color.cinema_secondary))
                 gravity = Gravity.END
                 maxLines = 1
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -437,7 +437,7 @@ class TVStreamPicker(
         list?.addView(TextView(host).apply {
             text = message
             textSize = 16f
-            setTextColor(Color.LTGRAY)
+            setTextColor(color(R.color.cinema_secondary))
             setPadding(dp(12), dp(12), dp(12), dp(12))
         })
     }
@@ -447,7 +447,7 @@ class TVStreamPicker(
             id = R.id.tv_stream_retry
             setText(R.string.tv_stream_retry)
             textSize = 16f
-            setTextColor(Color.WHITE)
+            setTextColor(color(R.color.cinema_text))
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = focusBackground()
             isFocusable = true
@@ -457,17 +457,21 @@ class TVStreamPicker(
     }
 
     private fun focusBackground(): StateListDrawable = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), rounded(Color.rgb(64, 81, 169)))
-        addState(intArrayOf(android.R.attr.state_selected), rounded(Color.rgb(50, 59, 110)))
-        addState(intArrayOf(), rounded(Color.rgb(43, 45, 54)))
+        addState(intArrayOf(android.R.attr.state_focused),
+            rounded(color(R.color.cinema_selected), color(R.color.cinema_accent)))
+        addState(intArrayOf(android.R.attr.state_selected),
+            rounded(color(R.color.cinema_selected), color(R.color.cinema_hero_border)))
+        addState(intArrayOf(), rounded(color(R.color.cinema_raised), color(R.color.cinema_border)))
     }
 
-    private fun rounded(color: Int) = GradientDrawable().apply {
-        cornerRadius = dp(6).toFloat()
-        setColor(color)
+    private fun rounded(fill: Int, stroke: Int, radius: Int = 10) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(fill)
+        setStroke(dp(1), stroke)
     }
 
     private fun dp(value: Int) = (value * host.resources.displayMetrics.density + 0.5f).toInt()
+    private fun color(resource: Int) = ContextCompat.getColor(host, resource)
 
     companion object {
         val DEFAULT_QUALITIES = listOf("2160p", "1440p", "1080p", "720p", "480p", "Other")

@@ -17,6 +17,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.io.RandomAccessFile
 import java.util.Locale
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 internal class HttpApp(
     private val provider: MediaProvider,
@@ -25,6 +27,8 @@ internal class HttpApp(
     private val webRoot: Path?,
     extraHosts: String,
 ) {
+    // Keep pending media requests from occupying the entire HTTP executor.
+    private val pendingVideoRequests = Semaphore(8)
     private val allowedHosts: Set<String> = buildSet {
         add("localhost")
         add("127.0.0.1")
@@ -122,6 +126,7 @@ internal class HttpApp(
                         buildJsonObject {
                             put("id", id)
                             put("label", source.label.take(1000))
+                            source.filename?.let { put("filename", it.take(1024)) }
                             source.fileIndex?.let { put("fileIndex", it) }
                         }
                     }
@@ -153,6 +158,7 @@ internal class HttpApp(
                     val session = sessions.get(query(exchange)["sessionId"].orEmpty())
                     sendJson(exchange, 200, buildJsonObject {
                         put("state", session.state)
+                        put("progress", session.progress())
                         session.error?.let { put("error", it) }
                     })
                 }
@@ -167,9 +173,19 @@ internal class HttpApp(
                         val sessionId = path.removePrefix("/api/video/")
                         if (!sessionId.matches(Regex("[a-f0-9-]{36}"))) throw ApiException(404, "Sessão inexistente.")
                         val session = sessions.get(sessionId)
-                        if (session.state != "ready") throw ApiException(409, "Mídia ainda não está pronta.")
                         session.beginRequest()
                         try {
+                            if (session.state == "preparing") {
+                                if (!pendingVideoRequests.tryAcquire()) throw ApiException(503, "Servidor ocupado.")
+                                try {
+                                    session.awaitReady(180, TimeUnit.SECONDS)
+                                } finally {
+                                    pendingVideoRequests.release()
+                                }
+                            }
+                            if (session.stopped.count == 0L) throw ApiException(404, "Sessão encerrada.")
+                            if (session.state == "error") throw ApiException(503, session.error ?: "Mídia indisponível.")
+                            if (session.state != "ready") throw ApiException(504, "A mídia demorou para ficar disponível.")
                             if (session.source.fixtureFile != null) serveFile(exchange, session.source.fixtureFile)
                             else serveTorrent(exchange, session)
                         } finally {
@@ -322,7 +338,8 @@ internal class HttpApp(
         val connection = URI(upstream).toURL().openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 10_000
-        connection.readTimeout = 75_000
+        // The loopback torrent reader may wait up to 90 seconds for a piece.
+        connection.readTimeout = 100_000
         connection.requestMethod = exchange.requestMethod
         // Let the range server return 416 with the known media length for malformed ranges.
         range?.let { connection.setRequestProperty("Range", if (it.length <= 128) it else "bytes=invalid") }

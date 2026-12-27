@@ -6,7 +6,7 @@ object CatalogPaths {
     fun catalog(movies: Boolean, keywords: String?, genre: String?, page: Int?): String {
         val type = if (movies) "movie" else "series"
         val extras = mutableListOf<String>()
-        val search = keywords?.trim().orEmpty()
+        val search = SearchQuery.normalize(keywords.orEmpty())
         val category = genre?.trim().orEmpty()
         if (search.isNotEmpty()) {
             extras += "search=${encode(search)}"

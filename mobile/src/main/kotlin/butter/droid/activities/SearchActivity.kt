@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.database.MatrixCursor
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.BaseColumns
 import android.speech.RecognizerIntent
 import android.view.Menu
@@ -26,6 +28,9 @@ import butter.droid.base.utils.LibraryStore
 import butter.droid.fragments.SearchResultsFragment
 import butter.droid.utils.ToolbarUtils
 import org.popcorntime.shared.DiscoveryFilter
+import org.popcorntime.shared.SearchQuery
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /** Search suggestions and filters use the same local catalog index as the results. */
 class SearchActivity : ButterBaseActivity() {
@@ -34,6 +39,12 @@ class SearchActivity : ButterBaseActivity() {
     private var filters = DiscoveryFilter()
     private var suggestions: SimpleCursorAdapter? = null
     private var suggestionProfile: String? = null
+    private var suggestionQuery: String? = null
+    private var suggestionGeneration = 0
+    private val main = Handler(Looper.getMainLooper())
+    private val suggestionWorker = Executors.newSingleThreadExecutor()
+    private var suggestionTask: Runnable? = null
+    private var suggestionWork: Future<*>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         MobileButterApplication.getAppContext().component.inject(this)
@@ -77,7 +88,7 @@ class SearchActivity : ButterBaseActivity() {
         })
         input.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
-                suggestions?.changeCursor(null)
+                clearSuggestions()
                 fragment?.submit(query.orEmpty(), filters, immediate = true)
                 input.clearFocus()
                 return true
@@ -92,13 +103,44 @@ class SearchActivity : ButterBaseActivity() {
     }
 
     private fun updateSuggestions(value: String) {
-        val adapter = suggestions ?: return
+        if (suggestions == null) return
+        val query = SearchQuery.normalize(value)
         val profile = LibraryStore.activeProfileId(this)
+        if (query == suggestionQuery && profile == suggestionProfile) return
+        clearSuggestions()
+        suggestionQuery = query
         suggestionProfile = profile
-        val cursor = MatrixCursor(arrayOf(BaseColumns._ID, "suggest_text_1"))
-        if (value.isNotBlank()) AndroidCatalogDiscovery.search(this, value, filters, profile)
-            .mapNotNull { it.title }.distinct().take(6).forEachIndexed { index, title -> cursor.addRow(arrayOf(index, title)) }
-        adapter.changeCursor(cursor)
+        if (query.isEmpty()) return
+        val generation = suggestionGeneration
+        val app = applicationContext
+        val currentFilters = filters
+        val task = Runnable {
+            suggestionWork = suggestionWorker.submit {
+                val titles = runCatching {
+                    AndroidCatalogDiscovery.search(app, query, currentFilters, profile)
+                        .mapNotNull { it.title }.distinct().take(6)
+                }.getOrDefault(emptyList())
+                main.post {
+                    if (generation != suggestionGeneration || isFinishing || isDestroyed ||
+                        profile != LibraryStore.activeProfileId(this)) return@post
+                    val cursor = MatrixCursor(arrayOf(BaseColumns._ID, "suggest_text_1"))
+                    titles.forEachIndexed { index, title -> cursor.addRow(arrayOf(index, title)) }
+                    suggestions?.changeCursor(cursor) ?: cursor.close()
+                }
+            }
+        }
+        suggestionTask = task
+        main.postDelayed(task, 150)
+    }
+
+    private fun clearSuggestions() {
+        suggestionGeneration++
+        suggestionTask?.let(main::removeCallbacks)
+        suggestionTask = null
+        suggestionWork?.cancel(true)
+        suggestionWork = null
+        suggestionQuery = null
+        suggestions?.changeCursor(null)
     }
 
     override fun onResume() {
@@ -146,6 +188,8 @@ class SearchActivity : ButterBaseActivity() {
             FILTERS -> {
                 DiscoveryFiltersDialog.show(this, filters) { value ->
                     filters = value
+                    clearSuggestions()
+                    updateSuggestions(search?.query?.toString().orEmpty())
                     fragment?.submit(search?.query?.toString().orEmpty(), filters, immediate = true)
                 }
                 return true
@@ -162,7 +206,9 @@ class SearchActivity : ButterBaseActivity() {
     }
 
     override fun onDestroy() {
-        suggestions?.changeCursor(null)
+        clearSuggestions()
+        main.removeCallbacksAndMessages(null)
+        suggestionWorker.shutdownNow()
         suggestions = null
         search = null
         super.onDestroy()

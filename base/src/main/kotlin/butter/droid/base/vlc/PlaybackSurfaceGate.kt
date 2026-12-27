@@ -25,6 +25,19 @@ class PlaybackSurfaceGate {
         return !pending
     }
 
+    /**
+     * A paused, already loaded player can retain a valid attached holder after
+     * LibVLC reports its output destroyed. Resuming must not wait on a new output
+     * callback that itself may require play. Initial loads and routes still wait
+     * for the normal surface-created callback.
+     */
+    fun reconcileForPlay(session: Long, mediaLoaded: Boolean, holderValid: Boolean, sameOutputAttached: Boolean): Boolean {
+        if (!isCurrent(session) || !mediaLoaded || !holderValid || !sameOutputAttached) return false
+        ready = true
+        pending = false
+        return true
+    }
+
     /** Returns true when a deferred start should be retried. */
     fun surfaceCreated(session: Long): Boolean {
         if (!isCurrent(session)) return false

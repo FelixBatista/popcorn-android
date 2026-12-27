@@ -128,7 +128,7 @@ def main():
                 def exists(selector):
                     return execute("return !!document.querySelector(arguments[0])", selector)
 
-                def play_from_details(name):
+                def play_from_details(name, check_pending_player=False):
                     page = "#detail-dialog.title-page[open]"
                     play = page + ' [data-action="play"]:enabled'
                     wait_until(lambda: exists(play), f"botão Assistir de {name}")
@@ -158,7 +158,65 @@ def main():
                         and layout["overflow"] <= 1
                     ):
                         raise AssertionError(f"Detalhes fora da tela ou ação indisponível: {layout}")
+                    if check_pending_player:
+                        # Hold the play request and then report a partial buffer before readiness.
+                        execute("""
+                            const original = window.fetch.bind(window);
+                            const sessionGate = new Promise(resolve => { window.releaseSessionRequest = resolve; });
+                            let reportedProgress = false;
+                            window.fetch = async (...args) => {
+                                const path = new URL(args[0], location.href).pathname;
+                                if (path === '/api/play') {
+                                    await new Promise(resolve => { window.releasePlayRequest = resolve; });
+                                } else if (path === '/api/session') {
+                                    if (!reportedProgress) {
+                                        reportedProgress = true;
+                                        return new Response(JSON.stringify({ state: 'preparing', progress: 0.42 }),
+                                            { status: 200, headers: { 'Content-Type': 'application/json' } });
+                                    }
+                                    await sessionGate;
+                                    window.fetch = original;
+                                }
+                                return original(...args);
+                            };
+                        """)
                     click(play)
+                    if check_pending_player:
+                        wait_until(
+                            lambda: execute("return !!window.releasePlayRequest && !!document.querySelector('#detail-dialog video')"),
+                            "player antes de a sessão ficar pronta",
+                        )
+                        layout = execute("""
+                            const panel = document.querySelector('#detail-dialog');
+                            const video = panel.querySelector('video');
+                            const bounds = video.getBoundingClientRect();
+                            const dialog = panel.getBoundingClientRect();
+                            return {
+                                width: innerWidth, height: innerHeight,
+                                left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom,
+                                dialogLeft: dialog.left, dialogTop: dialog.top,
+                                controls: video.controls,
+                                loading: !panel.querySelector('.player-loading').hidden,
+                                text: panel.innerText,
+                                buttons: Array.from(panel.querySelectorAll('button')).map(b => b.dataset.action),
+                            };
+                        """)
+                        if not (
+                            layout["controls"] and layout["loading"] and abs(layout["left"]) <= 1 and abs(layout["top"]) <= 1
+                            and abs(layout["right"] - layout["width"]) <= 1
+                            and abs(layout["bottom"] - layout["height"]) <= 1
+                            and abs(layout["dialogLeft"]) <= 1 and abs(layout["dialogTop"]) <= 1
+                            and not layout["text"].strip() and layout["buttons"] == ["close"]
+                        ):
+                            raise AssertionError(f"Player contém conteúdo ou margens indevidas: {layout}")
+                        execute("window.releasePlayRequest(); delete window.releasePlayRequest;")
+                        wait_until(
+                            lambda: exists('#detail-dialog .player-loading[aria-valuenow="42"]:not([hidden])'),
+                            "progresso do pré-carregamento",
+                        )
+                        if not execute("return !document.querySelector('#detail-dialog video').hasAttribute('src')"):
+                            raise AssertionError("O vídeo foi conectado antes de a sessão ficar pronta.")
+                        execute("window.releaseSessionRequest(); delete window.releaseSessionRequest;")
                     wait_until(
                         lambda: execute("""
                             const video = document.querySelector('#detail-dialog video');
@@ -167,14 +225,102 @@ def main():
                         f"reprodução direta de {name}",
                     )
 
+                def check_cancelled_preload():
+                    # A pending status request must be aborted and its torrent session stopped.
+                    execute("""
+                        const original = window.fetch.bind(window);
+                        window.restoreTestFetch = () => { window.fetch = original; };
+                        window.fetch = async (...args) => {
+                            const url = new URL(args[0], location.href);
+                            if (url.pathname === '/api/session') {
+                                window.cancelledSession = url.searchParams.get('sessionId');
+                                return new Promise((resolve, reject) => {
+                                    const signal = args[1].signal;
+                                    const abort = () => {
+                                        window.cancelledPoll = true;
+                                        reject(new DOMException('Aborted', 'AbortError'));
+                                    };
+                                    if (signal.aborted) abort();
+                                    else signal.addEventListener('abort', abort, { once: true });
+                                });
+                            }
+                            const response = await original(...args);
+                            if (url.pathname === '/api/stop') window.cancelStopStatus = response.status;
+                            return response;
+                        };
+                    """)
+                    click('#detail-dialog [data-action="play"]:enabled')
+                    wait_until(lambda: execute("return !!window.cancelledSession"), "sessão em preparação")
+                    session_id = execute("return window.cancelledSession")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno aos detalhes")
+                    wait_until(lambda: execute("return window.cancelStopStatus === 200 && !!window.cancelledPoll"),
+                               "cancelamento do pré-carregamento")
+                    execute("window.restoreTestFetch(); delete window.restoreTestFetch;")
+                    try:
+                        OPENER.open(web + "/api/session?sessionId=" + session_id, timeout=5).close()
+                        raise AssertionError("A sessão cancelada continua ativa.")
+                    except urllib.error.HTTPError as error:
+                        if error.code != 404:
+                            raise
+
+                def check_format_fallback(manual=False):
+                    # Simulate a decoder failure before playback starts. Automatic
+                    # selection may retry at the same resolution, manual selection may not.
+                    execute("""
+                        const original = window.fetch.bind(window);
+                        window.playAttempts = [];
+                        const observer = new MutationObserver(records => {
+                            for (const record of records) {
+                                const video = record.target;
+                                if (video.tagName !== 'VIDEO' || !video.getAttribute('src')) continue;
+                                observer.disconnect();
+                                Object.defineProperty(video, 'error', { value: { code: 4 }, configurable: true });
+                                video.dispatchEvent(new Event('error'));
+                                break;
+                            }
+                        });
+                        observer.observe(document.querySelector('#detail-dialog'), {
+                            attributes: true, subtree: true, attributeFilter: ['src']
+                        });
+                        window.fetch = (...args) => {
+                            if (new URL(args[0], location.href).pathname === '/api/play') {
+                                window.playAttempts.push(JSON.parse(args[1].body).sourceId);
+                            }
+                            return original(...args);
+                        };
+                        window.restoreFormatTest = () => { observer.disconnect(); window.fetch = original; };
+                    """)
+                    if manual:
+                        click('#detail-dialog .versions summary')
+                        click('#detail-dialog [data-action="version"]')
+                        wait_until(lambda: exists('#detail-dialog .player-message:not([hidden])'), "erro de versão manual")
+                        if execute("return window.playAttempts.length") != 1:
+                            raise AssertionError("A versão manual foi trocada automaticamente.")
+                    else:
+                        click('#detail-dialog [data-action="play"]:enabled')
+                        wait_until(lambda: execute("""
+                            const video = document.querySelector('#detail-dialog video');
+                            return window.playAttempts.length === 2 && !!video && video.currentTime > 0;
+                        """), "reprodução pela alternativa compatível")
+                        attempts = execute("return window.playAttempts;")
+                        if attempts[0] == attempts[1]:
+                            raise AssertionError("A alternativa repetiu a mesma fonte.")
+                    execute("window.restoreFormatTest(); delete window.restoreFormatTest;")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após tentativa")
+
                 request(webdriver, "POST", base + "/window/rect", {"width": 390, "height": 900})
                 request(webdriver, "POST", base + "/url", {"url": web})
                 wait_until(lambda: exists('[data-title-id="tt90000001"]'), "cartão do filme")
                 click('[data-title-id="tt90000001"]')
-                play_from_details("Filme de Teste")
+                play_from_details("Filme de Teste", check_pending_player=True)
                 click('#detail-dialog [data-action="close"]')
-                wait_until(lambda: not exists("#detail-dialog[open]"), "fechamento do player")
-                click('[data-title-id="tt90000001"]')
+                wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "volta aos detalhes")
+                check_cancelled_preload()
+                check_format_fallback()
+                wait_until(lambda: exists('#detail-dialog [data-action="version"]'), "versões disponíveis")
+                check_format_fallback(manual=True)
                 wait_until(lambda: exists('#quality-select:enabled'), "resoluções disponíveis")
                 qualities = execute("""
                     const select = document.querySelector('#quality-select');
@@ -188,7 +334,7 @@ def main():
                     raise AssertionError(f"Resolução padrão ou opções incorretas: {qualities}")
                 click('#quality-select option[value="1080"]')
                 play_from_details("Filme de Teste")
-                click('#detail-dialog [data-action="back"]')
+                click('#detail-dialog [data-action="close"]')
                 wait_until(lambda: exists('#detail-dialog [data-action="favorite"]'), "volta aos detalhes")
                 click('#detail-dialog [data-action="favorite"]')
                 click('#detail-dialog [data-action="close"]')

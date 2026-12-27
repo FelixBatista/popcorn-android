@@ -42,12 +42,12 @@
                 android:id="@+id/top"
                 android:layout_width="match_parent"
                 android:layout_height="16dp"
-                android:background="@drawable/base_gradient" />
+                android:background="@drawable/cinema_hero_scrim" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/bg"
+                android:background="@color/cinema_background"
                 android:clipChildren="true"
                 android:orientation="vertical">
 
@@ -74,7 +74,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="180dp"
                             android:alpha="0.7"
-                            android:background="@drawable/base_gradient" />
+                            android:background="@drawable/cinema_hero_scrim" />
 
                         <LinearLayout
                             android:layout_width="match_parent"

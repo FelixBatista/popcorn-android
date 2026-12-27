@@ -3,6 +3,8 @@ plugins {
     id 'org.jetbrains.kotlin.jvm'
 }
 
+apply from: rootProject.file('gradle/linux-signal-chaining.gradle')
+
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
@@ -29,4 +31,17 @@ tasks.named('processResources') {
 
 tasks.named('run') {
     workingDir = rootProject.projectDir
+}
+
+// The distributed Unix launcher must set LD_PRELOAD before starting the JVM.
+tasks.named('startScripts') {
+    def signalChaining = file('scripts/linux-signal-chaining.sh')
+    inputs.file(signalChaining)
+    doLast {
+        def marker = 'exec "$JAVACMD" "$@"'
+        def script = unixScript
+        def original = script.getText('UTF-8')
+        if (!original.contains(marker)) throw new GradleException('Não foi possível configurar libjsig no launcher Unix.')
+        script.write(original.replace(marker, signalChaining.getText('UTF-8') + '\n' + marker), 'UTF-8')
+    }
 }

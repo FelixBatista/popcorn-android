@@ -20,6 +20,7 @@ class VerifiedTorrentReader internal constructor(
     private val pieceEnd: (Long) -> Long,
     private val verified: (Long) -> Boolean,
     private val onPosition: (Long) -> Unit,
+    private val onClosed: () -> Unit = {},
 ) : InputStream() {
     private val monitor = Object()
     private val end = start + minOf(length, size - start)
@@ -98,11 +99,20 @@ class VerifiedTorrentReader internal constructor(
         skipped
     }
 
-    override fun close() = synchronized(monitor) {
-        if (!closed) {
-            closed = true
-            monitor.notifyAll()
-            file.close()
+    override fun close() {
+        var notifyClosed = false
+        try {
+            synchronized(monitor) {
+                if (!closed) {
+                    closed = true
+                    notifyClosed = true
+                    monitor.notifyAll()
+                    file.close()
+                }
+            }
+        } finally {
+            // The torrent can hold its own lock while readers are being woken.
+            if (notifyClosed) onClosed()
         }
     }
 

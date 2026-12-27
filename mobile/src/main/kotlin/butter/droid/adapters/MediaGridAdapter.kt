@@ -3,13 +3,6 @@
 package butter.droid.adapters
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Shader
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -21,10 +14,9 @@ import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.PixelUtils
 import com.squareup.picasso.Picasso
-import com.squareup.picasso.Transformation
 
 /** A recyclable catalog grid with a single optional loading row. */
-class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int) :
+class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int, private val showFeatured: Boolean = false) :
     RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     fun interface OnItemClickListener {
@@ -34,9 +26,14 @@ class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int)
     private val columns = columns.coerceAtLeast(1)
     private val width = (PixelUtils.getScreenWidth(context) / this.columns).coerceAtLeast(1)
     private val height = (width / 0.677).toInt().coerceAtLeast(1)
-    private val margin = PixelUtils.getPixelsFromDp(context, 2)
+    private val margin = PixelUtils.getPixelsFromDp(context, 4)
     private val entries = ArrayList<Media?>().apply { addAll(items.orEmpty()) }
     private var clickListener: OnItemClickListener? = null
+
+    /** The featured row is separate from the catalog positions used by callbacks. */
+    val headerCount: Int get() = if (showFeatured && entries.firstOrNull() != null) 1 else 0
+    fun isHeader(position: Int) = headerCount != 0 && position == 0
+    private fun entryPosition(position: Int) = position - headerCount
 
     val isLoading: Boolean get() = entries.isNotEmpty() && entries.last() == null
 
@@ -56,7 +53,7 @@ class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int)
     fun addLoading() {
         if (!isLoading) {
             entries.add(null)
-            notifyItemInserted(entries.lastIndex)
+            notifyItemInserted(entries.lastIndex + headerCount)
         }
     }
 
@@ -64,45 +61,66 @@ class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int)
         if (isLoading) {
             val position = entries.lastIndex
             entries.removeAt(position)
-            notifyItemRemoved(position)
+            notifyItemRemoved(position + headerCount)
         }
     }
 
-    override fun getItemCount() = entries.size
-    override fun getItemViewType(position: Int) = if (entries[position] == null) LOADING else NORMAL
+    override fun getItemCount() = entries.size + headerCount
+    override fun getItemViewType(position: Int) = when {
+        isHeader(position) -> FEATURED
+        entries[entryPosition(position)] == null -> LOADING
+        else -> NORMAL
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
-        return if (viewType == LOADING) {
-            LoadingHolder(inflater.inflate(R.layout.media_griditem_loading, parent, false))
-        } else {
-            ViewHolder(inflater.inflate(R.layout.media_griditem, parent, false))
+        return when (viewType) {
+            FEATURED -> FeaturedHolder(inflater.inflate(R.layout.cinema_featured, parent, false))
+            LOADING -> LoadingHolder(inflater.inflate(R.layout.media_griditem_loading, parent, false))
+            else -> ViewHolder(inflater.inflate(R.layout.media_griditem, parent, false))
         }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        if (holder is FeaturedHolder) {
+            val item = entries.firstOrNull() ?: return
+            holder.title.text = item.title.orEmpty()
+            holder.meta.text = listOfNotNull(item.year, item.genre).filter(String::isNotBlank).joinToString(" • ")
+            holder.meta.visibility = if (holder.meta.text.isNullOrBlank()) View.GONE else View.VISIBLE
+            Picasso.get().cancelRequest(holder.image)
+            holder.image.setImageDrawable(null)
+            (item.headerImage?.takeIf(String::isNotBlank) ?: item.image?.takeIf(String::isNotBlank))?.let {
+                Picasso.get().load(it).fit().centerCrop().into(holder.image)
+            }
+            return
+        }
         val view = holder.itemView
+        val index = entryPosition(position)
         view.layoutParams = view.layoutParams.apply { width = this@MediaGridAdapter.width; height = this@MediaGridAdapter.height }
-        val top = if (position < columns) margin * 2 else margin
-        val column = position % columns
+        val top = if (index < columns) margin * 2 else margin
+        val column = index % columns
         val first = if (LocaleUtils.currentLocaleIsRTL()) columns - 1 else 0
         val last = if (LocaleUtils.currentLocaleIsRTL()) 0 else columns - 1
         view.setPadding(if (column == first) margin * 2 else margin, top,
             if (column == last) margin * 2 else margin, margin)
         if (holder !is ViewHolder) return
-        val item = entries[position] ?: return
+        val item = entries[index] ?: return
         holder.title.text = item.title.orEmpty()
         holder.title2.text = item.title2?.takeIf { it.isNotBlank() && it != item.title }.orEmpty()
         holder.year.text = item.year.orEmpty()
         Picasso.get().cancelRequest(holder.coverImage)
         holder.coverImage.setImageDrawable(null)
         item.image?.takeIf { it.isNotBlank() }?.let {
-            Picasso.get().load(it).resize(width, height).transform(Gradient).into(holder.coverImage)
+            Picasso.get().load(it).resize(width, height).centerCrop().into(holder.coverImage)
         }
         holder.focusOverlay.visibility = if (view.hasFocus()) View.VISIBLE else View.INVISIBLE
     }
 
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        if (holder is FeaturedHolder) {
+            Picasso.get().cancelRequest(holder.image)
+            holder.image.setImageDrawable(null)
+        }
         if (holder is ViewHolder) {
             Picasso.get().cancelRequest(holder.coverImage)
             holder.coverImage.setImageDrawable(null)
@@ -123,8 +141,22 @@ class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int)
                 focusOverlay.visibility = if (focused) View.VISIBLE else View.INVISIBLE
             }
             view.setOnClickListener {
-                val position = bindingAdapterPosition
+                val position = entryPosition(bindingAdapterPosition)
                 entries.getOrNull(position)?.let { item -> clickListener?.onItemClick(it, item, position) }
+            }
+        }
+    }
+
+    inner class FeaturedHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val image: ImageView = view.findViewById(R.id.cinema_featured_image)
+        val title: TextView = view.findViewById(R.id.cinema_featured_title)
+        val meta: TextView = view.findViewById(R.id.cinema_featured_meta)
+
+        init {
+            view.findViewById<View>(R.id.cinema_featured_content).setOnClickListener {
+                if (isHeader(bindingAdapterPosition)) entries.firstOrNull()?.let { item ->
+                    clickListener?.onItemClick(view, item, 0)
+                }
             }
         }
     }
@@ -133,27 +165,9 @@ class MediaGridAdapter(context: Context, items: ArrayList<Media>?, columns: Int)
         init { view.minimumHeight = height }
     }
 
-    private object Gradient : Transformation {
-        override fun transform(source: Bitmap): Bitmap {
-            val width = source.width
-            val height = source.height
-            val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(result)
-            canvas.drawBitmap(source, 0f, 0f, null)
-            source.recycle()
-            val paint = Paint().apply {
-                shader = LinearGradient(0f, height / 2f, 0f, height.toFloat(),
-                    0xffffffff.toInt(), 0x00ffffff, Shader.TileMode.CLAMP)
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            }
-            canvas.drawRect(0f, height / 2f, width.toFloat(), height.toFloat(), paint)
-            return result
-        }
-        override fun key() = "gradient()"
-    }
-
     private companion object {
         const val NORMAL = 0
         const val LOADING = 1
+        const val FEATURED = 2
     }
 }

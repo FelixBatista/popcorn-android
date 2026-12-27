@@ -23,4 +23,12 @@ class CatalogCodecTest {
         assertEquals(1, streams.size)
         assertEquals(2, streams.single().fileIndex)
     }
+
+    @Test fun preservesProviderFilenameSeparatelyFromDisplayLabel() {
+        val hash = "0123456789012345678901234567890123456789"
+        val stream = CatalogCodec.streams("""{"streams":[{"infoHash":"$hash","title":"1080p","behaviorHints":{"filename":"folder/Film.1080p.x264.AAC.mp4"}}]}""").single()
+        assertEquals("1080p", stream.label)
+        assertEquals("Film.1080p.x264.AAC.mp4", stream.filename)
+        assertNull(CatalogCodec.streams("""{"streams":[{"infoHash":"$hash"}]}""").single().filename)
+    }
 }

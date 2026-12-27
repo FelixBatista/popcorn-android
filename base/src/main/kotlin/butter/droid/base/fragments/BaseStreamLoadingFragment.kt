@@ -19,7 +19,6 @@ import butter.droid.base.providers.media.models.Episode
 import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.subs.SubsProvider
 import butter.droid.base.subs.SubtitleDownloader
-import butter.droid.base.subs.TimedTextObject
 import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.utils.LibraryStore
 import butter.droid.base.torrent.TorrentService
@@ -27,6 +26,9 @@ import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.base.utils.SourceSwitch
+import butter.droid.base.vlc.AsyncResourceHandoff
+import butter.droid.base.vlc.PlaybackStartupTrace
+import butter.droid.base.vlc.VlcPlaybackWarmup
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstreamserver.TorrentServerListener
@@ -34,8 +36,7 @@ import timber.log.Timber
 import javax.inject.Inject
 
 /** Coordinates the torrent service, subtitles, and the handoff to the player. */
-abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
-    SubtitleDownloader.ISubtitleDownloaderListener, SubsProvider.Callback {
+abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, SubsProvider.Callback {
 
     @Inject lateinit var providerManager: ProviderManager
 
@@ -46,10 +47,9 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     private val playbackStart = PlaybackStartGate()
     private var profileId: String? = null
     private val main = Handler(Looper.getMainLooper())
-    private val subtitleTimeout = Runnable {
-        playbackStart.subtitlesFinished()
-        startPlayer()
-    }
+    private var startupTrace = PlaybackStartupTrace()
+    private var warmup: AsyncResourceHandoff.Ticket<VlcPlaybackWarmup.Key, VlcPlaybackWarmup.Prepared>? = null
+    private var externalSubtitlePrefetch: SubtitleDownloader.ISubtitleDownloaderListener? = null
     private var service: TorrentService? = null
     private var state: State? = null
     private val initialWait = InitialStreamWait()
@@ -131,6 +131,12 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
             return
         }
         profileId = LibraryStore.activeProfileId(requireContext())
+        startupTrace = PlaybackStartupTrace().also { it.mark("loading") }
+        val key = VlcPlaybackWarmup.key(requireNotNull(profileId), mStreamInfo)
+        if (!mPlayerStarted && key != null && VlcPlaybackWarmup.shouldPrepare(requireContext())) {
+            warmup?.let(VlcPlaybackWarmup::cancel)
+            warmup = VlcPlaybackWarmup.prepare(requireContext(), key, startupTrace)
+        }
         loadSubtitles()
     }
 
@@ -158,7 +164,8 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
 
     override fun onDetach() {
         stopInitialWait()
-        main.removeCallbacks(subtitleTimeout)
+        warmup?.let(VlcPlaybackWarmup::cancel)
+        warmup = null
         service?.removeListener(this)
         mCallback = null
         super.onDetach()
@@ -181,14 +188,12 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         val location = playbackStart.getLocation() ?: return
         val currentService = service ?: return
         if (mPlayerStarted || !isAdded) return
-        if (playbackStart.getReadyLocation() == null) {
-            setState(State.WAITING_SUBTITLES)
-            return
-        }
         Timber.d("Starting video player")
         stopInitialWait()
         currentService.removeListener(this)
         mPlayerStarted = true
+        warmup?.let(VlcPlaybackWarmup::handoff)
+        warmup = null
         startPlayerActivity(location, 0)
     }
 
@@ -243,7 +248,11 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         return profileId != null && profileId == LibraryStore.activeProfileId(host) && LibraryStore.allows(host, info.getMedia())
     }
 
-    fun cancelStream() { service?.stopStreaming() }
+    fun cancelStream() {
+        warmup?.let(VlcPlaybackWarmup::cancel)
+        warmup = null
+        service?.stopStreaming()
+    }
 
     fun restorePreviousSource(): Boolean {
         val host = activity ?: return false
@@ -290,6 +299,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         }
         stopInitialWait()
         playbackStart.serverReady(url)
+        startupTrace.mark("url_ready")
         startPlayer()
     }
 
@@ -310,10 +320,8 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
     private fun loadSubtitles() {
         val info = mStreamInfo ?: return
         val media = info.getMedia() ?: return
-        val language = info.getSubtitleLanguage()
-        val preferred = PrefUtils.get(requireActivity(), Prefs.SUBTITLE_DEFAULT, "en")
-        if (language == SubsProvider.SUBTITLE_LANGUAGE_NONE ||
-            (language == null && preferred == SubsProvider.SUBTITLE_LANGUAGE_NONE)) {
+        val preference = subtitlePreference(info)
+        if (preference.language == SubsProvider.SUBTITLE_LANGUAGE_NONE) {
             info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
             return
         }
@@ -338,53 +346,35 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener,
         val media = info.getMedia() ?: return
         media.subtitles = items?.toMutableMap()
         if (mPlayerStarted) return
-        playbackStart.subtitlesFinished()
         if (items.isNullOrEmpty()) {
-            startPlayer()
             return
         }
-        if (info.getSubtitleLanguage() == null) {
-            val preferred = PrefUtils.get(requireActivity(), Prefs.SUBTITLE_DEFAULT, "en")
-            info.setSubtitleLanguage(when {
-                items.containsKey(preferred) -> preferred
-                items.containsKey("en") -> "en"
-                else -> SubsProvider.SUBTITLE_LANGUAGE_NONE
-            })
-        }
-        val language = info.getSubtitleLanguage()
-        if (language.isNullOrEmpty() || language == SubsProvider.SUBTITLE_LANGUAGE_NONE) {
-            startPlayer()
-            return
-        }
-        val provider = providerManager.currentSubsProvider
-        if (provider == null || !provider.isAvailable()) {
-            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
-            startPlayer()
-            return
-        }
-        playbackStart.subtitlesStarted()
-        main.removeCallbacks(subtitleTimeout)
-        main.postDelayed(subtitleTimeout, PlaybackStartGate.SUBTITLE_WAIT_MS)
-        SubtitleDownloader(provider, requireActivity(), info, language).apply {
-            setSubtitleDownloaderListener(this@BaseStreamLoadingFragment)
-            downloadSubtitle()
+        val preference = subtitlePreference(info)
+        val selected = StartupSubtitlePolicy.available(preference, items.keys.toList())
+        if (selected != null) info.setSubtitleLanguage(selected)
+        else if (preference.allowEnglishFallback) info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
+        // External players may request the subtitle through the stream server. Prepare
+        // the cached file when possible, without delaying the player handoff.
+        val host = context ?: return
+        if (selected != null && PrefUtils.get(host, Prefs.DEFAULT_PLAYER, "").isNotBlank()) {
+            val provider = providerManager.currentSubsProvider?.takeIf { it.isAvailable() } ?: return
+            val listener = SubtitleDownloader.ISubtitleDownloaderListener { _, _ -> externalSubtitlePrefetch = null }
+            externalSubtitlePrefetch = listener
+            SubtitleDownloader(provider, host.applicationContext, info, selected).apply {
+                setSubtitleDownloaderListener(listener)
+                downloadSubtitle()
+            }
         }
     }
 
-    override fun onFailure(e: Exception?) {
-        ThreadUtils.runOnUiThread { finishSubtitlePreparation(false) }
+    private fun subtitlePreference(info: StreamInfo): StartupSubtitlePolicy.Preference {
+        val host = requireContext()
+        val default = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, "en")
+        val profile = profileId?.let { LibraryStore.getLanguage(host.applicationContext, it, "subtitle") }
+        return StartupSubtitlePolicy.preference(info.getSubtitleLanguage(), default, profile)
     }
 
-    override fun onSubtitleDownloadCompleted(isSuccessful: Boolean, subtitleFile: TimedTextObject?) {
-        ThreadUtils.runOnUiThread { finishSubtitlePreparation(isSuccessful) }
-    }
-
-    private fun finishSubtitlePreparation(successful: Boolean) {
-        main.removeCallbacks(subtitleTimeout)
-        playbackStart.subtitlesFinished()
-        if (!successful && !mPlayerStarted) mStreamInfo?.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
-        if (!mPlayerStarted) startPlayer()
-    }
+    override fun onFailure(e: Exception?) = Unit
 
     interface FragmentListener { fun getStreamInformation(): StreamInfo? }
 }

@@ -1,0 +1,19 @@
+// libtorrent and HotSpot both install signal handlers. Chain them in Linux JVMs.
+def configureLinuxSignalChaining = { processTask ->
+    if (!System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('linux')) return
+    processTask.doFirst {
+        def javaHome = processTask.javaLauncher.orNull?.metadata?.installationPath?.asFile ?:
+            new File(System.getProperty('java.home'))
+        def library = new File(javaHome, 'lib/libjsig.so')
+        if (!library.isFile()) {
+            logger.warn('libjsig.so não encontrado no JDK. O motor torrent pode interferir nos sinais da JVM.')
+            return
+        }
+        def existing = processTask.environment['LD_PRELOAD']?.toString()
+        if (!(existing ?: '').split(/[:\s]+/).contains(library.absolutePath)) {
+            processTask.environment 'LD_PRELOAD', library.absolutePath + (existing ? ':' + existing : '')
+        }
+    }
+}
+tasks.withType(Test).configureEach { configureLinuxSignalChaining(it) }
+tasks.withType(JavaExec).configureEach { configureLinuxSignalChaining(it) }

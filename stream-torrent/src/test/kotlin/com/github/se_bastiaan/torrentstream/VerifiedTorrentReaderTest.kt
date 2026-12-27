@@ -13,6 +13,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VerifiedTorrentReaderTest {
+    @Test fun closingReleasesReaderResourcesOnlyOnce() {
+        val file = File.createTempFile("probe-close", ".bin")
+        try {
+            var closes = 0
+            val reader = VerifiedTorrentReader(RandomAccessFile(file, "r"), 1, 0, 1,
+                { 1 }, { false }, {}, { closes++ })
+            reader.close()
+            reader.close()
+            assertEquals(1, closes)
+        } finally { file.delete() }
+    }
+
     @Test fun readsOnlyVerifiedPiecesAndSupportsOffsetsAboveFourGiB() {
         val file = File.createTempFile("plan1-sparse", ".bin")
         try {

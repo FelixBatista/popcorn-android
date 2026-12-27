@@ -22,7 +22,7 @@ class DesktopTorrentTest {
         Files.write(torrent, metadata)
         Files.write(root.resolve("fixture.mp4"), data)
         try {
-            DesktopTorrent(torrent.toUri().toString(), root.toFile()).use { engine ->
+            DesktopTorrent(torrent.toUri().toString(), root.toFile(), localOnly = true).use { engine ->
                 val url = engine.start()
                 val connection = URI(url).toURL().openConnection() as HttpURLConnection
                 connection.connectTimeout = 10_000

@@ -22,6 +22,7 @@ import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.LibraryStore
 import org.popcorntime.shared.DiscoveryFilter
+import org.popcorntime.shared.SearchQuery
 import org.popcorntime.ui.SharedMessageView
 
 /** Search spans both catalogs and retains useful local results when a provider fails. */
@@ -41,10 +42,15 @@ class SearchResultsFragment : Fragment() {
         @Suppress("DEPRECATION")
         similar = arguments?.getParcelable(ARG_SIMILAR)
         query = savedInstanceState?.getString(ARG_QUERY).orEmpty()
+        filter = DiscoveryFilter(savedInstanceState?.getString("genre"), savedInstanceState?.getString("year"),
+            savedInstanceState?.getString("certification"))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(ARG_QUERY, query)
+        outState.putString("genre", filter.genre)
+        outState.putString("year", filter.year)
+        outState.putString("certification", filter.certification)
         super.onSaveInstanceState(outState)
     }
 
@@ -64,12 +70,14 @@ class SearchResultsFragment : Fragment() {
     }
 
     fun submit(value: String, filters: DiscoveryFilter, immediate: Boolean = false) {
-        query = value.trim()
+        val normalized = SearchQuery.normalize(value)
+        val context = context ?: return
+        val profile = LibraryStore.activeProfileId(context)
+        if (!immediate && normalized == query && filters == filter && profile == profileId) return
+        query = normalized
         filter = filters
         val token = ++generation
         pending?.let(handler::removeCallbacks)
-        val context = context ?: return
-        val profile = LibraryStore.activeProfileId(context)
         if (profileId != profile) {
             profileId = profile
             detailRequest++
@@ -89,13 +97,15 @@ class SearchResultsFragment : Fragment() {
             adapter?.setItems(ArrayList(local))
             view?.findViewById<View>(R.id.emptyView)?.visibility = if (local.isEmpty()) View.VISIBLE else View.GONE
             val providers = MobileButterApplication.getAppContext().component.providerManager()
-            AndroidCatalogDiscovery.query(context, providers, if (selected == null) query else "", filter, profile) { results, failed ->
-                if (token != generation || !isAdded || view == null || profile != LibraryStore.activeProfileId(context)) return@query
+            fun display(results: List<Media>, failed: Boolean) {
+                if (token != generation || !isAdded || view == null || profile != LibraryStore.activeProfileId(context)) return
                 val displayed = if (selected == null) results else AndroidCatalogDiscovery.similar(context, selected, profile)
                 adapter?.setItems(ArrayList(displayed))
                 view?.findViewById<View>(R.id.emptyView)?.visibility = if (displayed.isEmpty()) View.VISIBLE else View.GONE
                 if (failed && displayed.isEmpty()) Toast.makeText(context, R.string.network_message, Toast.LENGTH_SHORT).show()
             }
+            AndroidCatalogDiscovery.query(context, providers, if (selected == null) query else "", filter, profile,
+                onPartial = { display(it, false) }) { results, failed -> display(results, failed) }
         }
         pending = task
         handler.postDelayed(task, if (immediate) 0 else 300)

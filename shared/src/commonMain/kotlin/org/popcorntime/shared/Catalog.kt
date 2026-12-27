@@ -37,6 +37,7 @@ data class StreamSource(
     val seeds: Int? = null,
     val audioLanguages: Set<String> = emptySet(),
     val subtitleLanguages: Set<String> = emptySet(),
+    val filename: String? = null,
 )
 
 object CatalogCodec {
@@ -135,6 +136,8 @@ object CatalogCodec {
                 hints?.text("editionId")?.takeIf(String::isNotBlank),
                 hints?.text("durationMs")?.toLongOrNull()?.takeIf { it > 0 },
                 hints?.text("bitrateKbps")?.toLongOrNull()?.takeIf { it > 0 },
-                node.text("seeds").toIntOrNull()?.takeIf { it >= 0 }, languages("audioLanguages"), languages("subtitleLanguages"))
+                node.text("seeds").toIntOrNull()?.takeIf { it >= 0 }, languages("audioLanguages"), languages("subtitleLanguages"),
+                filename = filename.filterNot { it.isISOControl() }.substringAfterLast('/').substringAfterLast('\\')
+                    .take(1024).takeIf(String::isNotBlank))
         }
 }

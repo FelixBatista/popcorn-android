@@ -91,8 +91,9 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
             topHeight = height / 3 * 2
             (content.layoutParams as LinearLayout.LayoutParams).apply { topMargin = -(height / 3) }
             content.minimumHeight = topHeight / 3
-            parallaxColor?.apply { setBackgroundColor(current.color); this.background?.alpha = 0 }
-            bar.setBackgroundColor(current.color)
+            val surface = androidx.core.content.ContextCompat.getColor(this, R.color.cinema_background)
+            parallaxColor?.apply { setBackgroundColor(surface); this.background?.alpha = 0 }
+            bar.setBackgroundColor(surface)
             bar.background?.alpha = 0
         } else {
             topHeight = PixelUtils.getScreenHeight(this) / 2
@@ -108,7 +109,7 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
             }
             if (fragment != null) supportFragmentManager.beginTransaction().replace(R.id.content, fragment).commit()
         }
-        val url = if (tablet || !PixelUtils.screenIsPortrait(this)) current.headerImage else current.image
+        val url = current.headerImage?.takeIf(String::isNotBlank) ?: current.image
         background?.let { image ->
             Picasso.get().load(url).fit().centerCrop().into(image, object : Callback {
                 override fun onSuccess() {
@@ -192,7 +193,8 @@ class MediaDetailActivity : ButterBaseActivity(), BaseDetailFragment.FragmentLis
         } else if (tablet) {
             if (topHeight - scrollY < 0 && transparentBar) {
                 transparentBar = false
-                media?.let { ActionBarBackground.changeColor(this, it.color, true) }
+                ActionBarBackground.changeColor(this,
+                    androidx.core.content.ContextCompat.getColor(this, R.color.cinema_background), true)
             } else if (topHeight - scrollY >= 0 && !transparentBar) {
                 transparentBar = true
                 ActionBarBackground.fadeOut(this)

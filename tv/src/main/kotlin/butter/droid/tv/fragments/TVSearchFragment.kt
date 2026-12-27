@@ -4,8 +4,13 @@ package butter.droid.tv.fragments
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.leanback.app.SearchFragment
 import androidx.leanback.widget.ArrayObjectAdapter
+import androidx.leanback.widget.DiffCallback
+import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
@@ -23,6 +28,7 @@ import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.presenters.MediaCardPresenter
 import butter.droid.tv.utils.BackgroundUpdater
 import org.popcorntime.shared.DiscoveryFilter
+import org.popcorntime.shared.SearchQuery
 import javax.inject.Inject
 
 /** Leanback search keeps only the latest request and preserves partial results. */
@@ -42,6 +48,7 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TVButterApplication.getAppContext().component.inject(this)
+        query = savedInstanceState?.getString("query").orEmpty()
         filter = DiscoveryFilter(savedInstanceState?.getString("genre"), savedInstanceState?.getString("year"),
             savedInstanceState?.getString("certification"))
         @Suppress("DEPRECATION")
@@ -49,6 +56,7 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("query", query)
         outState.putString("genre", filter.genre)
         outState.putString("year", filter.year)
         outState.putString("certification", filter.certification)
@@ -92,13 +100,14 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
     override fun getResultsAdapter(): ObjectAdapter? = rows
 
     override fun onQueryTextChange(newQuery: String): Boolean {
-        query = newQuery.trim()
-        schedule(300)
+        val changed = SearchQuery.normalize(query) != SearchQuery.normalize(newQuery)
+        query = newQuery
+        if (changed) schedule(300)
         return true
     }
 
     override fun onQueryTextSubmit(query: String): Boolean {
-        this.query = query.trim()
+        this.query = query
         schedule(0)
         return true
     }
@@ -117,30 +126,101 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         val target = rows ?: return
         val host = activity ?: return
         val profile = LibraryStore.activeProfileId(host)
+        val currentQuery = SearchQuery.normalize(query)
+        val currentFilter = filter
+        val selected = similar
         profileId = profile
         val task = Runnable {
-            if (token != generation) return@Runnable
-            val loadingItems = ArrayObjectAdapter(MediaCardPresenter(host)).apply { add(MediaCardPresenter.MediaCardItem(true)) }
-            val loading = ListRow(HeaderItem(0, getString(R.string.search_results)), loadingItems)
-            target.add(loading)
-            AndroidCatalogDiscovery.query(host, providerManager, if (similar == null) query else "", filter, profile) { results, _ ->
-                if (token != generation || rows !== target || !isAdded || profile != LibraryStore.activeProfileId(host)) return@query
-                target.remove(loading)
-                val displayed = similar?.let { AndroidCatalogDiscovery.similar(host, it, profile) } ?: results
-                if (displayed.isNotEmpty()) {
-                    val cards = ArrayObjectAdapter(MediaCardPresenter(host))
-                    cards.addAll(0, MediaCardPresenter.convertMediaToOverview(displayed))
-                    val title = when {
-                        similar != null -> R.string.plan3_similar
-                        query.isBlank() -> R.string.plan3_discover
-                        else -> R.string.search_results
-                    }
-                    target.add(ListRow(HeaderItem(1, getString(title)), cards))
+            if (token != generation || !isAdded || rows !== target ||
+                profile != LibraryStore.activeProfileId(host)) return@Runnable
+
+            val groups = mutableMapOf<Int, ListRow>()
+            var status: ListRow? = null
+            fun showStatus(row: ListRow) {
+                status?.let(target::remove)
+                status = row
+                target.add(row)
+            }
+            fun showMessage(message: Int) {
+                val items = ArrayObjectAdapter(MessagePresenter()).apply { add(getString(message)) }
+                showStatus(ListRow(HeaderItem(0, getString(R.string.search_results)), items))
+            }
+            fun render(results: List<Media>, finished: Boolean, failed: Boolean = false) {
+                val displayed = if (selected == null) results else AndroidCatalogDiscovery.similar(host, selected, profile)
+                val byType = displayed.groupBy { it.getProviderType() }
+                for (type in groups.keys.toList()) {
+                    if (type !in byType) groups.remove(type)?.let(target::remove)
                 }
+                if (byType.isNotEmpty()) {
+                    status?.let(target::remove)
+                    status = null
+                    for ((type, media) in byType.toSortedMap()) {
+                        val cards = MediaCardPresenter.convertMediaToOverview(media)
+                        val existing = groups[type]
+                        if (existing != null) {
+                            (existing.adapter as ArrayObjectAdapter).setItems(cards, CARD_DIFF)
+                        } else {
+                            val label = when {
+                                selected != null -> R.string.plan3_similar
+                                type == ProviderManager.PROVIDER_TYPE_MOVIE -> R.string.movie_results
+                                else -> R.string.show_results
+                            }
+                            val adapter = ArrayObjectAdapter(MediaCardPresenter(host)).apply { addAll(0, cards) }
+                            val row = ListRow(HeaderItem(type.toLong() + 1, getString(label)), adapter)
+                            groups[type] = row
+                            val index = groups.keys.count { it < type }
+                            target.add(index, row)
+                        }
+                    }
+                } else if (finished) {
+                    showMessage(if (failed) R.string.network_message else R.string.no_search_results)
+                }
+            }
+
+            val local = when {
+                selected != null -> AndroidCatalogDiscovery.similar(host, selected, profile)
+                currentQuery.isBlank() && currentFilter == DiscoveryFilter() ->
+                    AndroidCatalogDiscovery.recommendations(host, profile)
+                else -> AndroidCatalogDiscovery.search(host, currentQuery, currentFilter, profile)
+            }
+            if (local.isEmpty()) {
+                val loadingItems = ArrayObjectAdapter(MediaCardPresenter(host)).apply {
+                    add(MediaCardPresenter.MediaCardItem(true))
+                }
+                showStatus(ListRow(HeaderItem(0, getString(R.string.search_results)), loadingItems))
+            } else render(local, finished = false)
+
+            fun current() = token == generation && rows === target && isAdded &&
+                profile == LibraryStore.activeProfileId(host)
+            AndroidCatalogDiscovery.query(host, providerManager, if (selected == null) currentQuery else "",
+                currentFilter, profile, onPartial = { results ->
+                    if (current()) render(results, finished = false)
+                }) { results, failed ->
+                if (current()) render(results, finished = true, failed = failed)
             }
         }
         pending = task
         handler.postDelayed(task, delay)
+    }
+
+    private class MessagePresenter : Presenter() {
+        override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
+            val label = TextView(parent.context).apply {
+                val density = resources.displayMetrics.density
+                setPadding((16 * density).toInt(), (12 * density).toInt(), (16 * density).toInt(), (12 * density).toInt())
+                setTextColor(ContextCompat.getColor(context, R.color.cinema_secondary))
+                textSize = 18f
+            }
+            return ViewHolder(label)
+        }
+
+        override fun onBindViewHolder(viewHolder: ViewHolder, item: Any) {
+            (viewHolder.view as TextView).text = item as String
+        }
+
+        override fun onUnbindViewHolder(viewHolder: ViewHolder) {
+            (viewHolder.view as TextView).text = ""
+        }
     }
 
     override fun onDestroyView() {
@@ -152,5 +232,22 @@ class TVSearchFragment : SearchFragment(), SearchFragment.SearchResultProvider {
         rows = null
         profileId = null
         super.onDestroyView()
+    }
+
+    companion object {
+        private val CARD_DIFF = object : DiffCallback<MediaCardPresenter.MediaCardItem>() {
+            override fun areItemsTheSame(a: MediaCardPresenter.MediaCardItem, b: MediaCardPresenter.MediaCardItem): Boolean {
+                val first = a.media ?: return false
+                val second = b.media ?: return false
+                return AndroidCatalogDiscovery.key(first) == AndroidCatalogDiscovery.key(second)
+            }
+
+            override fun areContentsTheSame(a: MediaCardPresenter.MediaCardItem, b: MediaCardPresenter.MediaCardItem): Boolean {
+                val first = a.media ?: return false
+                val second = b.media ?: return false
+                return first.title == second.title && first.year == second.year && first.genre == second.genre &&
+                    first.headerImage == second.headerImage && first.fullImage == second.fullImage && first.image == second.image
+            }
+        }
     }
 }

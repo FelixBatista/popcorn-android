@@ -99,7 +99,7 @@
   <string name="watch_trailer">Assistir trailer</string>
   <string name="no_subs">Sem legendas</string>
   <string name="no_subs_available">Sem legendas disponíveis</string>
-  <string name="quality">Qualidade</string>
+  <string name="quality">Resolução</string>
   <string name="trailer">Trailer</string>
   <string name="season">Temporada</string>
   <string name="episode">Episódio</string>
@@ -287,7 +287,7 @@
   <string name="later">Mais tarde</string>
   <string name="new_update">Uma nova versão do Popcorn Time para Android TV está disponível. Você deseja atualizar agora?</string>
   <string name="network_message">Verifique sua conexão com a internet</string>
-  <string name="choose_quality">Escolher a qualidade</string>
+  <string name="choose_quality">Escolher a resolução</string>
   <string name="more_movies">Mais Filmes</string>
   <string name="more_shows">Mais Séries</string>
   <string name="terms_and_conditions">Termos e Condições</string>

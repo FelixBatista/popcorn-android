@@ -2,8 +2,8 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape>
-            <solid android:color="@color/cinema_accent" />
-            <stroke android:width="2dp" android:color="@color/cinema_primary" />
+            <solid android:color="@color/cinema_accent_strong" />
+            <stroke android:width="2dp" android:color="@color/cinema_text" />
             <corners android:radius="22dp" />
         </shape>
     </item>

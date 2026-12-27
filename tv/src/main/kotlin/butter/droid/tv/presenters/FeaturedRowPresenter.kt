@@ -14,7 +14,12 @@ import butter.droid.tv.R
 import com.squareup.picasso.Picasso
 
 /** A featured title above the catalog. The action participates in D-pad focus. */
-class FeaturedRow(val media: Media?, val unavailable: Boolean = false) : Row(HeaderItem(200, ""))
+class FeaturedRow(
+    val media: Media?,
+    val state: State = if (media == null) State.LOADING else State.READY,
+) : Row(HeaderItem(200, "")) {
+    enum class State { LOADING, EMPTY, ERROR, READY }
+}
 
 class FeaturedRowPresenter(
     private val open: (Media) -> Unit,
@@ -50,17 +55,23 @@ class FeaturedRowPresenter(
         }
         holder.title.textSize = if (media == null) 24f else 32f
         holder.metadata.visibility = if (media == null) View.GONE else View.VISIBLE
-        holder.title.text = media?.title ?: holder.view.context.getString(
-            if (featured.unavailable) butter.droid.base.R.string.movies_error else butter.droid.base.R.string.loading_movies
-        )
+        holder.title.text = when (featured.state) {
+            FeaturedRow.State.LOADING -> holder.view.context.getString(R.string.tv_catalog_loading)
+            FeaturedRow.State.EMPTY -> holder.view.context.getString(R.string.tv_catalog_empty)
+            FeaturedRow.State.ERROR -> holder.view.context.getString(R.string.tv_catalog_unavailable)
+            FeaturedRow.State.READY -> media?.title.orEmpty()
+        }
         holder.metadata.text = listOfNotNull(
             media?.year?.takeIf(String::isNotBlank),
             media?.genre?.takeIf(String::isNotBlank),
             media?.rating?.takeIf(String::isNotBlank)?.let { "★ $it" },
         ).joinToString("  ·  ")
-        holder.action.visibility = if (media == null && !featured.unavailable) View.GONE else View.VISIBLE
-        holder.action.setText(if (featured.unavailable) R.string.tv_retry else R.string.tv_view_details)
-        holder.action.setOnClickListener { if (media != null) open(media) else if (featured.unavailable) retry() }
+        holder.action.visibility = if (featured.state == FeaturedRow.State.READY ||
+            featured.state == FeaturedRow.State.ERROR) View.VISIBLE else View.GONE
+        holder.action.setText(if (featured.state == FeaturedRow.State.ERROR) R.string.tv_retry else R.string.tv_view_details)
+        holder.action.setOnClickListener {
+            if (featured.state == FeaturedRow.State.ERROR) retry() else if (media != null) open(media)
+        }
         holder.search.setOnClickListener { search() }
         Picasso.get().cancelRequest(holder.artwork)
         holder.artwork.setImageDrawable(null)

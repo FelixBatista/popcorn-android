@@ -150,15 +150,19 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     target.clear()
                     target.addAll(0, list)
                     if (type == ProviderManager.PROVIDER_TYPE_MOVIE && ::rows.isInitialized) {
-                        updateFeatured(FeaturedRow(allowed.firstOrNull(), allowed.isEmpty()))
+                        updateFeatured(allowed.firstOrNull()?.let { FeaturedRow(it) }
+                            ?: FeaturedRow(null, FeaturedRow.State.EMPTY))
                     }
                 }
             }
             override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
                 if (view === root && isAdded && profileId == LibraryStore.activeProfileId(host())) {
                     target.clear()
-                    if (type == ProviderManager.PROVIDER_TYPE_MOVIE) updateFeatured(FeaturedRow(null, true))
-                    Toast.makeText(host(), R.string.movies_error, Toast.LENGTH_SHORT).show()
+                    if (type == ProviderManager.PROVIDER_TYPE_MOVIE) {
+                        updateFeatured(FeaturedRow(null, FeaturedRow.State.ERROR))
+                    } else {
+                        Toast.makeText(host(), R.string.tv_catalog_unavailable, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }

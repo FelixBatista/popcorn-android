@@ -18,35 +18,35 @@
 
 <resources>
 
-	<color name="bg">#0B0D12</color>
-    <color name="bg_dark">#0B0D12</color>
+	<color name="bg">@color/cinema_background</color>
+    <color name="bg_dark">@color/cinema_background</color>
     <color name="overlay">#33000000</color>
 
     <color name="selectable_focused">#22FFFFFF</color>
     <color name="selectable_pressed">#55FFFFFF</color>
 
-	<color name="primary">#171C25</color>
-	<color name="primary_dark">#0B0D12</color>
-	<color name="accent">#BDEBFF</color>
+	<color name="primary">@color/cinema_surface</color>
+	<color name="primary_dark">@color/cinema_background</color>
+	<color name="accent">@color/cinema_accent</color>
 
 	<color name="trans_white">#99FFFFFF</color>
 	<color name="div_white">#22FFFFFF</color>
 
-    <color name="text_color">#FFFFFF</color>
-    <color name="secondary_text_color">#AAFFFFFF</color>
+    <color name="text_color">@color/cinema_text</color>
+    <color name="secondary_text_color">@color/cinema_secondary</color>
 
     <!-- Video player colors-->
     <color name="player_overlay">#55000000</color>
     <color name="beamplayer_seekbar_track">#2A2E30</color>
 
     <!-- Nav drawer colors -->
-    <color name="nav_drawer_color">#171C25</color>
-    <color name="nav_drawer_selected_bg">#263344</color>
-    <color name="nav_drawer_focused_bg">#34465B</color>
-    <color name="nav_drawer_pressed_bg">#263344</color>
-	<color name="nav_drawer_deselected">#B9C4D3</color>
+    <color name="nav_drawer_color">@color/cinema_sidebar</color>
+    <color name="nav_drawer_selected_bg">@color/cinema_accent_background</color>
+    <color name="nav_drawer_focused_bg">@color/cinema_surface_raised</color>
+    <color name="nav_drawer_pressed_bg">@color/cinema_accent_background</color>
+	<color name="nav_drawer_deselected">@color/cinema_secondary</color>
 
     <!-- Detail view colors -->
-    <color name="detail_header_title_bg">#171C25</color>
+    <color name="detail_header_title_bg">@color/cinema_surface</color>
 
 </resources>

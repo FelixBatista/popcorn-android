@@ -4,8 +4,9 @@ A interface usa a proposta Cinema como base visual, com painéis translúcidos i
 
 ## Aparência
 
-- Fundo quase preto `#0B0D12`, superfícies `#171C25` e painéis de vidro `#263344` com transparência.
-- Texto e ação principal `#F5F7FA`, texto secundário `#B9C4D3` e realce `#BDEBFF`.
+- Fundo `#10131D`, navegação `#151927`, superfícies `#1B2030` e superfícies elevadas `#22283A`.
+- Bordas `#2A3042` e painéis de vidro com transparência.
+- Texto `#F1F3FB`, texto secundário `#A3ACC2`, realce, foco e ação principal `#9AAFFF`. O texto da ação principal usa `#101729`.
 - Arte horizontal no destaque, com gradientes para manter títulos e ações legíveis. Quando o catálogo não oferece arte horizontal, a interface usa a imagem disponível.
 - Cartões arredondados, foco visível na TV e indicadores de progresso nas áreas de retomada.
 

@@ -143,7 +143,7 @@ private fun CinemaNavigation(c: AppController, compact: Boolean) {
         Triple(Screen.SETTINGS, "settings", "Configurações"),
     )
     Column(Modifier.fillMaxHeight().width(if (compact) 72.dp else 184.dp)
-        .background(surface).padding(horizontal = 10.dp, vertical = 20.dp),
+        .background(CinemaColors.sidebar).padding(horizontal = 10.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (compact) Arrangement.Center else Arrangement.spacedBy(9.dp)) {
@@ -159,13 +159,13 @@ private fun CinemaNavigation(c: AppController, compact: Boolean) {
                 c.screen in setOf(Screen.DETAILS, Screen.STREAMS, Screen.PLAYER, Screen.DISCOVERY)
             val color = if (selected) foreground else muted
             Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(13.dp))
-                .background(if (selected) CinemaColors.glass else Color.Transparent)
+                .background(if (selected) CinemaColors.accentBackground else Color.Transparent)
                 .clickable { c.navigate(screen); if (screen == Screen.CATALOG) c.loadCatalog() }
                 .semantics { contentDescription = label },
                 contentAlignment = if (compact) Alignment.Center else Alignment.CenterStart) {
                 Row(Modifier.padding(horizontal = if (compact) 0.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    CinemaIcon(icon, color, Modifier.size(22.dp))
+                    CinemaIcon(icon, if (selected) accent else color, Modifier.size(22.dp))
                     if (!compact) Label(label, 14, color, selected)
                 }
             }

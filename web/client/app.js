@@ -124,7 +124,7 @@ function defaultHeight() { return validHeight(preferences.defaultHeight); }
 function automaticProfileLabel() {
   const ceiling = adaptiveHomeDecision && validHeight(adaptiveHomeDecision.ceiling);
   if (ceiling) return 'Automático · ' + heightLabel(ceiling);
-  if (adaptiveHomeDecision) return 'Automático · sem resolução compatível';
+  if (adaptiveHomeDecision) return 'Automático · estimativa indisponível';
   return adaptiveHomeFailed ? 'Automático · estimativa indisponível' : 'Automático · avaliando';
 }
 function paintProfileLabels() {
@@ -175,6 +175,48 @@ function decisionStreams(streams, decision) {
   const ids = [decision.sourceId, ...decision.orderedIds];
   return [...new Set(ids)].map(id => byId.get(id)).filter(Boolean);
 }
+// An unknown count ranks below a known zero. Only verified provider counts
+// meeting the minimum are eligible for automatic playback.
+function seedCount(stream) {
+  return Number.isSafeInteger(stream && stream.seeds) && stream.seeds >= 0 ? stream.seeds : -1;
+}
+function enoughSeeders(stream) { return seedCount(stream) >= 20; }
+function seedAvailability(stream) {
+  const count = seedCount(stream);
+  return count < 0 ? 'Seeders desconhecidos' : count + (count === 1 ? ' seeder' : ' seeders');
+}
+function rankVersionSources(streams, originalLanguage) {
+  const targets = [...new Set([preferredAudioValue(), 'en', normalizeLanguage(originalLanguage)].filter(Boolean))];
+  function audioRank(stream) {
+    const declared = stream.audioEvidence === 'unknown' ? [] : streamLanguages(stream.audioLanguages);
+    const hints = declared.length ? [] : streamLanguages(stream.languageHints);
+    for (let i = 0; i < targets.length; i++) {
+      const match = languageMatch(declared, targets[i]);
+      if (match < 2) return [0, i, match];
+    }
+    if (!declared.length) {
+      for (let i = 0; i < targets.length; i++) {
+        const match = languageMatch(hints, targets[i]);
+        if (match < 2) return [1, i, match];
+      }
+      return [2, 0, 0];
+    }
+    return [3, 0, 0];
+  }
+  // Use one order for the full list, including sources outside the technical
+  // ceiling. The automatic decision must never move a lower-seeded item up.
+  return streams.slice().sort((a, b) => {
+    const seeds = seedCount(b) - seedCount(a);
+    if (seeds) return seeds;
+    const left = audioRank(a), right = audioRank(b);
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i];
+    const height = Number(streamQuality(b) || 0) - Number(streamQuality(a) || 0);
+    if (height) return height;
+    const codec = Number(!!streamFormat(b).video) - Number(!!streamFormat(a).video);
+    if (codec) return codec;
+    return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
+  });
+}
 function audioAvailability(stream) {
   if (!stream) return 'Áudio desconhecido · seeders desconhecidos';
   const announced = stream.audioEvidence === 'unknown' ? [] : streamLanguages(stream.audioLanguages);
@@ -183,7 +225,7 @@ function audioAvailability(stream) {
   const language = announced.find(tag => languageMatch([tag], preferred) === 0) ||
     announced.find(tag => languageMatch([tag], preferred) === 1) || announced[0];
   const audio = language ? languageLabel(language) : hints.length ? 'Idioma sugerido · ' + languageLabel(hints[0]) : 'Áudio desconhecido';
-  const seeds = Number.isSafeInteger(stream.seeds) && stream.seeds >= 0 ? stream.seeds + ' seeders' : 'Seeders desconhecidos';
+  const seeds = seedAvailability(stream);
   return audio + ' · ' + seeds;
 }
 function decisionExplanation(decision, streams) {
@@ -194,14 +236,8 @@ function decisionExplanation(decision, streams) {
   if (chosen) {
     const height = streamQuality(chosen);
     parts.push('A recomendação é ' + (height ? heightLabel(height) : 'uma versão disponível') + ' · ' + audioAvailability(chosen) + '.');
-    const higher = streams.filter(stream => Number(streamQuality(stream)) > Number(height) &&
-      Number(streamQuality(stream)) <= (ceiling || 0) && Number.isSafeInteger(stream.seeds) && stream.seeds >= 0 &&
-      streamLanguages(stream.audioLanguages).some(tag => streamLanguages(chosen.audioLanguages).some(other => languageBase(tag) === languageBase(other))))
-      .sort((a, b) => Number(streamQuality(b)) - Number(streamQuality(a)))[0];
-    if (higher && Number.isSafeInteger(chosen.seeds) && higher.seeds < 20 && chosen.seeds >= 20) {
-      parts.push(heightLabel(streamQuality(higher)) + ' tem ' + higher.seeds + ' seeders no mesmo idioma. A versão recomendada reduz o risco de pausas.');
-    }
-  } else parts.push('Nenhuma fonte compatível foi identificada.');
+    parts.push('A seleção prioriza o número de seeders. O idioma desempata fontes com a mesma disponibilidade.');
+  } else parts.push('Nenhuma fonte compatível com pelo menos 20 seeders foi identificada.');
   if (decision.reason) parts.push(String(decision.reason));
   return parts.join(' ');
 }
@@ -1199,7 +1235,6 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   dialogContent.append(art, nav, info);
   let selectedEpisode = preferredEpisode;
   let loaded = null;
-  let rankedOptions = [];
   let selectedQuality = '';
   let initialQuality = preferredQuality || '';
   let automaticDecision = null;
@@ -1234,9 +1269,9 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   function renderVersionList() {
     list.replaceChildren();
     if (!alternatives.open) return;
-    // Include alternatives outside the automatic ceiling. Each explicit choice
-    // is checked by the shared policy for codec and storage before playback.
-    const versions = [...rankedOptions, ...(loaded || []).filter(stream => !rankedOptions.some(item => item.id === stream.id))];
+    // Include every version, even outside the automatic ceiling, in one global
+    // seeder order. Explicit choices are still checked before playback.
+    const versions = rankVersionSources(loaded || [], title.originalLanguage);
     versions.forEach((stream, index) => {
       const option = button('', null, 'option source-option', 'version', () => watch(stream));
       option.dataset.sourceId = stream.id;
@@ -1266,16 +1301,21 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
       if (!current() || generation !== decisionGeneration || (signal && signal.aborted)) return;
       automaticDecision = auto;
       if (adaptiveExplanationUpdate) adaptiveExplanationUpdate();
-      rankedOptions = decisionStreams(streams, choice);
       const autoHeight = validHeight(auto.height);
       const automaticOption = quality.querySelector('option');
       if (automaticOption) automaticOption.textContent = autoHeight ? 'Automática · ' + heightLabel(autoHeight) : 'Automática';
       const chosen = streams.find(stream => stream.id === choice.sourceId);
       resolutionSummary.textContent = chosen
-        ? audioAvailability(chosen) + (choice.confidence === 'low' ? ' · Disponibilidade baixa' : '')
-        : 'Nenhuma fonte compatível para esta seleção.';
-      if (selected && validHeight(auto.ceiling) && selected > auto.ceiling) {
-        feedback.replaceChildren(el('p', 'adaptive-warning', 'A resolução escolhida excede o limite recomendado.'));
+        ? audioAvailability(chosen)
+        : 'Nenhuma fonte compatível com pelo menos 20 seeders para esta seleção.';
+      const previousWarning = feedback.querySelector('[data-selection-risk]');
+      if (previousWarning) previousWarning.remove();
+      if (validHeight(auto.ceiling) && (selected || autoHeight) > auto.ceiling) {
+        const warning = el('p', 'adaptive-warning', selected
+          ? 'A resolução escolhida excede a estimativa e pode apresentar pausas.'
+          : 'A fonte com mais seeders supera a resolução estimada para este aparelho e pode apresentar pausas.');
+        warning.dataset.selectionRisk = '';
+        feedback.append(warning);
       }
       alternatives.hidden = !streams.length;
       renderVersionList();
@@ -1387,8 +1427,11 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
       const [streams, original] = await Promise.all([streamsRequest, originalForPlayback(signal)]);
       const override = stream ? validHeight(streamQuality(stream)) : validHeight(resolution);
       const decision = await adaptiveDecision(streams, original, override, signal);
-      const choices = decisionStreams(streams, decision);
-      const eligible = stream ? choices.filter(item => item.id === stream.id).slice(0, 1) : playbackChoices(choices, resolution);
+      // An explicitly clicked version may have few or unknown seeders. The
+      // shared policy still checks its technical compatibility via orderedIds.
+      const eligible = stream
+        ? (decision.orderedIds.includes(stream.id) ? [stream] : [])
+        : playbackChoices(decisionStreams(streams, decision), resolution);
       if (!eligible.length) throw playbackFailure('unavailable');
       return eligible;
     } };
@@ -1405,7 +1448,6 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     selectedQuality = selectedQuality ? String(selectedQuality) : '';
     initialQuality = '';
     loaded = null;
-    rankedOptions = [];
     automaticDecision = null;
     decisionFailed = false;
     decisionGeneration++;
@@ -1538,15 +1580,15 @@ function streamRank(stream, canPlay = browserCanPlay) {
     + (video ? 8 : 0) + (audio === 'aac' || audio === 'opus' ? 5 : 0);
 }
 function playbackChoices(streams, resolution = '') {
-  const first = streams.find(stream => !resolution || streamQuality(stream) === resolution);
-  if (!first) return [];
-  const choices = [first];
-  for (const stream of streams) {
+  // Keep the backend's tie order, while enforcing the seed minimum and
+  // descending availability on every automatic attempt and retry.
+  const ranked = streams.filter(stream => enoughSeeders(stream) &&
+    (!resolution || streamQuality(stream) === resolution))
+    .sort((a, b) => seedCount(b) - seedCount(a));
+  const choices = [];
+  for (const stream of ranked) {
     if (choices.length >= 3) break;
-    // Automatic playback may try the next ranked resolution after a failure.
-    // A user-selected resolution remains fixed throughout the attempt.
-    if (stream.id && !choices.some(choice => choice.id === stream.id) &&
-        (!resolution || streamQuality(stream) === resolution)) choices.push(stream);
+    if (stream.id && !choices.some(choice => choice.id === stream.id)) choices.push(stream);
   }
   return choices;
 }
@@ -1565,7 +1607,10 @@ function streamDescription(stream) {
   const hints = announced.length ? [] : streamLanguages(stream.languageHints);
   const audio = announced.length ? 'Áudio anunciado · ' + announced.map(languageLabel).join(', ')
     : hints.length ? 'Possível idioma · ' + hints.map(languageLabel).join(', ') : 'Áudio desconhecido';
-  return [height ? height + 'p' : 'Resolução desconhecida', audio, compatibilityNote(stream)].join(' · ');
+  const count = seedCount(stream);
+  const availability = seedAvailability(stream) +
+    (count < 0 || count < 20 ? ' · fora da seleção automática' : '');
+  return [availability, height ? height + 'p' : 'Resolução desconhecida', audio, compatibilityNote(stream)].join(' · ');
 }
 function playbackName(title, episode) {
   const name = typeof title === 'string' ? title : title.title;

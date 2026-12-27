@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_all_versions">Todas as versões</string>
+    <string name="adaptive_version_seeds">%1$s · %2$s seeders</string>
+    <string name="adaptive_no_automatic_source">Nenhuma versão atende aos requisitos automáticos. Você pode escolher uma versão manualmente.</string>
+</resources>

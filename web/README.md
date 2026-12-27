@@ -33,7 +33,7 @@ O motor grava os dados de torrents em `WEB_DATA_DIR/downloads`. No Linux, o dire
 
 Na reprodução por torrent, a tela de preparação mostra a busca de metadados e o carregamento do prefixo de peças verificadas. O player é conectado quando esse prefixo está pronto. A reserva inicial mira 2 MiB e usa no máximo oito peças. O motor também prioriza as peças finais para leitura de índices MP4 e mantém uma janela próxima à posição de reprodução ou busca. O servidor interrompe a sessão se o espaço livre atingir a reserva de 256 MiB.
 
-A seleção automática considera o formato, os codecs indicados no nome, a capacidade informada pelo navegador e, quando disponíveis, as sementes como desempate dentro da mesma resolução. Se a preparação expirar ou a decodificação falhar antes de começar, podem ser tentadas até duas alternativas da mesma resolução. Uma versão escolhida manualmente permanece selecionada.
+A seleção automática considera os limites técnicos e tenta fontes com pelo menos 20 seeders em ordem decrescente. O idioma preferido desempata contagens iguais. Se a preparação expirar ou a decodificação falhar antes de começar, podem ser tentadas até duas alternativas elegíveis. Uma versão escolhida manualmente permanece selecionada.
 
 Para fontes do catálogo remoto sem trackers, o servidor acrescenta uma lista fixa de trackers UDP públicos validados. O anúncio compartilha o IP do cliente e o identificador do torrent com esses serviços. Defina `WEB_PUBLIC_TRACKERS=off` para desativar esse complemento. Magnets manuais e fontes que já informam trackers não recebem a lista. A lista foi selecionada a partir de [trackerslist](https://ngosang.github.io/trackerslist/).
 
@@ -124,7 +124,7 @@ O teste WebKitGTK usa uma janela estreita e um agente de usuário de iPhone. A v
 
 ## Áudio preferido e reprodução automática
 
-Nos detalhes de cada título, **Áudio preferido** permite seguir o navegador ou salvar um idioma neste navegador. Em **Automática**, a seleção considera compatibilidade, disponibilidade e resolução. Para fontes de 720p ou mais, prioriza o idioma preferido, depois inglês e o idioma original quando informado pelo catálogo. Em falhas elegíveis, até três fontes podem ser tentadas na ordem da seleção, inclusive em outra resolução. A escolha manual de versão ou resolução é preservada.
+Nos detalhes de cada título, **Áudio preferido** permite seguir o navegador ou salvar um idioma neste navegador. Em **Automática**, o número de seeders vem primeiro entre as fontes compatíveis. O idioma preferido é usado em caso de empate. Em falhas elegíveis, até três fontes podem ser tentadas em ordem de seeders, inclusive em outra resolução. A escolha manual de versão ou resolução é preservada. Fontes com menos de 20 seeders ou contagem desconhecida não são tentadas automaticamente.
 
 O player tenta iniciar com som e pode iniciar mudo se a política do navegador bloquear áudio. Os controles nativos permitem ativar o som. Um bloqueio total pode exigir uma interação nativa do usuário. Informações de idioma fornecidas apenas por bandeiras são indicadas como possíveis.
 

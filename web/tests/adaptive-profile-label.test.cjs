@@ -62,10 +62,10 @@ test('the default selector and settings follow the latest estimated ceiling', ()
   api.paintProfileLabels();
   assert.equal(settings.textContent, 'Padrão fixo · 1080p');
 });
-test('unavailable and incompatible estimates are identified', () => {
+test('unavailable estimates remain unknown', () => {
   const { api } = fixture();
   api.fail(true);
   assert.match(api.automaticProfileLabel(), /estimativa indisponível/);
   api.decide({ ceiling: 0 });
-  assert.match(api.automaticProfileLabel(), /sem resolução compatível/);
+  assert.match(api.automaticProfileLabel(), /estimativa indisponível/);
 });

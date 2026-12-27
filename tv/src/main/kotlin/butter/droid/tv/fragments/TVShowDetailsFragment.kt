@@ -113,6 +113,7 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
         val torrent = choice.torrent
         val quality = torrent.quality?.takeIf(String::isNotBlank) ?: choice.key
         val info = StreamInfo(episode, currentShow, torrent.url, torrent.file, subtitle, quality)
+        if (choice.automatic) info.markAutomatic()
         TVStreamLoadingActivity.startActivity(host, info, currentShow)
     }
 

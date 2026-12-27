@@ -436,20 +436,16 @@ class AppController(private val store: AppStore) {
         AdaptivePlayback.decide(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) },
             adaptiveProfile(title)).source?.id?.toIntOrNull()?.let(sources::getOrNull)
 
-    private fun orderStreams(sources: List<StreamSource>, title: CatalogTitle): List<StreamSource> {
-        val options = sources.mapIndexed { i, source ->
-            // The same torrent and file index may be listed by multiple providers.
-            sourceOption(source, fingerprint(source.location, source.fileIndex))
-        }
-        val decision = AdaptivePlayback.decide(options, adaptiveProfile(title))
-        val byId = options.zip(sources).toMapById()
-        val ordered = decision.ordered.mapNotNull { byId[it.id] }
-        val seen = decision.ordered.map { it.id }.toSet()
-        return ordered + sources.filterIndexed { i, _ -> options[i].id !in seen }
-    }
+    /** The version list is global. The automatic action separately applies the shared policy. */
+    private fun orderStreams(sources: List<StreamSource>, title: CatalogTitle): List<StreamSource> =
+        DesktopStreamOrder.order(sources)
 
-    private fun List<Pair<SourceOption, StreamSource>>.toMapById(): Map<String, StreamSource> =
-        distinctBy { it.first.id }.associate { it.first.id to it.second }
+    fun canPlay(source: StreamSource): Boolean {
+        val option = sourceOption(source)
+        val height = option.height ?: 360
+        return AdaptivePlayback.decide(listOf(option.copy(height = height)),
+            adaptiveProfile().copy(overrideHeight = height)).ordered.isNotEmpty()
+    }
 
     private fun sourceOption(source: StreamSource, id: String = source.location): SourceOption {
         val metadata = listOf(source.label, source.filename.orEmpty()).joinToString(" ")
@@ -457,7 +453,7 @@ class AppController(private val store: AppStore) {
             source.durationMs ?: selected?.takeIf { it.type == TitleType.MOVIE }?.durationMs,
             source.bitrateKbps, source.seeds, SourceSelectionPolicy.codec(metadata),
             source.audioLanguages, source.subtitleLanguages, source.editionId,
-            torrentId = fingerprint(source.location, null), fileIndex = source.fileIndex,
+            torrentId = fingerprint(DesktopStreamOrder.torrentId(source), null), fileIndex = source.fileIndex,
             fps = Regex("""(?i)(\d{2,3}(?:\.\d+)?)\s*fps""").find(metadata)?.groupValues?.get(1)?.toDoubleOrNull(),
             bitDepth = Regex("""(?i)\b(8|10|12)[ -]?bit\b""").find(metadata)?.groupValues?.get(1)?.toIntOrNull(),
             hdr = if (Regex("""(?i)\bhdr(?:10\+?)?\b|dolby vision""").containsMatchIn(metadata)) true else null)
@@ -507,8 +503,10 @@ class AppController(private val store: AppStore) {
 
     fun play(source: String, title: String, key: String, index: Int? = null,
              catalog: CatalogTitle? = selected, localPath: String? = null, resumePosition: Long? = null,
-             autoplay: Boolean = true, edition: String? = null, stream: StreamSource? = null) {
+             autoplay: Boolean = true, edition: String? = null, stream: StreamSource? = null,
+             automaticCandidates: List<StreamSource> = emptyList(), attempted: Set<String> = emptySet()) {
         if (catalog != null && !library.allows(catalog)) { error = "Título restrito neste perfil."; return }
+        if (stream != null && !canPlay(stream)) { error = "Esta versão é incompatível com o aparelho ou o espaço disponível."; return }
         if (catalog == null && library.activeProfile().child) { error = "Arquivo sem classificação."; return }
         request?.cancel()
         val previous = screen
@@ -528,9 +526,14 @@ class AppController(private val store: AppStore) {
         clearMessage()
         busy = true
         val generation = ++playbackGeneration
+        val initialPosition = resumePosition ?: library.resumePosition(current.profile, current.title,
+            current.videoId, current.key, key, current.localPath, current.localSource)
+        val tried = if (stream == null) attempted else attempted + DesktopStreamOrder.identity(stream)
         playbackJob = scope.launch {
             val pending = AtomicReference<DesktopTorrent?>()
             var transferred = false
+            var started = false
+            var retry: StreamSource? = null
             try {
                 val location = if (source.startsWith("magnet:") || source.startsWith("file:") || source.startsWith("https:")) {
                     withContext(Dispatchers.IO) {
@@ -567,11 +570,24 @@ class AppController(private val store: AppStore) {
                 delay(250)
                 if (generation != playbackGeneration) return@launch
                 if (autoplay) instance.play() else instance.pause()
-                monitorPlayback(instance, generation, current)
+                monitorPlayback(instance, generation, current, automaticCandidates.isNotEmpty(), autoplay) {
+                    started = true
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Throwable) {
                 if (generation == playbackGeneration) {
-                    error = message(e)
+                    // Only automatically selected versions may be retried. Never discard a
+                    // saved position unless the edition and timeline are verified identical.
+                    if (!started && automaticCandidates.isNotEmpty() && tried.size < 3 &&
+                        e !is org.popcorntime.torrent.TorrentStorageException) {
+                        val remaining = automaticCandidates.filter { candidate ->
+                            DesktopStreamOrder.identity(candidate) !in tried &&
+                                (initialPosition <= 0 || (stream != null &&
+                                    SourceSelectionPolicy.canPreservePosition(sourceOption(stream), sourceOption(candidate))))
+                        }
+                        retry = recommendedStream(remaining, catalog)
+                    }
+                    if (retry == null) error = message(e)
                     busy = false
                     player?.close()
                     player = null
@@ -579,15 +595,24 @@ class AppController(private val store: AppStore) {
                     playbackTorrent = null
                     val backup = switchBackup
                     switchBackup = null
-                    if (backup != null) scope.launch { backup() }
+                    if (retry == null && backup != null) scope.launch { backup() }
                 }
             } finally {
                 if (!transferred) withContext(NonCancellable + Dispatchers.IO) { pending.getAndSet(null)?.close() }
             }
+            retry?.let { next ->
+                if (generation == playbackGeneration && screen == Screen.PLAYER) {
+                    play(next.location, title, key, next.fileIndex, catalog, localPath, initialPosition,
+                        autoplay, stream = next, automaticCandidates = automaticCandidates, attempted = tried)
+                }
+            }
         }
     }
 
-    private suspend fun monitorPlayback(instance: DesktopPlayer, generation: Long, current: PlaybackTarget) {
+    private suspend fun monitorPlayback(instance: DesktopPlayer, generation: Long, current: PlaybackTarget,
+                                        retryBeforeStart: Boolean = false, autoPlay: Boolean = true,
+                                        onStarted: () -> Unit = {}) {
+        var started = !autoPlay
         val checkpoint = PlaybackCheckpointPolicy()
         val applied = mutableSetOf<String>()
         var prefetched = false
@@ -600,7 +625,12 @@ class AppController(private val store: AppStore) {
                 prefetched = true
                 prefetchNext(current, generation)
             }
+            if (state.phase == PlaybackPhase.PLAYING) {
+                started = true
+                onStarted()
+            }
             if (state.phase == PlaybackPhase.ERROR) {
+                if (retryBeforeStart && !started) throw IllegalStateException(state.error ?: "Falha ao iniciar a reprodução.")
                 error = state.error
                 val backup = switchBackup
                 switchBackup = null
@@ -744,6 +774,7 @@ class AppController(private val store: AppStore) {
     } ?: false
 
     fun switchSource(source: StreamSource, restartConfirmed: Boolean = false) {
+        if (!canPlay(source)) { error = "Esta versão é incompatível com o aparelho ou o espaço disponível."; return }
         val current = target ?: return
         val old = currentSource ?: return
         if (old.location == source.location && old.fileIndex == source.fileIndex) { closeSwitchSources(); return }
@@ -795,9 +826,10 @@ class AppController(private val store: AppStore) {
             nextCountdown = null
             try {
                 val resolved = resolveNext(current) ?: return@launch
-                val (next, source) = resolved
+                val (next, source, candidates) = resolved
                 if (generation == playbackGeneration && current.profile == library.activeId)
-                    play(source.location, current.title.title, next.id, source.fileIndex, current.title, stream = source)
+                    play(source.location, current.title.title, next.id, source.fileIndex, current.title,
+                        stream = source, automaticCandidates = candidates)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = message(e) }
         }
@@ -808,7 +840,9 @@ class AppController(private val store: AppStore) {
         return EpisodePlaybackPolicy.next(current.title.episodes, current.videoId)
     }
 
-    private suspend fun resolveNext(current: PlaybackTarget): Pair<Episode, StreamSource>? {
+    private data class NextSources(val episode: Episode, val source: StreamSource, val candidates: List<StreamSource>)
+
+    private suspend fun resolveNext(current: PlaybackTarget): NextSources? {
         val episodes = current.title.episodes.filter { it.season > 0 && it.number > 0 }
             .sortedWith(compareBy(Episode::season, Episode::number, Episode::id))
         val index = episodes.indexOfFirst { it.id == current.videoId }
@@ -817,7 +851,7 @@ class AppController(private val store: AppStore) {
             val sources = try { repository().streams(TitleType.SERIES, next.id) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { continue }
-            recommendedStream(sources, current.title)?.let { return next to it }
+            recommendedStream(sources, current.title)?.let { return NextSources(next, it, sources) }
         }
         return null
     }

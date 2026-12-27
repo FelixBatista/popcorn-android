@@ -43,7 +43,7 @@ class StreamPicker(
     private val originalLanguage: String? = null,
     private val onDownload: (Choice) -> Unit,
 ) {
-    data class Choice(val key: String, val torrent: Media.Torrent)
+    data class Choice(val key: String, val torrent: Media.Torrent, val automatic: Boolean = false)
 
     /** Called once on the first opening, and again if the user retries a failed request. */
     var onRequestStreams: (() -> Unit)? = null
@@ -153,12 +153,12 @@ class StreamPicker(
         val best = StreamRecommendations.recommended(context, candidates, { it.torrent }, { it.key }, originalLanguage)
         automaticQuality = best?.let { StreamOptions.resolution(it.key) ?: it.torrent.quality }
         syncButtons()
-        if (selected == null) updateSelection(best?.let { Choice(it.key, it.torrent) })
+        if (selected == null) updateSelection(best?.let { Choice(it.key, it.torrent, automatic = true) })
         if (pendingPlay) {
             pendingPlay = false
             preparation?.dismiss()
             preparation = null
-            val choice = best?.let { Choice(it.key, it.torrent) }
+            val choice = best?.let { Choice(it.key, it.torrent, automatic = true) }
             if (choice != null && canUseStream()) onPlay(choice)
             else Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
             return
@@ -342,8 +342,8 @@ class StreamPicker(
     /** Keep existing header views attached while a popup is anchored to one of them. */
     private fun syncButtons() {
         val qualities = if (loaded && groups.isNotEmpty()) groups.map { it.quality } else DEFAULT_QUALITIES
-        val visibleQualities = (listOf(AUTO) + qualities + listOfNotNull(expanded)).distinct()
-        val ordered = listOf(AUTO) + DefaultQuality.prioritize(context, visibleQualities.filterNot { it == AUTO }) { it }
+        val visibleQualities = (listOf(ALL, AUTO) + qualities + listOfNotNull(expanded)).distinct()
+        val ordered = listOf(ALL, AUTO) + DefaultQuality.prioritize(context, visibleQualities.filterNot { it == AUTO || it == ALL }) { it }
         val existing = (0 until buttons.childCount).map { buttons.getChildAt(it).tag as String }.toSet()
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index)
@@ -353,7 +353,11 @@ class StreamPicker(
         ordered.filterNot { it in existing }.forEach { quality ->
             val button = TextView(context).apply {
                 tag = quality
-                text = if (quality == AUTO) automaticLabel() else displayQuality(quality)
+                text = when (quality) {
+                    ALL -> context.getString(butter.droid.base.R.string.adaptive_all_versions)
+                    AUTO -> automaticLabel()
+                    else -> displayQuality(quality)
+                }
                 textSize = 14f
                 setTextColor(color(R.color.text_color))
                 gravity = Gravity.CENTER
@@ -417,13 +421,12 @@ class StreamPicker(
         }
         if (!loaded) return
         val maxBytes = if (size.progress == 0) Long.MAX_VALUE else size.progress * 1024L * 1024 * 1024
-        val candidates = (if (quality == AUTO) groups.flatMap { it.choices }
+        val candidates = (if (quality == AUTO || quality == ALL) groups.flatMap { it.choices }
             else groups.firstOrNull { it.quality == quality }?.choices.orEmpty()).filter {
             it.torrent.sizeBytes <= 0L || it.torrent.sizeBytes <= maxBytes
         }
-        val label: (StreamOptions.Choice) -> String = {
-            it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key
-        }
+        // The provider key also carries the audio language for movie sources.
+        val label: (StreamOptions.Choice) -> String = { it.key }
         if (quality == AUTO) {
             val decision = StreamRecommendations.decision(context, candidates, { it.torrent }, label, originalLanguage)
             list.addView(action(R.id.stream_retry, R.string.adaptive_explanation) {
@@ -440,7 +443,7 @@ class StreamPicker(
             return
         }
         val current = selected?.takeIf { choice -> visible.any { it.key == choice.key } }
-        updateSelection(current ?: recommended?.let { Choice(it.key, it.torrent) })
+        updateSelection(current ?: recommended?.let { Choice(it.key, it.torrent, automatic = quality == AUTO) })
         loadNextPage()
     }
 
@@ -486,6 +489,10 @@ class StreamPicker(
                 if (!canUseStream()) {
                     updateSelection(null)
                     closeDropdown()
+                    return@setOnClickListener
+                }
+                if (!StreamRecommendations.isCompatible(context, choice.torrent, choice.key)) {
+                    Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 updateSelection(choice)
@@ -543,14 +550,15 @@ class StreamPicker(
             gravity = Gravity.END
             addView(TextView(context).apply {
                 id = R.id.stream_seed_count_label
-                text = context.getString(R.string.stream_seed_count, torrent.seeds ?: 0)
+                text = torrent.seeds?.takeIf { it >= 0 }?.let { context.getString(R.string.stream_seed_count, it) } ?: "?"
                 setTextColor(color(R.color.text_color))
                 textSize = 13f
                 gravity = Gravity.END
                 maxLines = 1
             })
             addView(TextView(context).apply {
-                text = displayQuality(quality)
+                text = StreamOptions.resolution(choice.key)?.let(::displayQuality)
+                    ?: torrent.quality?.let(::displayQuality) ?: displayQuality(quality)
                 setTextColor(color(R.color.secondary_text_color))
                 textSize = 12f
                 gravity = Gravity.END
@@ -581,6 +589,7 @@ class StreamPicker(
         "4320p" -> "8K"
         "2160p" -> "4K"
         "1440p" -> "2K"
+        ALL -> context.getString(butter.droid.base.R.string.adaptive_all_versions)
         AUTO -> context.getString(R.string.adaptive_automatic)
         "Other" -> context.getString(R.string.stream_other_quality)
         else -> quality
@@ -639,6 +648,7 @@ class StreamPicker(
     private fun color(resource: Int) = ContextCompat.getColor(context, resource)
 
     private companion object {
+        const val ALL = "__all__"
         const val AUTO = "__auto__"
         val DEFAULT_QUALITIES = listOf("2160p", "1440p", "1080p", "720p", "480p", "Other")
     }

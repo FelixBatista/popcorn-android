@@ -102,7 +102,7 @@ fun main() {
             if (type == TitleType.MOVIE && id == "tt90000001")
                 listOf(PlayableSource(
                     if (webm) "Torrent sintético 360p WebM VP8" else "Torrent sintético 360p MP4 H.264",
-                    magnet = magnet, filename = mediaName))
+                    magnet = magnet, filename = mediaName, seeds = 64))
             else emptyList()
     }
     val sessions = Sessions(root.resolve("data"), torrentFactory = { location, downloads, index, localOnly, observer ->

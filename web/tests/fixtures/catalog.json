@@ -59,14 +59,14 @@
   "streams": {
     "movie:tt90000001": {
       "streams": [
-        { "title": "Vídeo local de teste 1080p MP4 H.264", "fixtureFile": "video.mp4" },
-        { "title": "Versão alternativa local 1080p MP4 H.264", "fixtureFile": "video-alternativo.mp4" },
-        { "title": "Torrent sintético local 720p", "fixtureTorrent": "video.torrent" }
+        { "title": "Vídeo local de teste 1080p MP4 H.264", "fixtureFile": "video.mp4", "seeds": 80 },
+        { "title": "Versão alternativa local 1080p MP4 H.264", "fixtureFile": "video-alternativo.mp4", "seeds": 60 },
+        { "title": "Torrent sintético local 720p", "fixtureTorrent": "video.torrent", "seeds": 40 }
       ]
     },
     "series:tt90000002:1:1": {
       "streams": [
-        { "title": "Episódio local de teste", "fixtureFile": "video.mp4" }
+        { "title": "Episódio local de teste", "fixtureFile": "video.mp4", "seeds": 70 }
       ]
     }
   }

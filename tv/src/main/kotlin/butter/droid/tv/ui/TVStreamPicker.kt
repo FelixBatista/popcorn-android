@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
@@ -81,11 +82,13 @@ class TVStreamPicker(
         if (available != null) {
             val best = StreamRecommendations.recommended(host, available, { it.torrent }, { it.key }, originalLanguage)
             if (best == null) {
-                AlertDialog.Builder(host).setMessage("Nenhuma fonte compatível está disponível.")
-                    .setPositiveButton(android.R.string.ok, null).show()
+                AlertDialog.Builder(host).setMessage(butter.droid.base.R.string.adaptive_no_automatic_source)
+                    .setPositiveButton(butter.droid.base.R.string.adaptive_all_versions) { _, _ ->
+                        if (dialog == null) showAll()
+                    }.setNegativeButton(android.R.string.cancel, null).show()
             } else {
                 dismiss()
-                onPlay(best)
+                onPlay(best.copy(automatic = true))
             }
         } else {
             autoPending = true
@@ -119,10 +122,15 @@ class TVStreamPicker(
             minOf((host.resources.displayMetrics.widthPixels * 0.9).toInt(), dp(900)),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        val target = initialQuality?.let(buttons::get) ?: buttons.values.firstOrNull()
+        val targetQuality = initialQuality ?: ALL
+        val target = buttons[targetQuality]
         target?.requestFocus()
-        if (initialQuality != null && target != null) {
-            target.post { if (!closed && dialog === current && current.isShowing) showAt(initialQuality, target) }
+        if (target != null) {
+            qualityBar.post {
+                if (!closed && dialog === current && current.isShowing) {
+                    buttons[targetQuality]?.let { showAt(targetQuality, it) }
+                }
+            }
         }
         return current
     }
@@ -222,7 +230,7 @@ class TVStreamPicker(
             }
         }
         popup.showAsDropDown(anchor, x, 0, Gravity.START)
-        if (groups == null && !loading) requestStreams() else render()
+        if (groups == null && !loading && !failed) requestStreams() else render()
         return true
     }
 
@@ -314,29 +322,9 @@ class TVStreamPicker(
 
     private fun updateQualityButtons() {
         val available = groups?.map { it.quality } ?: DEFAULT_QUALITIES
-        val qualities = DefaultQuality.prioritize(host, available) { it }
+        val qualities = listOf(ALL) + DefaultQuality.prioritize(host, available) { it }
         qualityBar.removeAllViews()
         buttons.clear()
-        if (allSources && groups == null) {
-            qualityBar.addView(TextView(host).apply {
-                setText(if (failed) R.string.tv_stream_load_failed else R.string.loading)
-                textSize = 16f
-                setTextColor(Color.LTGRAY)
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-            })
-            if (failed) qualityBar.addView(TextView(host).apply {
-                id = R.id.tv_stream_retry
-                setText(R.string.tv_stream_retry)
-                textSize = 16f
-                setTextColor(Color.WHITE)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = focusBackground()
-                isFocusable = true
-                isClickable = true
-                setOnClickListener { requestStreams() }
-            })
-            return
-        }
         qualities.forEach { quality ->
             val button = TextView(host).apply {
                 tag = quality
@@ -417,7 +405,9 @@ class TVStreamPicker(
                 addRetry()
             }
             else -> {
-                choices = groups.orEmpty().firstOrNull { it.quality == selected }?.choices.orEmpty()
+                val candidates = if (selected == ALL) groups.orEmpty().flatMap { it.choices }
+                    else groups.orEmpty().firstOrNull { it.quality == selected }?.choices.orEmpty()
+                choices = StreamRecommendations.order(host, candidates, { it.torrent }, { it.key }, originalLanguage)
                 if (choices.isEmpty()) addMessage(host.getString(R.string.tv_stream_quality_unavailable))
                 else appendPage()
             }
@@ -442,8 +432,11 @@ class TVStreamPicker(
                 ?: torrent.file?.takeIf(String::isNotBlank)
                 ?: host.getString(R.string.tv_stream_number, index + 1)
             val status = host.getString(if (healthy) R.string.health_good else R.string.health_bad)
-            val quality = qualityLabel(host, torrent.quality?.takeIf(String::isNotBlank) ?: selected.orEmpty())
-            val metadata = host.getString(R.string.tv_stream_quality_seeds, quality, torrent.seeds ?: 0)
+            val quality = qualityLabel(host, StreamOptions.resolution(choice.key)
+                ?: torrent.quality?.takeIf(String::isNotBlank) ?: selected.orEmpty())
+            val metadata = torrent.seeds?.takeIf { it >= 0 }?.let {
+                host.getString(R.string.tv_stream_quality_seeds, quality, it)
+            } ?: "$quality · ?"
             val row = LinearLayout(host).apply {
                 id = R.id.tv_stream_row
                 orientation = LinearLayout.HORIZONTAL
@@ -457,6 +450,10 @@ class TVStreamPicker(
                 contentDescription = "$name, $status, $metadata"
                 setOnClickListener {
                     if (!allowed()) {
+                        return@setOnClickListener
+                    }
+                    if (!StreamRecommendations.isCompatible(host, torrent, choice.key)) {
+                        Toast.makeText(host, butter.droid.base.R.string.no_streams_available, Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     dismiss()
@@ -531,9 +528,11 @@ class TVStreamPicker(
     private fun dp(value: Int) = (value * host.resources.displayMetrics.density + 0.5f).toInt()
 
     companion object {
+        private const val ALL = "__all__"
         val DEFAULT_QUALITIES = listOf("2160p", "1440p", "1080p", "720p", "480p", "Other")
 
         fun qualityLabel(host: Activity, quality: String): String = when (quality) {
+            ALL -> host.getString(butter.droid.base.R.string.adaptive_all_versions)
             "4320p" -> "8K"
             "2160p" -> "4K"
             "1440p" -> "2K"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Valida idioma, resolução e autoplay em Firefox com catálogo e vídeo locais."""
+"""Valida prioridade de seeders, desempate por idioma e autoplay em Firefox."""
 import argparse
 import base64
 import importlib.util
@@ -43,13 +43,15 @@ def prepare(directory):
     catalog["streams"]["movie:tt90000001"] = {"streams": [
         source("Inglês 1080p MP4 H.264 AAC", "en", 60),
         source("Português 480p MP4 H.264 AAC", "pt-BR", 90),
+        source("Francês 480p MP4 H.264 AAC", "fr", 90),
         source("Japonês 2160p MP4 H.264 AAC", "ja", 35),
         source("Português 720p MP4 H.264 AAC", "pt-BR", 8),
-        source("Francês 480p MP4 H.264 AAC", "fr", 20),
+        source("Alemão 480p MP4 H.264 AAC", "de", 20),
     ]}
     catalog["streams"]["movie:tt90000003"] = {"streams": [
         source("Português 480p MP4 H.264 AAC", "pt-BR", 90),
-        source("Japonês 720p MP4 H.264 AAC", "ja", 10),
+        source("Japonês 720p MP4 H.264 AAC", "ja", 70),
+        source("Inglês 720p MP4 H.264 AAC", "en", 10),
     ]}
     catalog_path.write_text(json.dumps(catalog, ensure_ascii=False))
     return catalog_path
@@ -107,14 +109,17 @@ def main():
                 def install_observers():
                     execute("""
                         const fetchOriginal = window.fetch.bind(window);
-                        window.e2e = { streams: {}, plays: [], playCalls: [] };
+                        window.e2e = { streams: {}, seeds: {}, plays: [], playCalls: [] };
                         window.fetch = async (...args) => {
                             const path = new URL(args[0], location.href).pathname;
                             if (path === '/api/play') window.e2e.plays.push(JSON.parse(args[1].body).sourceId);
                             const response = await fetchOriginal(...args);
                             if (path === '/api/streams') {
                                 const data = await response.clone().json();
-                                for (const stream of data.streams || []) window.e2e.streams[stream.id] = stream.label;
+                                for (const stream of data.streams || []) {
+                                    window.e2e.streams[stream.id] = stream.label;
+                                    window.e2e.seeds[stream.id] = stream.seeds;
+                                }
                             }
                             return response;
                         };
@@ -168,6 +173,20 @@ def main():
                     click('#detail-dialog [data-action="close"]')
                     smoke.wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno aos detalhes")
 
+                def check_list_order():
+                    click('#detail-dialog .versions summary')
+                    smoke.wait_until(lambda: execute("""
+                        return document.querySelectorAll('#detail-dialog [data-action="version"]').length ===
+                            Object.keys(window.e2e.streams).length;
+                    """), "lista completa de versões")
+                    seeds = execute("""
+                        return Array.from(document.querySelectorAll('#detail-dialog [data-action="version"]'))
+                            .map(e => window.e2e.seeds[e.dataset.sourceId]);
+                    """)
+                    if seeds != sorted(seeds, reverse=True):
+                        raise AssertionError("Lista fora de ordem de seeders: " + str(seeds))
+                    click('#detail-dialog .versions summary')
+
                 def check_automatic_resolution_fallback():
                     before = execute("return window.e2e.plays.length")
                     execute("""
@@ -190,7 +209,7 @@ def main():
                         return window.e2e.plays.length === arguments[0] + 2 && !!video && video.currentTime > 0.2;
                     """, before), "alternativa automática em outra resolução", 45)
                     labels = execute("return window.e2e.plays.slice(arguments[0]).map(id => window.e2e.streams[id])", before)
-                    if len(labels) != 2 or "Japonês 720p" not in labels[0] or "Português 480p" not in labels[1]:
+                    if len(labels) != 2 or "Português 480p" not in labels[0] or "Japonês 720p" not in labels[1]:
                         raise AssertionError("Ordem de alternativas inesperada: " + str(labels))
                     click('#detail-dialog [data-action="close"]')
                     smoke.wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após alternativa")
@@ -200,10 +219,11 @@ def main():
                 install_observers()
                 open_title("tt90000001")
                 preference("pt-BR")
+                check_list_order()
                 screenshot("preferencias-tela-estreita.png")
-                play_and_check("Português 720p", capture=True)
+                play_and_check("Português 480p", capture=True)
                 preference("fr")
-                play_and_check("Inglês 1080p")
+                play_and_check("Francês 480p")
                 click('#detail-dialog [data-action="close"]')
                 smoke.wait_until(lambda: not exists('#detail-dialog[open]'), "fechamento")
                 smoke.request(wd, "POST", base + "/url", {"url": web})
@@ -211,9 +231,9 @@ def main():
                 open_title("tt90000003")
                 if execute("return document.querySelector('#preferred-audio').value") != "fr":
                     raise AssertionError("A preferência não persistiu após recarregar.")
-                play_and_check("Japonês 720p")
+                play_and_check("Português 480p")
                 check_automatic_resolution_fallback()
-                print("OK: idioma preferido, fallback inglês/original e de resolução, persistência e autoplay mudo sem clique.")
+                print("OK: seeders primeiro, idioma no empate, fallback por seeders, persistência e autoplay sem clique.")
             except Exception:
                 server_log.flush()
                 server_log.seek(0)

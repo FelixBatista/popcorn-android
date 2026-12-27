@@ -17,6 +17,23 @@ class StreamOptionsTest {
         sizeBytes = size
     }
 
+    @Test fun allVersionsAreOrderedBySeedsAcrossResolutionsAndLanguages() {
+        val choices = listOf(
+            StreamOptions.Choice("pt 4K", torrent("2160p", 4, 0)),
+            StreamOptions.Choice("fr 1080p", torrent("1080p", 64, 100)),
+            StreamOptions.Choice("en 720p", torrent("720p", null, 0)),
+            StreamOptions.Choice("es 480p", torrent("480p", 0, 0)),
+            StreamOptions.Choice("fr duplicate", torrent("1080p", 19, 0)),
+        )
+        val ordered = StreamOptions.bySeeders(choices, { it.torrent.seeds }) {
+            if (it.key.startsWith("fr")) "fr" else it.key
+        }
+        assertEquals(listOf("fr 1080p", "pt 4K", "es 480p", "en 720p"), ordered.map { it.key })
+        assertEquals(ordered, StreamOptions.bySeeders(choices.reversed(), { it.torrent.seeds }) {
+            if (it.key.startsWith("fr")) "fr" else it.key
+        })
+    }
+
     @Test fun groupsAliasesAndOrdersByHealth() {
         val streams = linkedMapOf(
             "4k" to torrent("4K", 8, 2),
@@ -49,13 +66,24 @@ class StreamOptionsTest {
         assertFalse(StreamOptions.isHealthy(torrent("720p", null, null)))
     }
 
-    @Test fun healthyStreamsPrecedeUnhealthyStreamsWithMoreSeeds() {
+    @Test fun moreSeedersPrecedeHealthyStreamsWithinAResolution() {
         val group = StreamOptions.groups(mapOf(
             "1080p" to torrent("1080p", 100, 200),
             "1080p (2)" to torrent("1080p", 50, 5),
             "1080p (3)" to torrent("1080p", 20, 2)
         )).single()
-        assertEquals(listOf("1080p (2)", "1080p (3)", "1080p"), group.choices.map { it.key })
+        assertEquals(listOf("1080p", "1080p (2)", "1080p (3)"), group.choices.map { it.key })
+    }
+
+    @Test fun groupedVersionsPutKnownZeroBeforeUnknownAndBreakTiesDeterministically() {
+        val streams = linkedMapOf(
+            "1080p (3)" to torrent("1080p", null, 0),
+            "1080p (2)" to torrent("1080p", 0, 3),
+            "1080p" to torrent("1080p", 0, 1)
+        )
+        assertEquals(listOf("1080p", "1080p (2)", "1080p (3)"),
+            StreamOptions.groups(streams).single().choices.map { it.key })
+        assertEquals(StreamOptions.groups(streams), StreamOptions.groups(streams.entries.reversed().associate { it.toPair() }))
     }
 
     @Test fun parsesOptionalTorrentioCounts() {

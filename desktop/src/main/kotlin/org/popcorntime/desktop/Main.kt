@@ -528,8 +528,9 @@ private fun StreamsScreen(c: AppController) {
     val best = recommendation.source?.id?.toIntOrNull()?.let { c.streams.getOrNull(it) }
     if (best != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("Assistir · Automático", {
-                c.play(best.location, c.selected?.title.orEmpty(), c.streamVideoId, best.fileIndex, stream = best)
+            Action("Assistir · Automático" + (recommendation.height?.let { " · ${resolutionLabel(it)}" } ?: ""), {
+                c.play(best.location, c.selected?.title.orEmpty(), c.streamVideoId, best.fileIndex, stream = best,
+                    automaticCandidates = c.streams.toList())
             }, true)
             Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
         }
@@ -545,6 +546,8 @@ private fun StreamsScreen(c: AppController) {
                     Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
                 }
                 Label(stream.label, 15)
+                Label((stream.seeds?.takeIf { it >= 0 }?.let { "$it seeders" } ?: "Seeders desconhecidos") +
+                    if (c.canPlay(stream)) "" else " · Incompatível", 13, muted)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Action("Reproduzir", { c.play(stream.location, c.selected?.title.orEmpty(), c.streamVideoId,

@@ -42,6 +42,11 @@ data class SourceRecommendation(
 )
 
 object SourceSelectionPolicy {
+    /** Automatic playback requires a known, individually sufficient seeder count. */
+    const val MINIMUM_AUTOMATIC_SEEDERS = 20
+
+    fun seedCount(source: SourceOption): Int = source.seeds?.takeIf { it >= 0 } ?: -1
+
     fun bitrate(source: SourceOption): Long? {
         source.bitrateKbps?.takeIf { it > 0 }?.let { return it }
         val bytes = source.sizeBytes?.takeIf { it > 0 } ?: return null
@@ -61,25 +66,46 @@ object SourceSelectionPolicy {
         return codecCompatible && fitsDisk && withinLimit
     }
 
-    private fun ranking(environment: SourceEnvironment): Comparator<SourceOption> =
-        compareBy<SourceOption> { if (it.seeds == 0) 1 else 0 }
-            .thenBy { if (bitrate(it) != null && environment.availableKbps != null &&
-                bitrate(it)!! > environment.availableKbps) 1 else 0 }
-            .thenBy { resolutionCost(it.height, environment) }
-            .thenByDescending { languageMatches(it.audioLanguages, environment.preferredAudio) }
-            .thenByDescending { languageMatches(it.subtitleLanguages, environment.preferredSubtitle) }
-            .thenByDescending { it.seeds ?: -1 }
+    /**
+     * The same ordering is used for discovery and playback. Counts from different
+     * sources are never added. Language only breaks ties between equal counts.
+     */
+    internal fun seedRanking(
+        preferredAudio: String?, originalLanguage: String? = null,
+        codecScore: (SourceOption) -> Int = { 0 },
+    ): Comparator<SourceOption> {
+        val targets = listOfNotNull(LanguageCodes.normalize(preferredAudio), "en",
+            LanguageCodes.normalize(originalLanguage)).distinct()
+        fun audioScore(source: SourceOption): Int {
+            val declared = source.audioLanguages.mapNotNull(LanguageCodes::normalize)
+            fun score(languages: Set<String>, base: Int): Int {
+                for ((index, target) in targets.withIndex()) {
+                    val match = languageMatches(languages, target)
+                    if (match > 0) return base - index * 10 + match
+                }
+                return 0
+            }
+            if (declared.isNotEmpty()) return score(declared.toSet(), 1000).takeIf { it > 0 } ?: 0
+            return score(source.audioHints, 500).takeIf { it > 0 } ?: 1
+        }
+        return compareByDescending<SourceOption>(::seedCount)
+            .thenByDescending(::audioScore)
+            .thenByDescending { it.height?.takeIf { height -> height > 0 } ?: 0 }
+            .thenByDescending(codecScore)
             .thenBy { it.id }
+            .thenBy { it.torrentId.orEmpty() }
+            .thenBy { it.fileIndex ?: -1 }
+    }
 
-    /** Rank eligible sources once, then retain the input order of incompatible sources. */
+    /** The source list includes low, unknown and technically incompatible entries. */
     fun order(options: List<SourceOption>, environment: SourceEnvironment): List<SourceOption> {
-        val (eligible, incompatible) = options.partition { isEligible(it, environment) }
-        return eligible.sortedWith(ranking(environment)) + incompatible
+        return options.sortedWith(seedRanking(environment.preferredAudio))
     }
 
     fun recommend(options: List<SourceOption>, environment: SourceEnvironment): SourceRecommendation? {
-        val best = options.asSequence().filter { isEligible(it, environment) }
-            .minWithOrNull(ranking(environment)) ?: return null
+        val best = options.asSequence()
+            .filter { isEligible(it, environment) && seedCount(it) >= MINIMUM_AUTOMATIC_SEEDERS }
+            .minWithOrNull(seedRanking(environment.preferredAudio)) ?: return null
         val reasons = buildList {
             if (best.height != null) add("resolution")
             if (best.codec != null && environment.supportedCodecs != null) add("decoder")
@@ -93,21 +119,11 @@ object SourceSelectionPolicy {
         return SourceRecommendation(best, reasons, uncertain)
     }
 
-    private fun resolutionCost(height: Int?, environment: SourceEnvironment): Int {
-        if (height == null || height <= 0) return 100_000
-        val target = environment.preferredHeight ?: environment.screenHeight ?: return 0
-        val screen = environment.screenHeight ?: target
-        val excess = (height - screen).coerceAtLeast(0)
-        return abs(height - minOf(target, screen)) + excess * 2
-    }
-
     private fun languageMatches(languages: Set<String>, preferred: String?): Int {
-        if (preferred.isNullOrBlank()) return 0
-        fun normalizeLanguage(language: String) = language.trim().lowercase().replace('_', '-')
-        val normalized = normalizeLanguage(preferred)
-        if (languages.any { normalizeLanguage(it) == normalized }) return 2
-        val base = normalized.substringBefore('-')
-        return if (languages.any { normalizeLanguage(it).substringBefore('-') == base }) 1 else 0
+        val normalized = LanguageCodes.normalize(preferred)?.lowercase() ?: return 0
+        val candidates = languages.mapNotNull(LanguageCodes::normalize).map { it.lowercase() }
+        if (normalized in candidates) return 2
+        return if (candidates.any { it.substringBefore('-') == normalized.substringBefore('-') }) 1 else 0
     }
 
     /** Only reuse a timestamp when the editions and timelines are known to match. */

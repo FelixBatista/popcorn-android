@@ -125,7 +125,7 @@ class EpisodeDialogFragment : DialogFragment() {
         }
         fun info(choice: StreamPicker.Choice) = StreamInfo(
             current, currentShow, choice.torrent.url, choice.torrent.file, subtitle, choice.key
-        )
+        ).also { if (choice.automatic) it.markAutomatic() }
         fun playChoice(choice: StreamPicker.Choice) {
             if (!canUseCurrent()) return
             val activity = activity as? MediaDetailActivity ?: return

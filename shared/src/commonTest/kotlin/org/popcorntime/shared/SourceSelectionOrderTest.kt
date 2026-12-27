@@ -4,67 +4,59 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SourceSelectionOrderTest {
-    private fun previousOrder(options: List<SourceOption>, environment: SourceEnvironment): List<SourceOption> {
-        val remaining = options.toMutableList()
-        val ordered = mutableListOf<SourceOption>()
-        while (remaining.isNotEmpty()) {
-            val best = SourceSelectionPolicy.recommend(remaining, environment)?.source ?: break
-            ordered.add(best)
-            remaining.remove(best)
-        }
-        return ordered + remaining
-    }
-
-    @Test fun ranksEligibleSourcesAndKeepsIncompatibleInputOrder() {
+    @Test fun listShowsHighestSeederCountFirstEvenForIncompatibleSources() {
         val options = listOf(
-            SourceOption("bad-codec", height = 1080, codec = "hevc"),
-            SourceOption("tie", height = 720, seeds = 5, codec = "AVC", edition = "first"),
-            SourceOption("bad-disk", sizeBytes = 1001),
-            SourceOption("best", height = 1080, seeds = 10, codec = "avc"),
-            SourceOption("tie", height = 720, seeds = 5, codec = "avc", edition = "second"),
-            SourceOption("bad-rate", bitrateKbps = 6000),
+            SourceOption("bad-codec", height = 1080, seeds = 100, codec = "hevc"),
+            SourceOption("preferred", height = 720, seeds = 20, codec = "AVC", audioLanguages = setOf("pt-BR")),
+            SourceOption("bad-disk", sizeBytes = 1001, seeds = 90),
+            SourceOption("best", height = 1080, seeds = 30, codec = "avc"),
+            SourceOption("bad-rate", bitrateKbps = 6000, seeds = 80),
             SourceOption("zero", height = 1080, seeds = 0, codec = "avc"),
             SourceOption("unknown"),
         )
         val environment = SourceEnvironment(
             screenHeight = 1080, preferredHeight = 1080, supportedCodecs = setOf("AVC"),
-            maximumKbps = 5000, freeBytes = 1000,
+            maximumKbps = 5000, freeBytes = 1000, preferredAudio = "pt-BR",
         )
-        val expected = listOf(3, 1, 4, 7, 6, 0, 2, 5).map(options::get)
+        val expected = listOf(0, 2, 4, 3, 1, 5, 6).map(options::get)
         assertEquals(expected, SourceSelectionPolicy.order(options, environment))
-        assertEquals(previousOrder(options, environment), SourceSelectionPolicy.order(options, environment))
-        assertNull(SourceSelectionPolicy.recommend(listOf(options[0], options[2], options[5]), environment))
+        assertEquals("best", SourceSelectionPolicy.recommend(options, environment)?.source?.id)
+        assertNull(SourceSelectionPolicy.recommend(options.take(1), environment))
     }
 
-    @Test fun matchesRepeatedRecommendationsAcrossVariedInputs() {
+    @Test fun arbitraryInputAlwaysOrdersKnownCountsBeforeZeroAndUnknown() {
         val random = Random(24719)
-        val environments = listOf(
-            SourceEnvironment(),
-            SourceEnvironment(1080, 1080, setOf("avc"), 3000, 5000, 1000, "pt-BR", "en"),
-            SourceEnvironment(720, 2160, setOf("HEVC", "avc"), 800, 900, 200, "en-US", "pt-BR"),
-            SourceEnvironment(supportedCodecs = emptySet(), maximumKbps = 1, freeBytes = 0),
-        )
+        val environment = SourceEnvironment(preferredAudio = "pt-BR")
         repeat(200) { sample ->
-            val options = List(random.nextInt(0, 31)) {
+            val options = List(random.nextInt(0, 31)) { index ->
                 SourceOption(
-                    id = listOf("a", "b", "10", "2", "same").random(random),
-                    height = listOf(null, 0, 720, 1080, 2160).random(random),
-                    sizeBytes = listOf(null, 0L, 100L, 500L, 1001L).random(random),
-                    durationMs = listOf(null, 0L, 1000L).random(random),
-                    bitrateKbps = listOf(null, 0L, 400L, 6000L).random(random),
-                    seeds = listOf(null, -1, 0, 1, 9).random(random),
-                    codec = listOf(null, "AVC", "hevc", "av1").random(random),
+                    id = "$sample-$index",
+                    height = listOf(null, 720, 1080, 2160).random(random),
+                    seeds = listOf(null, -1, 0, 1, 19, 20, 90).random(random),
                     audioLanguages = listOf(emptySet(), setOf("pt-PT"), setOf("en-US")).random(random),
-                    subtitleLanguages = listOf(emptySet(), setOf("en"), setOf("pt_BR")).random(random),
-                    edition = listOf(null, "theatrical", "extended").random(random),
                 )
             }
-            for (environment in environments) {
-                assertEquals(previousOrder(options, environment), SourceSelectionPolicy.order(options, environment),
-                    "sample $sample, environment $environment")
-            }
+            val order = SourceSelectionPolicy.order(options, environment)
+            val counts = order.map(SourceSelectionPolicy::seedCount)
+            assertEquals(counts.sortedDescending(), counts)
+            assertEquals(order, SourceSelectionPolicy.order(options.reversed(), environment))
+            val recommendation = SourceSelectionPolicy.recommend(options, environment)
+            if (counts.firstOrNull()?.let { it >= SourceSelectionPolicy.MINIMUM_AUTOMATIC_SEEDERS } == true) {
+                assertEquals(order.first(), recommendation?.source)
+            } else assertNull(recommendation)
         }
+    }
+
+    @Test fun languageBreaksTiesWithoutEliminatingOtherLanguages() {
+        val preferred = SourceOption("pt", seeds = 20, audioLanguages = setOf("pt-BR"))
+        val other = SourceOption("fr", seeds = 913, audioLanguages = setOf("fr"))
+        val tie = SourceOption("en", seeds = 20, audioLanguages = setOf("en"))
+        val environment = SourceEnvironment(preferredAudio = "pt-BR")
+        assertEquals(listOf(other, preferred, tie), SourceSelectionPolicy.order(listOf(tie, preferred, other), environment))
+        assertEquals(other, SourceSelectionPolicy.recommend(listOf(preferred, other), environment)?.source)
+        assertTrue(SourceSelectionPolicy.recommend(listOf(SourceOption("unknown")), environment) == null)
     }
 }

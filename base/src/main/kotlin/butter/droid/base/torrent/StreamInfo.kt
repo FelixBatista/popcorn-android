@@ -12,6 +12,7 @@ class StreamInfo(
 ) : Parcelable {
     private var subtitleLanguage = subtitleLanguage
     private var qualityValue = quality
+    private var automatic = false
     private var torrentUrlValue = torrentUrl
     private var torrentFileValue = torrentFile
     private var videoLocation = videoLocation
@@ -53,7 +54,9 @@ class StreamInfo(
     private constructor(parcel: Parcel) : this(null, null, null, null, null, null, null) {
         subtitleLanguage = parcel.readString()
         // The serialized field order is kept compatible with existing saved state.
-        qualityValue = parcel.readString()
+        val storedQuality = parcel.readString()
+        automatic = storedQuality?.startsWith(AUTOMATIC_PREFIX) == true
+        qualityValue = if (automatic) storedQuality?.removePrefix(AUTOMATIC_PREFIX) else storedQuality
         torrentUrlValue = parcel.readString()
         torrentFileValue = parcel.readString()
         videoLocation = parcel.readString()
@@ -76,6 +79,8 @@ class StreamInfo(
     fun getHeaderImageUrl() = headerImageUrl
     fun getSubtitleLanguage() = subtitleLanguage
     fun getQuality() = qualityValue
+    fun isAutomatic() = automatic
+    fun markAutomatic(): StreamInfo = apply { automatic = true }
     fun getTorrentUrl() = torrentUrlValue
     fun getTorrentFile() = torrentFileValue
     fun getVideoLocation() = videoLocation
@@ -99,7 +104,8 @@ class StreamInfo(
 
     override fun writeToParcel(dest: Parcel, flags: Int) {
         dest.writeString(subtitleLanguage)
-        dest.writeString(getQuality())
+        // Preserve the existing parcel field order, including for previously saved state.
+        dest.writeString(if (automatic) AUTOMATIC_PREFIX + qualityValue.orEmpty() else qualityValue)
         dest.writeString(getTorrentUrl())
         dest.writeString(getTorrentFile())
         dest.writeString(videoLocation)
@@ -114,6 +120,7 @@ class StreamInfo(
     }
 
     companion object {
+        private const val AUTOMATIC_PREFIX = "__pct_automatic__:"
         @JvmStatic fun forVideo(media: Media?, location: String?) = StreamInfo(media, null, null, "", null, "", location)
         @JvmField val CREATOR: Parcelable.Creator<StreamInfo> = object : Parcelable.Creator<StreamInfo> {
             override fun createFromParcel(source: Parcel) = StreamInfo(source)

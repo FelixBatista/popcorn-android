@@ -26,6 +26,10 @@ import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.ThreadUtils
 import butter.droid.base.utils.SourceSwitch
+import butter.droid.base.utils.AutomaticSourceRetry
+import butter.droid.base.utils.ManualSources
+import butter.droid.base.utils.PlaybackResumeStore
+import butter.droid.base.utils.StreamRecommendations
 import butter.droid.base.vlc.AsyncResourceHandoff
 import butter.droid.base.vlc.PlaybackStartupTrace
 import butter.droid.base.vlc.VlcPlaybackWarmup
@@ -58,6 +62,8 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, Su
     private var waitMessage: String? = null
     private var retryDialog: AlertDialog? = null
     private var restoringSource = false
+    private val attemptedAutomaticSources = mutableSetOf<String>()
+    private var automaticSwitchScheduled = false
     private val monitorInitialWait = object : Runnable {
         override fun run() {
             if (!isAdded || !isResumed || mPlayerStarted || playbackStart.getLocation() != null) return
@@ -75,6 +81,11 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, Su
                     if (message != waitMessage) {
                         waitMessage = message
                         setState(State.WAITING_DATA, message)
+                    }
+                    if (initialWait.stage(SystemClock.elapsedRealtime()) == InitialStreamWait.Stage.RETRY &&
+                        !storageSuspended && NetworkUtils.isNetworkConnected(host) && tryNextAutomaticSource()) {
+                        main.postDelayed(this, 1000)
+                        return
                     }
                     if (initialWait.stage(SystemClock.elapsedRealtime()) == InitialStreamWait.Stage.RETRY &&
                         retryDialog == null && !host.isFinishing &&
@@ -121,7 +132,7 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, Su
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         super.onActivityCreated(savedInstanceState)
         check(activity is TorrentActivity) { "Parent activity must provide a torrent service" }
-        mStreamInfo = mCallback?.getStreamInformation()
+        if (mStreamInfo == null) mStreamInfo = mCallback?.getStreamInformation()
         if (mStreamInfo == null) {
             activity?.finish()
             return
@@ -264,10 +275,53 @@ abstract class BaseStreamLoadingFragment : Fragment(), TorrentServerListener, Su
         return SourceSwitch.restore(host, info) { cancelStream() }
     }
 
+    /** Switch only before the player starts and only for a policy-selected version. */
+    private fun tryNextAutomaticSource(): Boolean {
+        val host = activity ?: return false
+        val info = mStreamInfo ?: return false
+        val currentService = service ?: return false
+        if (!info.isAutomatic() || mPlayerStarted || playbackStart.getLocation() != null ||
+            storageSuspended || !currentService.canSwitchPlaybackSource() ||
+            SourceSwitch.hasPrevious(host.intent) || !isCurrentProfileAllowed()) return false
+        // Provider metadata cannot verify identical editions or timelines. Keep
+        // a saved position on its original source until the user chooses.
+        if (PlaybackResumeStore.get(host, info) > 0) return false
+        if (automaticSwitchScheduled) return true
+        attemptedAutomaticSources.add(AutomaticSourceRetry.key(info.getTorrentUrl(), info.getTorrentFile()))
+        if (attemptedAutomaticSources.size >= AutomaticSourceRetry.MAX_ATTEMPTS) return false
+        val choices = ManualSources.choices(info).filter {
+            AutomaticSourceRetry.key(it.torrent.url, it.torrent.file) !in attemptedAutomaticSources
+        }
+        val next = StreamRecommendations.recommended(host, choices, { it.torrent }, { it.label },
+            info.getMedia()?.originalLanguage) ?: return false
+        attemptedAutomaticSources.add(AutomaticSourceRetry.key(next.torrent.url, next.torrent.file))
+        automaticSwitchScheduled = true
+        warmup?.let(VlcPlaybackWarmup::cancel)
+        warmup = null
+        currentService.stopStreaming()
+        mStreamInfo = info.withSource(next.torrent.url, next.torrent.file, next.label).markAutomatic()
+        initialWait.reset(SystemClock.elapsedRealtime())
+        waitMessage = null
+        storageSuspended = false
+        retryDialog?.dismiss()
+        retryDialog = null
+        val selected = mStreamInfo
+        main.post {
+            automaticSwitchScheduled = false
+            if (isAdded && mStreamInfo === selected && !mPlayerStarted && isCurrentProfileAllowed()) startStream()
+        }
+        return true
+    }
+
     override fun onStreamStarted(torrent: Torrent) = setState(State.BUFFERING)
     override fun onStreamError(torrent: Torrent?, error: Exception) {
+        val failedInfo = mStreamInfo
         ThreadUtils.runOnUiThread {
-            if (!isAdded || activity == null || activity?.isFinishing == true) return@runOnUiThread
+            if (!isAdded || activity == null || activity?.isFinishing == true ||
+                failedInfo !== mStreamInfo || automaticSwitchScheduled) return@runOnUiThread
+            val storageError = error.message.orEmpty().contains(Regex("(?i)write error|no space|disk full|storage"))
+            if (!storageError && NetworkUtils.isNetworkConnected(requireContext()) &&
+                tryNextAutomaticSource()) return@runOnUiThread
             if (restorePreviousSource()) return@runOnUiThread
             stopInitialWait()
             val message = when (error.message) {

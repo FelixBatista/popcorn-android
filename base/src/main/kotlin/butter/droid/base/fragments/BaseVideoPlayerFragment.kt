@@ -1612,16 +1612,17 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
             if (!authorized()) return
             val entries = StreamRecommendations.order(host, streams.entries.toList(), { it.value }, { it.key }, show.originalLanguage)
             if (entries.isEmpty()) { Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show(); return }
-            fun launch(index: Int) {
+            fun launch(index: Int, auto: Boolean = false) {
                 if (!authorized()) return
                 val entry = entries[index]
                 val info = StreamInfo(episode, show, entry.value.url, entry.value.file, null, entry.key)
+                if (auto) info.markAutomatic()
                 startNextEpisode(info, show)
             }
             if (automatic || entries.size == 1) {
                 val best = StreamRecommendations.recommended(host, entries, { it.value }, { it.key }, show.originalLanguage)
                 if (best == null) Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show()
-                else launch(entries.indexOf(best))
+                else launch(entries.indexOf(best), auto = true)
             } else AlertDialog.Builder(host).setTitle(episode.title)
                 .setItems(entries.map { it.key }.toTypedArray()) { _, index -> launch(index) }.show()
         }

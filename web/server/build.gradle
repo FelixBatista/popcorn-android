@@ -1,0 +1,32 @@
+plugins {
+    id 'application'
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+application {
+    applicationName = 'popcorntime-web'
+    mainClass = 'org.popcorntime.web.MainKt'
+    applicationDefaultJvmArgs = ['--add-modules=jdk.httpserver']
+}
+dependencies {
+    implementation project(':shared')
+    implementation project(':torrent-engine')
+    runtimeOnly "org.libtorrent4j:libtorrent4j-linux:${rootProject.ext.torrentVersion}"
+    runtimeOnly "org.libtorrent4j:libtorrent4j-windows:${rootProject.ext.torrentVersion}"
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.named('processResources') {
+    from(rootProject.file('web/client')) { into 'public' }
+}
+
+tasks.named('run') {
+    workingDir = rootProject.projectDir
+}

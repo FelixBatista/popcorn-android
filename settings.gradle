@@ -10,6 +10,9 @@ include ':shared', ':base', ':mobile', ':tv', ':connectsdk', ':stream-server', '
 
 include ':shared-ui', ':torrent-engine', ':desktop'
 
+include ':web-server'
+project(':web-server').projectDir = file('web/server')
+
 include ':benchmark-harness'
 project(':benchmark-harness').projectDir = file('benchmarks/harness')
 

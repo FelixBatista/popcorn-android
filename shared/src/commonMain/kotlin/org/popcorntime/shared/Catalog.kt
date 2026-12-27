@@ -22,6 +22,8 @@ data class CatalogTitle(
     val directors: List<String> = emptyList(),
     val certification: String = "",
     val durationMs: Long? = null,
+    val background: String = "",
+    val runtime: String = "",
 )
 
 data class StreamSource(
@@ -86,7 +88,11 @@ object CatalogCodec {
         return CatalogTitle(id, type, node.text("name").ifEmpty { node.text("title") }, node.text("description"),
             node.text("poster"), node.text("releaseInfo").ifEmpty { node.text("year") }, episodes,
             names(node, "genres", "genre"), names(node, "cast", "actors"), names(node, "director", "directors"),
-            node.text("certification").ifEmpty { node.text("rated") }, minutes?.times(60_000))
+            node.text("certification").ifEmpty { node.text("rated") }, minutes?.times(60_000),
+            background = node.text("background").trim(),
+            runtime = node.text("runtime").trim().let { value ->
+                if (value.toDoubleOrNull()?.isFinite() == true) "$value min" else value
+            })
     }
 
     fun catalog(response: String): List<CatalogTitle> =

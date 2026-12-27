@@ -83,6 +83,8 @@ const searchTypes = [
 const storagePrefix = 'popcorn-web-v1:';
 let favorites = readStore('favorites', {});
 let progress = readStore('progress', {});
+let preferences = readStore('preferences', {});
+let detailsController = null;
 let currentView = 'explorar';
 let currentFeature = null;
 let routeController = null;
@@ -93,6 +95,7 @@ let searchResults = null;
 let modalGeneration = 0;
 let optionsController = null;
 let activeSession = null;
+let activeAttempt = null;
 let playbackController = null;
 let objectUrl = null;
 let activeVideo = null;
@@ -152,10 +155,11 @@ function announce(message) { $('#route-status').textContent = message; }
 async function request(path, options = {}) {
   // Session polling has its own playback deadline. Other GETs must leave the
   // loading state even if the response headers or body never arrive.
-  const timed = (options.method || 'GET').toUpperCase() === 'GET' && path.split('?')[0] !== '/api/session';
+  const { playback, ...settings } = options;
+  const timed = !playback && (settings.method || 'GET').toUpperCase() === 'GET' && path.split('?')[0] !== '/api/session';
   const controller = timed ? createAbortController() : null;
   const externalSignal = options.signal;
-  const fetchOptions = { ...options, headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } };
+  const fetchOptions = { ...settings, headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } };
   if (controller) fetchOptions.signal = controller.signal;
   // Older browsers cannot accept a shim signal in fetch.
   if (typeof AbortController !== 'function') delete fetchOptions.signal;
@@ -229,6 +233,7 @@ function normalizedTitle(title) {
     id: String(title.id), type: title.type, title: String(title.title || title.id),
     description: String(title.description || ''), poster: String(title.poster || ''), year: String(title.year || ''),
     background: String(title.background || ''), runtime: String(title.runtime || ''),
+    originalLanguage: normalizeLanguage(title.originalLanguage),
     genres: Array.isArray(title.genres) ? title.genres.filter(g => typeof g === 'string') : [],
     episodes: Array.isArray(title.episodes) ? title.episodes : []
   };
@@ -585,20 +590,16 @@ function renderOpen() {
   panel.append(form, fileGroup, el('p', 'help-text', 'O arquivo local é aberto diretamente no navegador. A reprodução depende dos formatos suportados pelo seu navegador.'));
   content.append(panel);
 }
-async function registerMagnet(locationValue) {
-  beginModal('player');
-  const generation = modalGeneration;
-  const video = showPlayer(null, 'Mídia magnet', null, true);
-  try {
-    const result = await post('/api/sources', { location: locationValue });
-    if (generation !== modalGeneration || !dialog.open) return;
-    if (!result.sourceId) throw new Error('O servidor não retornou uma fonte.');
-    await playSource(result.sourceId, { title: 'Mídia magnet' }, null);
-  } catch (error) {
-    if (generation === modalGeneration && dialog.open) {
-      playerError(video, error.message || 'Não foi possível abrir o magnet.', () => registerMagnet(locationValue));
+function registerMagnet(locationValue) {
+  startPlayback('Mídia magnet', null, {
+    resolveSource: async signal => {
+      const result = await request('/api/sources', {
+        method: 'POST', body: JSON.stringify({ location: locationValue }), signal
+      });
+      if (!result.sourceId) throw playbackFailure('internal');
+      return [{ id: result.sourceId }];
     }
-  }
+  });
 }
 function cancelScheduledSearch() {
   clearTimeout(searchTimer);
@@ -711,32 +712,34 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-function stopSession(sessionId, keepalive = false) {
-  if (!sessionId) return;
-  const body = JSON.stringify({ sessionId });
-  if (keepalive && navigator.sendBeacon) {
-    const sent = navigator.sendBeacon('/api/stop', new Blob([body], { type: 'application/json' }));
-    if (sent) return;
-  }
-  fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive }).catch(() => {});
+function stopPlayback(identifier, keepalive = false) {
+  if (!identifier || (!identifier.sessionId && !identifier.attemptId)) return;
+  const body = JSON.stringify(identifier);
+  // Stopping must remain independent of the preparation signal, which is already aborted.
+  fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive })
+    .catch(() => {});
 }
 function cleanupPlayback(keepalive = false) {
   if (playbackController) playbackController.abort();
   playbackController = null;
   if (activeVideo) {
-    if (activeVideo.clearBufferTimer) activeVideo.clearBufferTimer();
-    if (activeVideo.savePosition) activeVideo.savePosition();
-    activeVideo.pause();
-    activeVideo.removeAttribute('src');
-    activeVideo.load();
+    const video = activeVideo;
     activeVideo = null;
+    if (video.clearBufferTimer) video.clearBufferTimer();
+    if (video.savePosition) video.savePosition();
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
   }
-  if (activeSession) { stopSession(activeSession, keepalive); activeSession = null; }
+  if (activeSession) { stopPlayback({ sessionId: activeSession }, keepalive); activeSession = null; }
+  if (activeAttempt) { stopPlayback({ attemptId: activeAttempt }, keepalive); activeAttempt = null; }
   if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
 }
 function beginModal(kind) {
+  dialog.classList.remove('is-preparing');
   modalGeneration++;
   if (optionsController) optionsController.abort();
+  if (detailsController) { detailsController.abort(); detailsController = null; }
   dialog.classList.toggle('title-page', ['details', 'player'].includes(kind));
   if (kind === 'player') {
     dialog.removeAttribute('aria-labelledby');
@@ -780,6 +783,44 @@ function streamQuality(stream) {
   return ({ '8k': '4320', '4k': '2160', '2k': '1440' })[key] || key;
 }
 
+// Provider language tags use BCP 47. Accept underscores from older catalogs too.
+function normalizeLanguage(value) {
+  if (typeof value !== 'string') return '';
+  const tag = value.trim().replace(/_/g, '-');
+  if (!/^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?$/i.test(tag)) return '';
+  if (/^(?:und|unk|mul|zxx)(?:-|$)/i.test(tag)) return '';
+  const parts = tag.split('-');
+  return [parts[0].toLowerCase(), ...parts.slice(1).map(part =>
+    part.length === 4 ? part[0].toUpperCase() + part.slice(1).toLowerCase() : part.toUpperCase())].join('-');
+}
+function languageBase(value) { return normalizeLanguage(value).split('-')[0]; }
+function languageMatch(languages, target) {
+  const normalized = normalizeLanguage(target);
+  if (!normalized) return 2;
+  if (languages.includes(normalized)) return 0;
+  return languages.some(language => languageBase(language) === languageBase(normalized)) ? 1 : 2;
+}
+function preferredAudioValue() {
+  const saved = normalizeLanguage(preferences.preferredAudio);
+  if (saved) return saved;
+  const browser = typeof navigator === 'undefined' ? [] : (navigator.languages || []).concat(navigator.language || []);
+  return browser.map(normalizeLanguage).find(Boolean) || 'pt-BR';
+}
+function languageLabel(tag) {
+  const names = { 'pt-BR': 'Português (Brasil)', 'pt-PT': 'Português (Portugal)', en: 'Inglês' };
+  if (names[tag]) return names[tag];
+  try {
+    if (typeof Intl.DisplayNames === 'function') {
+      const name = new Intl.DisplayNames('pt-BR', { type: 'language' }).of(tag);
+      if (name) return name[0].toUpperCase() + name.slice(1);
+    }
+  } catch { /* Display the language tag if localized names are unavailable. */ }
+  return tag;
+}
+function streamLanguages(values) {
+  return Array.isArray(values) ? [...new Set(values.map(normalizeLanguage).filter(Boolean))] : [];
+}
+
 function episodeControls(title, preferred, container, selectEpisode) {
   const episodes = title.episodes.filter(ep => ep && ep.id)
     .sort((a, b) => a.season - b.season || a.number - b.number);
@@ -816,7 +857,7 @@ function episodeControls(title, preferred, container, selectEpisode) {
   selectEpisode(first);
 }
 
-function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false) {
+function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false, preferredQuality = '') {
   const title = normalizedTitle(rawTitle);
   if (!title) return;
   if (!dialog.open && !(history.state && history.state.popcornTitle)) {
@@ -847,7 +888,14 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   quality.setAttribute('aria-label', 'Resolução do vídeo');
   const qualityControl = el('label', 'quality-control');
   qualityControl.append(el('span', '', 'Resolução'), quality, icon('chevron'));
-  actions.append(play, qualityControl);
+  const audio = el('select');
+  audio.id = 'preferred-audio';
+  audio.setAttribute('aria-label', 'Áudio preferido');
+  const audioControl = el('label', 'quality-control');
+  audioControl.append(el('span', '', 'Áudio preferido'), audio, icon('chevron'));
+  const settings = el('div', 'watch-settings');
+  settings.append(qualityControl, audioControl);
+  actions.append(play, settings);
   const feedback = el('div', 'watch-feedback');
   feedback.setAttribute('role', 'status');
   const alternatives = el('details', 'versions');
@@ -861,7 +909,86 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   dialogContent.append(art, nav, info);
   let selectedEpisode = preferredEpisode;
   let loaded = null;
-  let pendingPlay = false;
+  let rankedOptions = [];
+  let selectedQuality = preferredQuality || '';
+  let detailsSettled = false;
+  let detailsPromise;
+  const detailRequest = createAbortController();
+  detailsController = detailRequest;
+  const closeDetails = () => detailRequest.abort();
+  dialog.addEventListener('close', closeDetails, { once: true });
+  detailRequest.signal.addEventListener('abort', () => dialog.removeEventListener('close', closeDetails), { once: true });
+  function rememberDetails(showVersions = false) {
+    if (!history.state || !history.state.popcornTitle || history.state.popcornPlayer ||
+        titleKey(history.state.popcornTitle) !== titleKey(title)) return;
+    history.replaceState({ ...history.state, popcornTitle: { ...title, episodes: [] },
+      preferredEpisode: selectedEpisode || null, preferredQuality: selectedQuality, showAlternatives: showVersions }, '');
+  }
+  function paintAudioChoices() {
+    const saved = normalizeLanguage(preferences.preferredAudio);
+    const tags = new Set(['pt-BR', 'pt-PT', 'en']);
+    if (saved) tags.add(saved);
+    if (title.originalLanguage) tags.add(title.originalLanguage);
+    for (const stream of loaded || []) {
+      for (const tag of streamLanguages(stream.audioLanguages).concat(streamLanguages(stream.languageHints))) tags.add(tag);
+    }
+    audio.replaceChildren(new Option('Seguir navegador', ''));
+    for (const tag of tags) audio.add(new Option(languageLabel(tag), tag));
+    audio.value = saved;
+  }
+  function rankOptions(streams, preferred, original) {
+    return rankedStreams(streams, { preferredAudio: preferred, originalLanguage: original, canPlay: browserCanPlay });
+  }
+  function renderVersionList() {
+    list.replaceChildren();
+    if (!alternatives.open) return;
+    rankedOptions.forEach((stream, index) => {
+      const option = button('', null, 'option source-option', 'version', () => watch(stream));
+      option.dataset.sourceId = stream.id;
+      const copy = el('span', 'source-copy');
+      copy.append(el('strong', '', stream.label || 'Versão ' + (index + 1)));
+      copy.append(el('small', '', streamDescription(stream)));
+      option.replaceChildren(copy, icon('play'));
+      list.append(option);
+    });
+  }
+  alternatives.addEventListener('toggle', renderVersionList);
+  function renderOptions() {
+    paintAudioChoices();
+    if (!loaded) return;
+    const ranked = rankOptions(loaded, preferredAudioValue(), title.originalLanguage);
+    rankedOptions = ranked;
+    quality.replaceChildren(new Option('Automática', ''));
+    const resolutions = [...new Set(ranked.map(streamQuality).filter(Boolean))].sort((a, b) => b - a);
+    for (const resolution of resolutions) {
+      const text = ({ '4320': '8K', '2160': '4K', '1440': '2K' })[resolution] || resolution + 'p';
+      quality.add(new Option(text, resolution));
+    }
+    if (selectedQuality && resolutions.includes(selectedQuality)) quality.value = selectedQuality;
+    else if (selectedQuality) {
+      const unavailable = new Option(selectedQuality + 'p indisponível', selectedQuality);
+      unavailable.disabled = true;
+      quality.add(unavailable);
+      quality.value = selectedQuality;
+      feedback.replaceChildren(messageBox('error', 'Resolução indisponível',
+        selectedQuality + 'p não está disponível. Escolha uma opção em Outras versões.'));
+      alternatives.open = true;
+    }
+    quality.disabled = !resolutions.length && !selectedQuality;
+    alternatives.hidden = !ranked.length;
+    renderVersionList();
+    if (showAlternatives && !alternatives.hidden) toggle.scrollIntoView({ block: 'nearest' });
+  }
+  audio.addEventListener('change', () => {
+    preferences = { ...preferences, preferredAudio: normalizeLanguage(audio.value) };
+    writeStore('preferences', preferences);
+    renderOptions();
+  });
+  quality.addEventListener('change', () => {
+    selectedQuality = quality.value;
+    feedback.replaceChildren();
+    rememberDetails();
+  });
   function paintTitle() {
     const src = safeImage(title.background) || safeImage(title.poster);
     if (src && art.dataset.src !== src) {
@@ -883,14 +1010,58 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   }
   function watch(stream) {
     if (!current() || play.disabled) return;
-    if (!loaded) {
-      pendingPlay = true;
-      play.disabled = true;
-      play.querySelector('span').textContent = 'Preparando…';
+    const episode = selectedEpisode;
+    const resolution = selectedQuality;
+    const preferred = preferredAudioValue();
+    const available = loaded && loaded.slice();
+    if (!stream && available && resolution && !available.some(item => streamQuality(item) === resolution)) {
+      alternatives.open = true;
+      toggle.scrollIntoView({ block: 'nearest' });
       return;
     }
-    const choices = stream ? [stream] : playbackChoices(loaded, quality.value);
-    if (choices.length) playSource(choices[0].id, title, selectedEpisode, choices.slice(1).map(item => item.id));
+    const waitForLanguage = !title.originalLanguage && !detailsSettled;
+    const choose = (streams, original) => {
+      const choices = playbackChoices(rankOptions(streams, preferred, original), resolution);
+      if (!choices.length) throw playbackFailure('unavailable');
+      return choices;
+    };
+    async function originalForPlayback(signal) {
+      if (!waitForLanguage) return title.originalLanguage;
+      let timer;
+      let cancel;
+      const limit = new Promise(resolve => {
+        cancel = () => resolve('');
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel);
+        timer = setTimeout(cancel, 1500);
+      });
+      try {
+        const full = await Promise.race([detailsPromise, limit]);
+        return (full && full.originalLanguage) || title.originalLanguage || '';
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        if (!detailsSettled) detailRequest.abort();
+      }
+    }
+    let options;
+    if (stream) options = { choices: [stream], quality: streamQuality(stream) };
+    else if (available && !waitForLanguage) options = { choices: choose(available, title.originalLanguage), quality: resolution };
+    else {
+      // The detail request belongs to this playback attempt until it settles
+      // or the short deadline expires. Other dialogs may still cancel it.
+      if (waitForLanguage && detailsController === detailRequest) detailsController = null;
+      options = { quality: resolution, resolveSource: async signal => {
+        const streamsRequest = available ? Promise.resolve(available) : request(apiPath('/api/streams', {
+          type: title.type, id: (episode && episode.id) || title.id
+        }), { signal, playback: true }).then(data =>
+          (Array.isArray(data.streams) ? data.streams : []).filter(item => item && item.id));
+        const [streams, original] = await Promise.all([streamsRequest, originalForPlayback(signal)]);
+        return choose(streams, original);
+      } };
+    }
+    rememberDetails(!!stream);
+    startPlayback(title, episode, options);
   }
   async function loadOptions(episode) {
     if (optionsController) optionsController.abort();
@@ -898,7 +1069,8 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     const { signal } = optionsController;
     selectedEpisode = episode;
     loaded = null;
-    pendingPlay = false;
+    rankedOptions = [];
+    rememberDetails();
     play.disabled = false;
     const resume = (progress[episodeKey(title, episode)] || {}).position > 5;
     const label = resume ? 'Continuar' : 'Assistir';
@@ -912,33 +1084,11 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     try {
       const data = await request(apiPath('/api/streams', { type: title.type, id: (episode && episode.id) || title.id }), { signal });
       if (!current() || signal.aborted) return;
-      loaded = (Array.isArray(data.streams) ? data.streams : []).filter(stream => stream && stream.id)
-        .map(stream => ({ stream, rank: streamRank(stream) }))
-        .sort((a, b) => b.rank - a.rank).map(item => item.stream);
+      loaded = (Array.isArray(data.streams) ? data.streams : []).filter(stream => stream && stream.id);
       if (!loaded.length) throw new Error('Nenhuma opção de vídeo disponível agora.');
       play.disabled = false;
       play.querySelector('span').textContent = label;
-      if (pendingPlay) { watch(); return; }
-      const resolutions = [...new Set(loaded.map(streamQuality).filter(Boolean))].sort((a, b) => b - a);
-      for (const resolution of resolutions) {
-        const text = ({ '4320': '8K', '2160': '4K', '1440': '2K' })[resolution] || resolution + 'p';
-        quality.add(new Option(text, resolution));
-      }
-      quality.disabled = !resolutions.length;
-      qualityControl.hidden = !resolutions.length;
-      alternatives.hidden = loaded.length < 2;
-      if (!alternatives.hidden) {
-        loaded.forEach((stream, index) => {
-          const option = button('', null, 'option source-option', 'version', () => watch(stream));
-          const copy = el('span', 'source-copy');
-          copy.append(el('strong', '', stream.label || 'Versão ' + (index + 1)));
-          const note = compatibilityNote(stream);
-          if (note) copy.append(el('small', '', note));
-          option.replaceChildren(copy, icon('play'));
-          list.append(option);
-        });
-        if (showAlternatives) toggle.scrollIntoView({ block: 'nearest' });
-      }
+      renderOptions();
     } catch (error) {
       if (!current() || signal.aborted) return;
       play.disabled = true;
@@ -950,34 +1100,52 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     }
   }
   paintTitle();
+  paintAudioChoices();
+  let episodesShown = false;
   if (title.type === 'movie') loadOptions(null);
+  else if (title.episodes.length) showEpisodes();
   else {
     actions.hidden = true;
     episodes.textContent = 'Carregando episódios…';
   }
   function showEpisodes() {
+    episodesShown = true;
     episodes.replaceChildren();
     episodeControls(title, selectedEpisode, episodes, episode => {
       actions.hidden = false;
       loadOptions(episode);
     });
   }
-  request(apiPath('/api/details', { type: title.type, id: title.id })).then(data => {
-    if (!current()) return;
+  detailsPromise = request(apiPath('/api/details', { type: title.type, id: title.id }), { signal: detailRequest.signal }).then(data => {
     const full = normalizedTitle(data.title);
     if (!full || titleKey(full) !== titleKey(title)) throw new Error('Detalhes indisponíveis.');
+    return full;
+  }).catch(() => null).then(full => {
+    detailsSettled = true;
+    if (detailsController === detailRequest) detailsController = null;
+    detailRequest.abort();
+    if (!current()) return full;
+    if (!full) {
+      if (title.type === 'series' && !episodesShown) {
+        episodes.replaceChildren(messageBox('error', 'Episódios indisponíveis', 'Não foi possível carregar a série.',
+          'Tentar novamente', () => openDetails(title, selectedEpisode)));
+      }
+      return null;
+    }
     for (const key of ['title', 'year', 'description', 'poster', 'background', 'runtime']) {
       if (full[key]) title[key] = full[key];
     }
+    if (full.originalLanguage) title.originalLanguage = full.originalLanguage;
     if (full.genres.length) title.genres = full.genres;
+    const previousEpisodes = title.episodes.map(episode => episode.id).join('|');
     if (full.episodes.length) title.episodes = full.episodes;
     paintTitle();
-    if (title.type === 'series') showEpisodes();
-  }).catch(() => {
-    if (!current() || title.type !== 'series') return;
-    if (title.episodes.length) showEpisodes();
-    else episodes.replaceChildren(messageBox('error', 'Episódios indisponíveis', 'Não foi possível carregar a série.',
-      'Tentar novamente', () => openDetails(title, selectedEpisode)));
+    paintAudioChoices();
+    if (loaded) renderOptions();
+    rememberDetails();
+    if (title.type === 'series' && (!episodesShown ||
+        previousEpisodes !== title.episodes.map(episode => episode.id).join('|'))) showEpisodes();
+    return full;
   });
 }
 function streamFormat(stream) {
@@ -1000,10 +1168,10 @@ function streamFormat(stream) {
 function browserCanPlay(type) {
   if (!browserCanPlay.cache) browserCanPlay.cache = new Map();
   if (!browserCanPlay.cache.has(type)) {
-    let supported = false;
+    let supported = null;
     try {
       if (!browserCanPlay.probe) browserCanPlay.probe = document.createElement('video');
-      supported = !!browserCanPlay.probe.canPlayType(type);
+      if (typeof browserCanPlay.probe.canPlayType === 'function') supported = !!browserCanPlay.probe.canPlayType(type);
     } catch { /* Treat unavailable capability information as unknown. */ }
     browserCanPlay.cache.set(type, supported);
   }
@@ -1018,20 +1186,71 @@ function streamRank(stream, canPlay = browserCanPlay) {
   const codecs = { h264: 'avc1.42E01E', hevc: 'hvc1.1.6.L93.B0', av1: 'av01.0.05M.08', vp9: 'vp09.00.10.08',
     aac: 'mp4a.40.2', ac3: 'ac-3', eac3: 'ec-3', dts: 'dtsc', truehd: 'mlpa', opus: 'opus', flac: 'fLaC', mp3: 'mp3' };
   const codecList = [codecs[video], codecs[audio]].filter(Boolean).join(', ');
-  const supported = mime.some(type => canPlay(codecList ? type + '; codecs="' + codecList + '"' : type));
+  const support = mime.map(type => {
+    try { return canPlay(codecList ? type + '; codecs="' + codecList + '"' : type); }
+    catch { return null; }
+  });
+  const supported = support.some(value => !!value);
+  if (!supported && support.some(value => value == null)) return video === 'h264' && !tenBit ? 35 : 25;
   if (!supported || tenBit) return container === 'mp4' ? 10 : 0;
   return ({ mp4: 100, webm: 85, mkv: 60, mov: 55 }[container] || 0)
     + (video ? 8 : 0) + (audio === 'aac' || audio === 'opus' ? 5 : 0);
 }
+function rankedStreams(streams, { preferredAudio = '', originalLanguage = '', canPlay = () => null } = {}) {
+  const preferred = normalizeLanguage(preferredAudio);
+  const original = normalizeLanguage(originalLanguage);
+  const targets = [preferred, 'en', original].filter(Boolean).filter((tag, index, all) =>
+    all.findIndex(other => languageBase(other) === languageBase(tag)) === index);
+  const seeds = stream => typeof stream.seeds === 'number' && Number.isSafeInteger(stream.seeds) && stream.seeds >= 0
+    ? stream.seeds : -1;
+  const ordinal = stream => Number.isSafeInteger(stream.selectionOrder) && stream.selectionOrder >= 0
+    ? stream.selectionOrder : null;
+  function languageRank(stream, hd) {
+    const announced = streamLanguages(stream.audioLanguages);
+    const reliable = stream.audioEvidence === 'unknown' ? [] : announced;
+    const hints = reliable.length ? [] : streamLanguages(stream.languageHints);
+    const languages = reliable.length ? reliable : hints;
+    for (let i = 0; i < targets.length; i++) {
+      const match = languageMatch(languages, targets[i]);
+      if (match < 2) {
+        // All HD groups precede the remaining resolutions. Ambiguous hints
+        // follow every announced match and precede the unknown/other groups.
+        const group = (reliable.length ? 0 : 6) + (hd ? 0 : 3) + i;
+        return [group, match];
+      }
+    }
+    return [languages.length ? 13 : 12, 0];
+  }
+  const entries = streams.map((stream, index) => {
+    const rank = streamRank(stream, canPlay);
+    const height = Number(streamQuality(stream)) || 0;
+    const seed = seeds(stream);
+    const language = languageRank(stream, height >= 720);
+    const order = ordinal(stream);
+    return { stream, index, keys: [rank <= 10 ? 1 : 0, seed === 0 ? 1 : 0,
+      ...language, rank >= 55 ? 0 : 1, -height, -rank, -seed,
+      order === null ? 1 : 0, order === null ? 0 : order,
+      String(stream.filename || ''), String(stream.label || ''),
+      Number.isSafeInteger(stream.fileIndex) ? stream.fileIndex : Number.MAX_SAFE_INTEGER] };
+  });
+  return entries.sort((a, b) => {
+    for (let i = 0; i < a.keys.length; i++) {
+      if (a.keys[i] < b.keys[i]) return -1;
+      if (a.keys[i] > b.keys[i]) return 1;
+    }
+    return a.index - b.index;
+  }).map(entry => entry.stream);
+}
 function playbackChoices(streams, resolution = '') {
   const first = streams.find(stream => !resolution || streamQuality(stream) === resolution);
   if (!first) return [];
-  const height = streamQuality(first);
-  if (!height) return [first];
   const choices = [first];
   for (const stream of streams) {
     if (choices.length >= 3) break;
-    if (stream.id && !choices.some(choice => choice.id === stream.id) && streamQuality(stream) === height) choices.push(stream);
+    // Automatic playback may try the next ranked resolution after a failure.
+    // A user-selected resolution remains fixed throughout the attempt.
+    if (stream.id && !choices.some(choice => choice.id === stream.id) &&
+        (!resolution || streamQuality(stream) === resolution)) choices.push(stream);
   }
   return choices;
 }
@@ -1040,13 +1259,142 @@ function compatibilityNote(stream) {
   if (container === 'mp4' && video === 'h264' && audio === 'aac' && !tenBit && streamRank(stream) >= 100) {
     return 'MP4 / H.264 / AAC · provável compatibilidade';
   }
-  if (streamRank(stream) <= 10) return 'Formato com suporte variável no navegador';
+  if (streamRank(stream) <= 10) return 'Provável incompatibilidade no navegador';
   if (container === 'mp4') return 'MP4 · suporte depende do codec';
-  return '';
+  return streamRank(stream) >= 55 ? 'Provável compatibilidade' : 'Compatibilidade incerta';
+}
+function streamDescription(stream) {
+  const height = streamQuality(stream);
+  const announced = stream.audioEvidence === 'unknown' ? [] : streamLanguages(stream.audioLanguages);
+  const hints = announced.length ? [] : streamLanguages(stream.languageHints);
+  const audio = announced.length ? 'Áudio anunciado · ' + announced.map(languageLabel).join(', ')
+    : hints.length ? 'Possível idioma · ' + hints.map(languageLabel).join(', ') : 'Áudio desconhecido';
+  return [height ? height + 'p' : 'Resolução desconhecida', audio, compatibilityNote(stream)].join(' · ');
 }
 function playbackName(title, episode) {
   const name = typeof title === 'string' ? title : title.title;
   return episode ? name + ' · T' + episode.season + ' E' + episode.number : name;
+}
+function playbackFailure(code) {
+  const error = new Error(playbackErrorMessage(code));
+  error.code = code;
+  return error;
+}
+function playbackErrorMessage(code) {
+  return ({
+    metadata_timeout: 'Não foi possível encontrar os dados do torrent a tempo.',
+    buffer_timeout: 'O início do vídeo não chegou a tempo.',
+    storage: 'Não há espaço suficiente para preparar o vídeo.',
+    invalid_media: 'O navegador não conseguiu reproduzir este formato.',
+    unavailable: 'Nenhuma opção de vídeo disponível agora.',
+    deadline: 'A preparação demorou demais.',
+    internal: 'Não foi possível preparar o vídeo.'
+  })[code] || 'Não foi possível preparar o vídeo.';
+}
+function makeAttemptId() {
+  if (!window.crypto || !window.crypto.getRandomValues) throw playbackFailure('internal');
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+function canTryNext(code) {
+  return code === 'metadata_timeout' || code === 'buffer_timeout' || code === 'invalid_media';
+}
+function waitForPlayback(delay, signal) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    function abort() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      const error = new Error('Solicitação cancelada.');
+      error.name = 'AbortError';
+      reject(error);
+    }
+    if (signal.aborted) { abort(); return; }
+    timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, delay);
+    signal.addEventListener('abort', abort);
+  });
+}
+function playbackStage(session) {
+  const phase = ['starting', 'metadata', 'buffering', 'ready'].includes(session.phase) ? session.phase : 'metadata';
+  const progress = (phase === 'buffering' || phase === 'ready') &&
+    typeof session.progress === 'number' && Number.isFinite(session.progress) &&
+    session.progress >= 0 && session.progress <= 1 ? session.progress : null;
+  return { phase, progress };
+}
+function preparationExplanation(phase, discovery) {
+  if (phase === 'options') return 'Aguardando as opções de vídeo.';
+  if (phase === 'buffering') return 'Aguardando os primeiros dados verificados do vídeo.';
+  if (discovery && discovery.peers === 0) return 'Nenhum peer conectado no momento. A busca continua.';
+  return 'Aguardando dados do torrent. A busca continua.';
+}
+function showPreparation(title, episode, quality, index, total, retry) {
+  dialog.classList.add('is-preparing');
+  const close = dialogContent.querySelector('.dialog-close');
+  dialogContent.replaceChildren(close);
+  const panel = el('section', 'playback-preparation');
+  const name = heading(playbackName(title, episode), 'preparation-title');
+  const detail = el('p', 'preparation-detail', [
+    quality ? quality + 'p' : '', total > 1 ? 'Tentativa ' + (index + 1) + ' de ' + total : ''
+  ].filter(Boolean).join(' · '));
+  detail.hidden = !detail.textContent;
+  const ring = el('div', 'player-loading');
+  ring.setAttribute('role', 'progressbar');
+  ring.setAttribute('aria-label', 'Preparação do vídeo');
+  ring.setAttribute('aria-valuemin', '0');
+  ring.setAttribute('aria-valuemax', '100');
+  const status = el('p', 'preparation-status');
+  status.setAttribute('role', 'status');
+  const explanation = el('p', 'preparation-explanation');
+  const actions = el('div', 'preparation-actions');
+  const retryButton = button('Tentar novamente', 'refresh', 'btn btn-secondary', 'retry', retry);
+  const back = button('Voltar às opções', 'back', 'btn btn-secondary', 'back-options', () => playerClose && playerClose());
+  const cancel = button('Cancelar', null, 'btn btn-secondary', 'cancel', () => playerClose && playerClose());
+  retryButton.hidden = true;
+  back.hidden = true;
+  actions.append(retryButton, back, cancel);
+  panel.append(name, detail, ring, status, explanation, actions);
+  dialogContent.append(panel);
+  name.focus({ preventScroll: true });
+  function update(phase, progress, stalled, discovery) {
+    status.textContent = phase === 'options' ? 'Buscando opções de vídeo'
+      : phase === 'buffering' ? 'Carregando início do vídeo' : 'Buscando dados do torrent';
+    const measured = typeof progress === 'number' && progress >= 0 && progress <= 1;
+    ring.classList.toggle('determinate', measured);
+    if (measured) {
+      const percent = Math.round(progress * 100);
+      ring.setAttribute('aria-valuenow', String(percent));
+      ring.style.setProperty('--load-progress', percent + '%');
+    } else ring.removeAttribute('aria-valuenow');
+    explanation.textContent = stalled >= 5000 ? preparationExplanation(phase, discovery) : '';
+    explanation.hidden = stalled < 5000;
+    retryButton.hidden = stalled < 30000;
+    back.hidden = stalled < 30000;
+  }
+  return update;
+}
+function showPreparationError(title, episode, code, retry) {
+  dialog.classList.add('is-preparing');
+  const close = dialogContent.querySelector('.dialog-close');
+  dialogContent.replaceChildren(close);
+  const panel = el('section', 'playback-preparation');
+  const name = heading(playbackName(title, episode), 'preparation-title');
+  const message = el('p', 'preparation-status', playbackErrorMessage(code));
+  message.setAttribute('role', 'alert');
+  const actions = el('div', 'preparation-actions');
+  actions.append(
+    button('Tentar novamente', 'refresh', 'btn btn-primary', 'retry', retry),
+    button('Voltar às opções', 'back', 'btn btn-secondary', 'back-options', () => playerClose && playerClose())
+  );
+  panel.append(name, message, actions);
+  dialogContent.append(panel);
+  name.focus({ preventScroll: true });
+}
+function markPlayback(name) {
+  if (typeof performance !== 'undefined' && performance.mark) performance.mark('popcorn-playback-' + name);
 }
 function playerError(video, message, retry = null) {
   if (activeVideo !== video || !dialog.open) return;
@@ -1056,75 +1404,50 @@ function playerError(video, message, retry = null) {
   const box = video.parentElement.querySelector('.player-message');
   if (!box) return;
   box.replaceChildren(el('p', '', message));
-  if (retry) box.append(button('Tentar novamente', 'refresh', 'btn btn-secondary', 'retry', retry));
+  if (retry) {
+    const action = button('Tentar novamente', 'refresh', 'btn btn-secondary', 'retry', retry);
+    box.append(action);
+  }
   box.hidden = false;
 }
 function showPlayer(url, title, episode, direct = false, retry = null, onFormatError = null) {
+  dialog.classList.remove('is-preparing');
   const close = dialogContent.querySelector('.dialog-close');
   dialogContent.replaceChildren(close);
-  if (title && title.id && !direct) {
-    if ((history.state && history.state.popcornTitle) && !history.state.popcornPlayer) {
-      history.pushState({ ...history.state, popcornPlayer: true, preferredEpisode: episode || null }, '');
-    }
-    playerClose = (history.state && history.state.popcornPlayer) ? () => {
-      modalGeneration++;
-      cleanupPlayback();
-      history.back();
-    } : () => openDetails(title, episode);
-  }
   const video = el('video', 'video-frame');
   video.controls = true;
   video.playsInline = true;
-  video.autoplay = true;
+  video.muted = false;
   video.tabIndex = 0;
   video.setAttribute('aria-label', 'Player de vídeo · ' + playbackName(title, episode));
   video.preload = 'auto';
   const loading = el('div', 'player-loading');
-  loading.setAttribute('role', 'progressbar');
+  loading.setAttribute('role', 'status');
   loading.setAttribute('aria-label', 'Carregando vídeo');
-  loading.setAttribute('aria-valuemin', '0');
-  loading.setAttribute('aria-valuemax', '100');
   let bufferTimer = null;
   const clearBufferTimer = () => { clearTimeout(bufferTimer); bufferTimer = null; };
   video.clearBufferTimer = clearBufferTimer;
-  video.setPreloadProgress = (progress) => {
-    if (typeof progress !== 'number' || !Number.isFinite(progress) || progress <= 0) return;
-    const percent = Math.round(Math.max(0, Math.min(1, progress)) * 100);
-    loading.setAttribute('aria-valuenow', String(percent));
-    loading.style.setProperty('--load-progress', percent + '%');
-    loading.classList.add('determinate');
-  };
   const hideLoading = () => { clearBufferTimer(); loading.hidden = true; };
-  const showBuffering = () => {
-    if (activeVideo !== video || !video.getAttribute('src')) return;
-    loading.hidden = false;
-    loading.classList.remove('determinate');
-    loading.removeAttribute('aria-valuenow');
-    if (retry && !bufferTimer) bufferTimer = setTimeout(() => {
-      if (activeVideo !== video || loading.hidden) return;
-      if (activeSession) { stopSession(activeSession); activeSession = null; }
-      video.removeAttribute('src');
-      video.load();
-      playerError(video, 'O vídeo demorou para carregar. Tente novamente ou escolha outra versão.', retry);
-    }, 90000);
-  };
-  video.addEventListener('loadstart', showBuffering);
-  video.addEventListener('waiting', showBuffering);
-  video.addEventListener('stalled', () => { if (video.readyState < 2) showBuffering(); });
-  video.addEventListener('seeking', showBuffering);
-  video.addEventListener('seeked', () => { if (video.readyState >= 2) hideLoading(); });
-  video.addEventListener('loadeddata', hideLoading);
-  video.addEventListener('canplay', hideLoading);
-  video.addEventListener('playing', hideLoading);
   const errorBox = el('div', 'player-message');
-  errorBox.setAttribute('role', 'alert');
+  errorBox.setAttribute('role', 'status');
   errorBox.hidden = true;
+  const audioHint = el('p', 'player-audio-hint', 'Vídeo sem som. Use os controles do vídeo para ativar o som.');
+  audioHint.setAttribute('role', 'status');
+  audioHint.hidden = true;
   const key = !direct && title && title.id ? episodeKey(title, episode) : null;
   let ready = false;
   let hasPlayed = false;
+  let interrupted = false;
+  let failed = false;
+  let playGeneration = 0;
+  let automaticallyMuted = false;
   let lastSave = 0;
+  let lastPosition = 0;
+  let resumePosition = key ? Number((progress[key] && progress[key].position) || 0) : 0;
   const save = () => {
-    if (!key || !ready || !Number.isFinite(video.currentTime)) return;
+    if (!ready || !Number.isFinite(video.currentTime)) return;
+    if (video.currentTime > 0) lastPosition = video.currentTime;
+    if (!key) return;
     if (video.ended || (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime >= video.duration - 5)) {
       if (progress[key]) { delete progress[key]; writeStore('progress', progress); }
       return;
@@ -1134,38 +1457,129 @@ function showPlayer(url, title, episode, direct = false, retry = null, onFormatE
     writeStore('progress', progress);
   };
   video.savePosition = save;
-  video.addEventListener('loadedmetadata', () => {
-    ready = true;
-    const position = key ? Number((progress[key] && progress[key].position) || 0) : 0;
-    if (position > 5 && (!Number.isFinite(video.duration) || position < video.duration - 5)) {
-      try { video.currentTime = position; } catch { /* The stream may not support seeking. */ }
-    }
-    // Reveal the native controls if the browser requires a tap to play.
-    const playing = video.play();
-    if (playing && playing.catch) playing.catch(error => { if (error.name === 'NotAllowedError') hideLoading(); });
-  });
-  video.addEventListener('playing', () => { hasPlayed = true; errorBox.hidden = true; errorBox.replaceChildren(); });
-  video.addEventListener('timeupdate', () => {
-    if (Date.now() - lastSave > 4000) { save(); lastSave = Date.now(); }
-  });
-  video.addEventListener('pause', save);
-  video.addEventListener('ended', save);
-  video.addEventListener('error', () => {
-    if (activeVideo !== video || !video.getAttribute('src')) return;
-    if (activeSession) { stopSession(activeSession); activeSession = null; }
-    if (!hasPlayed && ((video.error && video.error.code) === 3 || (video.error && video.error.code) === 4) && onFormatError) {
+  const invalidatePlay = () => { playGeneration++; };
+  const attemptPlay = () => {
+    if (activeVideo !== video || !dialog.open) return;
+    const generation = ++playGeneration;
+    errorBox.hidden = true;
+    const play = mutedRetry => {
+      const rejected = error => {
+        if (activeVideo !== video || !dialog.open || generation !== playGeneration) return;
+        if (error && error.name === 'NotAllowedError') {
+          if (!video.paused) return;
+          if (!mutedRetry && !video.muted) {
+            automaticallyMuted = true;
+            video.muted = true;
+            play(true);
+          } else {
+            hideLoading();
+            playerError(video, 'Use o controle de reprodução do vídeo para começar.');
+          }
+        } else if (error && error.name === 'NotSupportedError') {
+          handleMediaError(4);
+        } else if (error && error.name === 'AbortError') {
+          hideLoading();
+        } else {
+          hideLoading();
+          playerError(video, 'Não foi possível iniciar o vídeo.', retryMedia);
+        }
+      };
+      try {
+        const playing = video.play();
+        if (playing && typeof playing.catch === 'function') playing.catch(rejected);
+      } catch (error) { rejected(error); }
+    };
+    play(false);
+  };
+  const retryMedia = () => {
+    if (activeVideo !== video) return;
+    if (!hasPlayed && retry) { retry(); return; }
+    resumePosition = lastPosition;
+    failed = false;
+    errorBox.hidden = true;
+    loading.hidden = false;
+    video.src = url;
+    attemptPlay();
+  };
+  const showBuffering = () => {
+    if (activeVideo !== video || !video.getAttribute('src') || video.paused) return;
+    if (hasPlayed) interrupted = true;
+    loading.hidden = false;
+    if (!bufferTimer) bufferTimer = setTimeout(() => {
+      if (activeVideo !== video || loading.hidden) return;
+      playerError(video, 'A conexão com o vídeo foi interrompida. Tente retomar.', retryMedia);
+    }, 90000);
+  };
+  function handleMediaError(code) {
+    if (activeVideo !== video || failed || !video.getAttribute('src')) return;
+    invalidatePlay();
+    failed = true;
+    if (!hasPlayed && (code === 3 || code === 4) && onFormatError) {
       onFormatError();
       return;
     }
-    const message = (video.error && video.error.code) === 4 || (video.error && video.error.code) === 3
-      ? 'O navegador não conseguiu reproduzir este vídeo.'
-      : 'Não foi possível carregar o vídeo.';
-    playerError(video, message, retry);
+    if (!hasPlayed && activeSession) { stopPlayback({ sessionId: activeSession }); activeSession = null; }
+    playerError(video, code === 3 || code === 4 ? playbackErrorMessage('invalid_media')
+      : 'Não foi possível carregar o vídeo.', hasPlayed ? retryMedia : retry);
+  }
+  video.addEventListener('loadstart', showBuffering);
+  video.addEventListener('waiting', showBuffering);
+  video.addEventListener('stalled', () => { if (video.readyState < 2) showBuffering(); });
+  video.addEventListener('seeking', showBuffering);
+  video.addEventListener('seeked', () => { if (video.readyState >= 2) hideLoading(); });
+  video.addEventListener('loadeddata', hideLoading);
+  video.addEventListener('canplay', hideLoading);
+  video.addEventListener('loadedmetadata', () => {
+    if (activeVideo !== video) return;
+    ready = true;
+    if (resumePosition > 5 && (!Number.isFinite(video.duration) || resumePosition < video.duration - 5)) {
+      try { video.currentTime = resumePosition; } catch { /* Seeking may be unavailable. */ }
+    }
   });
-  dialogContent.append(video, loading, errorBox);
+  video.addEventListener('playing', () => {
+    if (activeVideo !== video) return;
+    invalidatePlay();
+    hideLoading();
+    errorBox.hidden = true;
+    errorBox.replaceChildren();
+    if (automaticallyMuted && video.muted) audioHint.hidden = false;
+    if (!hasPlayed) {
+      hasPlayed = true;
+      if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => {
+        if (activeVideo === video) markPlayback('first-frame');
+      });
+      else markPlayback('first-frame');
+    } else if (interrupted) {
+      markPlayback('resumed');
+      interrupted = false;
+    }
+  });
+  video.addEventListener('timeupdate', () => {
+    if (activeVideo !== video) return;
+    if (Number.isFinite(video.currentTime) && video.currentTime > 0) lastPosition = video.currentTime;
+    if (Date.now() - lastSave > 4000) { save(); lastSave = Date.now(); }
+  });
+  // Interactions with native controls cancel a pending automatic attempt.
+  const intervene = () => { invalidatePlay(); hideLoading(); };
+  video.addEventListener('pointerdown', intervene);
+  video.addEventListener('touchstart', intervene);
+  video.addEventListener('keydown', intervene);
+  video.addEventListener('volumechange', () => {
+    if (!video.muted && video.volume > 0) {
+      automaticallyMuted = false;
+      audioHint.hidden = true;
+    }
+  });
+  video.addEventListener('pause', () => {
+    if (activeVideo !== video) return;
+    invalidatePlay(); hideLoading(); save();
+  });
+  video.addEventListener('ended', () => { if (activeVideo === video) save(); });
+  video.addEventListener('error', () => handleMediaError(video.error && video.error.code));
+  dialogContent.append(video, loading, errorBox, audioHint);
   activeVideo = video;
-  if (url) video.src = url;
   video.focus({ preventScroll: true });
+  if (url) { video.src = url; attemptPlay(); }
   return video;
 }
 function openDirect(url, name, local = false) {
@@ -1173,54 +1587,111 @@ function openDirect(url, name, local = false) {
   if (local) objectUrl = url;
   showPlayer(url, name, null, true);
 }
-async function playSource(sourceId, title, episode, fallbackIds = []) {
+function startPlayback(title, episode, options) {
   beginModal('player');
-  const generation = modalGeneration;
-  const retry = () => playSource(sourceId, title, episode, fallbackIds);
-  // Only automatically selected sources at the same known resolution are tried.
-  const next = fallbackIds.length ? () => playSource(fallbackIds[0], title, episode, fallbackIds.slice(1)) : null;
-  const video = showPlayer(null, title, episode, false, retry, next);
-  const stillActive = () => generation === modalGeneration && dialog.open;
-  let controller = null;
-  let timeout = null;
-  try {
-    const result = await post('/api/play', { sourceId });
-    if (!stillActive()) { if (result.sessionId) stopSession(result.sessionId); return; }
-    if (!result.sessionId || !result.url) throw new Error('O servidor não retornou uma sessão válida.');
-    activeSession = result.sessionId;
-    const url = new URL(result.url, location.origin);
-    if (url.origin !== location.origin) throw new Error('Endereço de reprodução inválido.');
-    // Let the torrent engine resolve metadata and buffer its first pieces before
-    // attaching the stream. The player remains mounted throughout preparation.
-    controller = createAbortController();
+  if (title && title.id && history.state && history.state.popcornTitle && !history.state.popcornPlayer) {
+    history.pushState({ ...history.state, popcornPlayer: true, preferredEpisode: episode || null }, '');
+  }
+  playerClose = () => {
+    modalGeneration++;
+    cleanupPlayback();
+    if (history.state && history.state.popcornPlayer) history.back();
+    else dialog.close();
+  };
+  let choices = options.choices || null;
+  async function runAttempt(index) {
+    const generation = ++modalGeneration;
+    cleanupPlayback();
+    const controller = createAbortController();
     playbackController = controller;
-    timeout = setTimeout(() => controller.abort(), 180000);
-    while (stillActive()) {
-      const session = await request(apiPath('/api/session', { sessionId: result.sessionId }), { signal: controller.signal });
+    const { signal } = controller;
+    const stillActive = () => generation === modalGeneration && dialog.open;
+    const retry = () => { if (stillActive()) runAttempt(index); };
+    const source = choices && choices[index];
+    const quality = source ? streamQuality(source) : options.quality || '';
+    let update = showPreparation(title, episode, quality, index, choices ? choices.length : 1, retry);
+    const now = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const started = now();
+    let lastChange = started;
+    let phase = options.resolveSource && !choices ? (title === 'Mídia magnet' ? 'starting' : 'options') : 'starting';
+    let measured = null;
+    let discovery = null;
+    let serverStalled = 0;
+    let timedOut = false;
+    const tick = () => update(phase, measured, Math.max(now() - lastChange, serverStalled), discovery);
+    tick();
+    const ticker = setInterval(tick, 500);
+    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 180000);
+    const fail = code => {
       if (!stillActive()) return;
-      if (session.state === 'ready') {
-        video.src = url.href;
+      if (canTryNext(code) && choices && index + 1 < choices.length) {
+        runAttempt(index + 1);
         return;
       }
-      if (session.state === 'error') throw new Error(session.error || 'Não foi possível preparar o vídeo.');
-      video.setPreloadProgress(session.progress);
-      await new Promise(resolve => setTimeout(resolve, 800));
+      modalGeneration++;
+      cleanupPlayback();
+      showPreparationError(title, episode, code, () => runAttempt(index));
+    };
+    try {
+      if (!choices && options.resolveSource) {
+        choices = await options.resolveSource(signal);
+        if (!stillActive()) return;
+        if (!choices || !choices[index]) throw playbackFailure('unavailable');
+        update = showPreparation(title, episode, streamQuality(choices[index]), index, choices.length, retry);
+      }
+      if (!choices || !choices[index]) throw playbackFailure('unavailable');
+      const current = choices[index];
+      const id = makeAttemptId();
+      activeAttempt = id;
+      const result = await request('/api/play', {
+        method: 'POST', body: JSON.stringify({ sourceId: current.id, attemptId: id }), signal
+      });
+      if (!stillActive()) {
+        if (result.sessionId) stopPlayback({ sessionId: result.sessionId });
+        return;
+      }
+      if (!result.sessionId || !result.url) throw playbackFailure('internal');
+      activeSession = result.sessionId;
+      activeAttempt = null;
+      const url = new URL(result.url, location.origin);
+      if (url.origin !== location.origin) throw playbackFailure('internal');
+      if (phase !== 'metadata') { phase = 'metadata'; lastChange = now(); }
+      while (stillActive() && !signal.aborted) {
+        const session = await request(apiPath('/api/session', { sessionId: result.sessionId }), { signal });
+        if (!stillActive()) return;
+        if (session.state === 'error') throw playbackFailure(session.errorCode || 'internal');
+        const stage = playbackStage(session);
+        if (stage.phase !== phase) {
+          phase = stage.phase;
+          measured = null;
+          lastChange = now();
+        }
+        if (stage.progress !== null && (measured === null || stage.progress > measured)) {
+          measured = stage.progress;
+          lastChange = now();
+        }
+        discovery = session.discovery || null;
+        serverStalled = typeof session.stalledMs === 'number' && Number.isFinite(session.stalledMs) &&
+          session.stalledMs >= 0 ? session.stalledMs : 0;
+        tick();
+        if (session.state === 'ready') {
+          showPlayer(url.href, title, episode, false, retry, () => fail('invalid_media'));
+          return;
+        }
+        await waitForPlayback(800, signal);
+      }
+    } catch (error) {
+      if (stillActive()) fail(timedOut ? 'deadline' : error.code || 'internal');
+    } finally {
+      clearInterval(ticker);
+      clearTimeout(deadline);
     }
-  } catch (error) {
-    if (!stillActive()) return;
-    if (activeSession) { stopSession(activeSession); activeSession = null; }
-    const message = (controller && controller.signal.aborted)
-      ? 'A preparação demorou demais. Tente novamente ou escolha outra versão.'
-      : error.message || 'Não foi possível carregar o vídeo.';
-    playerError(video, message, retry);
-  } finally {
-    clearTimeout(timeout);
-    if (playbackController === controller) playbackController = null;
   }
+  runAttempt(0);
 }
 // Keep the catalog mounted so browser Back restores its scroll position.
 window.addEventListener('popstate', event => {
-  if ((event.state && event.state.popcornTitle)) openDetails(event.state.popcornTitle, event.state.preferredEpisode);
+  if (event.state && event.state.popcornTitle) openDetails(event.state.popcornTitle, event.state.preferredEpisode, event.state.showAlternatives, event.state.preferredQuality);
   else if (dialog.open) dialog.close();
 });
 dialog.addEventListener('cancel', event => {
@@ -1253,7 +1724,7 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', event => {
   const state = history.state;
   if ((state && state.popcornTitle) && (event.persisted || !dialog.open)) {
-    openDetails(state.popcornTitle, state.preferredEpisode);
+    openDetails(state.popcornTitle, state.preferredEpisode, state.showAlternatives, state.preferredQuality);
   }
 });
 window.addEventListener('hashchange', () => {

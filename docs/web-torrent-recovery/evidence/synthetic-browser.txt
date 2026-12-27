@@ -1,0 +1,12 @@
+   1.4s  Servidor isolado pronto
+   5.2s  Fontes 360p disponíveis: 1
+   5.2s  Preparação da fonte 360p iniciada
+   5.3s  API {}
+   5.9s  API {"route": "/api/session", "state": "preparing", "phase": "metadata", "progress": 0, "discovery": {"dhtRunning": false, "dhtNodes": 0, "trackerReplies": 0, "trackerErrors": 0, "trackerPeers": 0}}
+   6.0s  Captura da preparação sintética salva
+   7.2s  API {"route": "/api/session", "state": "preparing", "phase": "buffering", "progress": 0, "discovery": {"peers": 0, "dhtRunning": false, "dhtNodes": 0, "trackersAccepted": 1, "trackerReplies": 1, "trackerErrors": 0, "trackerPeers": 1, "seeds": 0, "payloadBytes": 0, "payloadRate": 0}}
+   9.0s  API {"route": "/api/session", "state": "ready", "phase": "ready", "progress": 1, "discovery": {"peers": 0, "dhtRunning": false, "dhtNodes": 0, "trackersAccepted": 1, "trackerReplies": 1, "trackerErrors": 0, "trackerPeers": 1, "seeds": 0, "payloadBytes": 147441, "payloadRate": 0}}
+   9.0s  Leitura HTTP 206, 64 bytes, Content-Range presente
+   9.1s  PASSOU: primeiro quadro e relógio do vídeo avançando
+   9.1s  Encerramento da sessão HTTP 200
+  10.6s  Processos isolados encerrados

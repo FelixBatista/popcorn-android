@@ -31,9 +31,13 @@ O catálogo e as fontes podem consultar serviços externos. Use apenas mídia pa
 
 O motor grava os dados de torrents em `WEB_DATA_DIR/downloads`. No Linux, o diretório padrão é `~/.local/share/popcorntime-web/downloads`, salvo configuração de `XDG_DATA_HOME`. Os arquivos parciais permanecem no disco após fechar o player. Verifique o espaço disponível e remova-os manualmente quando não forem mais necessários. Vídeos com codecs incompatíveis podem exigir a escolha de outra fonte.
 
-Na reprodução por torrent, o player aguarda um prefixo de peças verificadas antes de conectar o vídeo. A reserva inicial mira 2 MiB e usa no máximo oito peças. O motor também prioriza as peças finais para leitura de índices MP4 e mantém uma janela próxima à posição de reprodução ou busca. O indicador no player acompanha o pré-carregamento. O servidor interrompe a sessão se o espaço livre atingir a reserva de 256 MiB.
+Na reprodução por torrent, a tela de preparação mostra a busca de metadados e o carregamento do prefixo de peças verificadas. O player é conectado quando esse prefixo está pronto. A reserva inicial mira 2 MiB e usa no máximo oito peças. O motor também prioriza as peças finais para leitura de índices MP4 e mantém uma janela próxima à posição de reprodução ou busca. O servidor interrompe a sessão se o espaço livre atingir a reserva de 256 MiB.
 
-A seleção automática considera o formato, os codecs indicados no nome e a capacidade informada pelo navegador. Se uma fonte falhar ao decodificar antes de começar, o player pode tentar até duas alternativas da mesma resolução. Uma versão escolhida manualmente permanece selecionada.
+A seleção automática considera o formato, os codecs indicados no nome, a capacidade informada pelo navegador e, quando disponíveis, as sementes como desempate dentro da mesma resolução. Se a preparação expirar ou a decodificação falhar antes de começar, podem ser tentadas até duas alternativas da mesma resolução. Uma versão escolhida manualmente permanece selecionada.
+
+Para fontes do catálogo remoto sem trackers, o servidor acrescenta uma lista fixa de trackers UDP públicos validados. O anúncio compartilha o IP do cliente e o identificador do torrent com esses serviços. Defina `WEB_PUBLIC_TRACKERS=off` para desativar esse complemento. Magnets manuais e fontes que já informam trackers não recebem a lista. A lista foi selecionada a partir de [trackerslist](https://ngosang.github.io/trackerslist/).
+
+O serviço web seleciona os endereços de saída IPv4 e IPv6 disponíveis para os sockets do motor. Quando nenhuma rota é detectada, o motor mantém a configuração padrão. A API de sessão informa contagens agregadas de descoberta e transferência quando disponíveis. O progresso exibido na preparação considera somente o prefixo verificado.
 
 ## Acesso pela rede local ou Tailscale
 
@@ -99,3 +103,29 @@ Com Firefox e geckodriver instalados, o teste de navegador inicia uma instância
 ```
 
 O teste opcional de navegação exige Firefox e geckodriver. Depois de gerar a distribuição, execute `python3 scripts/web-browser-smoke.py`. Ele abre o catálogo, seleciona uma fonte sintética e verifica se o navegador carrega o vídeo.
+
+Para testar a transferência entre um tracker e um peer locais, a API real e a reprodução no navegador, execute os comandos abaixo. A fixture usa um vídeo sintético e não altera as regras de rede do servidor de produção.
+
+```bash
+./gradlew :web-server:torrentBrowserFixtureClasspath
+python3 scripts/web-torrent-browser-e2e.py
+```
+
+O teste exige resposta HTTP 206, primeiro quadro e avanço do relógio do vídeo. Para testar a seleção automática em 360p com Ray Gunn, gere também `:web-server:installDist` e execute `python3 scripts/web-torrent-browser-e2e.py --ray-gunn --automatic`. Para testar uma fonte específica, use `--ray-gunn --source-index 1`. O índice `2` seleciona a segunda fonte disponível. O teste público pode falhar se a fonte ou a rede não fornecer dados verificáveis. Nenhum quadro do filme é salvo.
+
+Em Linux, também é possível testar a transferência e reprodução sintéticas com WebKitGTK 4.1. O teste requer GTK 3, PyGObject, GStreamer com VP8 e um servidor gráfico.
+
+```bash
+./gradlew :web-server:torrentBrowserFixtureClasspath
+xvfb-run -a /usr/bin/python3 scripts/web-torrent-webkit-smoke.py
+```
+
+O teste WebKitGTK usa uma janela estreita e um agente de usuário de iPhone. A validação em Safari no dispositivo físico continua necessária.
+
+## Áudio preferido e reprodução automática
+
+Nos detalhes de cada título, **Áudio preferido** permite seguir o navegador ou salvar um idioma neste navegador. Em **Automática**, a seleção considera compatibilidade, disponibilidade e resolução. Para fontes de 720p ou mais, prioriza o idioma preferido, depois inglês e o idioma original quando informado pelo catálogo. Em falhas elegíveis, até três fontes podem ser tentadas na ordem da seleção, inclusive em outra resolução. A escolha manual de versão ou resolução é preservada.
+
+O player tenta iniciar com som e pode iniciar mudo se a política do navegador bloquear áudio. Os controles nativos permitem ativar o som. Um bloqueio total pode exigir uma interação nativa do usuário. Informações de idioma fornecidas apenas por bandeiras são indicadas como possíveis.
+
+Os testes e as limitações estão em [docs/web-autoplay-ranking](../docs/web-autoplay-ranking/README.md).

@@ -1,0 +1,15 @@
+Diagnóstico de metadados e negociação de pares — 2026-12-27
+
+Método
+O catálogo foi consultado pelo mesmo provedor e pela mesma seleção de título e qualidade do teste de navegador. Foram encontradas duas fontes 360p, distintas pela identidade interna do torrent e do arquivo. O diagnóstico abriu duas sessões libtorrent isoladas, em paralelo, com os listeners de saída selecionados pelo motor web e a configuração de pré-metadados então usada. Cada sessão foi observada por até 15 segundos. O probe não registra endereços, hashes, identificadores de fontes nem caminhos de mídia. O código preservado está em scripts/diagnostics/ProbeMetadata.java. Consulte scripts/diagnostics/README.md para compilar ou executar o diagnóstico opcional.
+
+Resultados agregados
+Fonte 1 — metadata=false, maxPeers=3, maxSeeds=0, maxExtensionFlag=0, maxHandshake=3, extIn=0, extOut=0, metadataIn=0, metadataOut=0, metadataFailed=0, disconnects=20, peerErrorCodes={104=5, 110=15}
+Fonte 2 — metadata=false, maxPeers=1, maxSeeds=0, maxExtensionFlag=0, maxHandshake=1, extIn=0, extOut=0, metadataIn=0, metadataOut=0, metadataFailed=0, disconnects=16, peerErrorCodes={104=1, 110=14, 111=1}
+
+Interpretação
+Os máximos são amostras de estado a cada segundo, com máximos calculados separadamente. A flag handshake indica negociação BitTorrent ainda em andamento. A flag de extensão indica suporte genérico a extensões e não comprova suporte a ut_metadata. Os contadores de sessão nativos registram mensagens de handshake estendido e de metadados enviadas e recebidas. Eles são lidos dos últimos alertas de estatísticas disponíveis. Uma fixture local com seeder conhecido confirmou os quatro contadores positivos após a obtenção de metadados e a preparação do buffer, com extIn=2, extOut=2, metadataIn=1 e metadataOut=1.
+
+Os códigos numéricos de erro de rede desta execução correspondem a conexão redefinida (104), timeout (110) e conexão recusada (111). A contagem de erros reúne alertas de erro e de desconexão e pode incluir o mesmo evento em ambos. O total de desconexões conta apenas alertas de desconexão.
+
+As duas fontes apresentaram conexões transitórias e nenhuma troca de extensão ou de metadados nos contadores observados. O intervalo curto e a amostragem não determinam a causa da falta de negociação. Os resultados também não estabelecem a disponibilidade global de sementes. Nenhuma mudança de produção foi feita com base neste probe.

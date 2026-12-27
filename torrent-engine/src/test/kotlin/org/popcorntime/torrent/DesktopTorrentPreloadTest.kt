@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.*
 import org.junit.Test
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentStatus
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
@@ -18,9 +20,11 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.popcorntime.shared.StartupBufferPolicy
 
 private fun loopbackSettings(port: Int = 0) = SettingsPack.defaultSettings().apply {
     setEnableDht(false)
@@ -110,7 +114,12 @@ class DesktopTorrentPreloadTest {
     }
 
     /** A magnet whose sole tracker and seeder are bound to loopback. */
-    private class MagnetFixture(blockAnnounce: Boolean = false) : AutoCloseable {
+    private class MagnetFixture(
+        blockAnnounce: Boolean = false,
+        failAnnounce: Boolean = false,
+        preferRoutedInterfaces: Boolean = false,
+        observer: ((TorrentObservation) -> Unit)? = null,
+    ) : AutoCloseable {
         val root = Files.createTempDirectory("popcorn-magnet-test")
         val data = ByteArray(3 * 1024 * 1024 + 97) { ((it * 17 + 3) % 251).toByte() }
         val announced = CountDownLatch(1)
@@ -128,6 +137,10 @@ class DesktopTorrentPreloadTest {
                 try {
                     announced.countDown()
                     if (!announceGate.await(30, TimeUnit.SECONDS)) return@createContext
+                    if (failAnnounce) {
+                        exchange.sendResponseHeaders(503, -1)
+                        return@createContext
+                    }
                     val peerPort = port
                     val compactPeer = byteArrayOf(127, 0, 0, 1, (peerPort shr 8).toByte(), peerPort.toByte())
                     val response = "d8:intervali2e5:peers6:".toByteArray() + compactPeer + "e".toByteArray()
@@ -168,7 +181,8 @@ class DesktopTorrentPreloadTest {
                 error("O peer local não iniciou")
             }
             val announce = URLEncoder.encode("http://127.0.0.1:${tracker.address.port}/announce", StandardCharsets.UTF_8)
-            engine = DesktopTorrent("magnet:?xt=urn:btih:$hash&tr=$announce", root.resolve("downloads").toFile())
+            engine = DesktopTorrent("magnet:?xt=urn:btih:$hash&tr=$announce", root.resolve("downloads").toFile(),
+                observer = observer, preferRoutedInterfaces = preferRoutedInterfaces)
             startLoopbackSession(engine)
         }
 
@@ -226,10 +240,21 @@ class DesktopTorrentPreloadTest {
     }
 
     @Test(timeout = 75_000) fun magnetDiscoversLocalPeerAndPlaysVerifiedRange() {
-        MagnetFixture().use { fixture ->
+        val events = CopyOnWriteArrayList<TorrentObservation>()
+        // A pre-started loopback fixture must retain its settings even when routing is preferred.
+        MagnetFixture(preferRoutedInterfaces = true, observer = { events.add(it) }).use { fixture ->
             val url = fixture.engine.start()
             assertTrue("O magnet deve consultar o tracker local", fixture.announced.await(2, TimeUnit.SECONDS))
             assertTrue("O prefixo do peer local deve ser verificado", fixture.engine.awaitStartupBuffer(30, TimeUnit.SECONDS))
+            assertEquals(listOf("starting", "metadata", "buffering", "ready"), events.map { it.phase }.distinct())
+            assertEquals(1f, events.last().progress, .001f)
+            assertEquals(1, events.last().discovery.trackersAccepted)
+            assertEquals(false, events.last().discovery.dhtRunning)
+            assertTrue("O tracker deve informar o peer local", (events.last().discovery.trackerPeers ?: 0) > 0)
+            assertTrue("A sessão deve registrar a transferência de dados", (events.last().discovery.payloadBytes ?: 0) > 0)
+            assertTrue((events.last().discovery.seeds ?: -1) >= 0)
+            assertTrue((events.last().discovery.payloadRate ?: -1) >= 0)
+            assertTrue(events.filter { it.phase != "ready" }.all { it.progress in 0f..1f })
             val first = 2_500_000
             val last = first + 65_536
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
@@ -243,16 +268,121 @@ class DesktopTorrentPreloadTest {
         }
     }
 
+    @Test(timeout = 30_000) fun loopbackListenersCanUseEphemeralPorts() {
+        NativeTorrentLibrary.configure()
+        val first = SessionManager()
+        val second = SessionManager()
+        try {
+            first.start(SessionParams(loopbackSettings()))
+            second.start(SessionParams(loopbackSettings()))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while ((!first.swig().is_listening() || !second.swig().is_listening()) && System.nanoTime() < deadline) Thread.sleep(20)
+            val firstPort = first.swig().listen_port()
+            val secondPort = second.swig().listen_port()
+            assertTrue(firstPort > 0)
+            assertTrue(secondPort > 0)
+            assertNotEquals(firstPort, secondPort)
+        } finally {
+            if (first.isRunning) first.stop()
+            if (second.isRunning) second.stop()
+        }
+    }
+
     @Test(timeout = 45_000) fun cancellationInterruptsMagnetMetadataDiscovery() {
-        MagnetFixture(blockAnnounce = true).use { fixture ->
+        val observedTracker = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<TorrentObservation>()
+        MagnetFixture(blockAnnounce = true, observer = {
+            events.add(it)
+            if (it.discovery.trackersAccepted == 1) observedTracker.countDown()
+        }).use { fixture ->
             val worker = Executors.newSingleThreadExecutor()
             try {
                 val start = worker.submit<String> { fixture.engine.start() }
                 assertTrue("O magnet deve consultar o tracker local", fixture.announced.await(15, TimeUnit.SECONDS))
+                assertTrue("A descoberta deve expor o tracker agregado", observedTracker.await(5, TimeUnit.SECONDS))
+                assertEquals("metadata", events.last().phase)
+                assertEquals(0, events.last().discovery.peers)
                 fixture.engine.cancel()
                 val failure = assertThrows(ExecutionException::class.java) { start.get(3, TimeUnit.SECONDS) }
                 assertTrue(failure.cause is java.util.concurrent.CancellationException)
+                assertFalse(events.any { it.phase == "ready" })
             } finally { worker.shutdownNow() }
         }
+    }
+
+    @Test(timeout = 45_000) fun trackerFailureDoesNotAbortOrRestartDiscovery() {
+        val errorSeen = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<TorrentObservation>()
+        MagnetFixture(failAnnounce = true, observer = {
+            events.add(it)
+            if ((it.discovery.trackerErrors ?: 0) > 0) errorSeen.countDown()
+        }).use { fixture ->
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                val start = worker.submit<String> { fixture.engine.start() }
+                assertTrue("O tracker local deve receber a consulta", fixture.announced.await(15, TimeUnit.SECONDS))
+                assertTrue("O erro deve aparecer somente como contagem", errorSeen.await(10, TimeUnit.SECONDS))
+                assertFalse("Um erro isolado não encerra a descoberta", start.isDone)
+                assertEquals("metadata", events.last().phase)
+                assertEquals(1, events.last().discovery.trackersAccepted)
+                assertEquals(0, events.last().discovery.seeds)
+                assertEquals(0L, events.last().discovery.payloadBytes)
+                assertEquals(0, events.last().discovery.payloadRate)
+                fixture.engine.cancel()
+                val failure = assertThrows(ExecutionException::class.java) { start.get(3, TimeUnit.SECONDS) }
+                assertTrue(failure.cause is java.util.concurrent.CancellationException)
+                assertFalse(events.any { it.phase == "ready" })
+            } finally { worker.shutdownNow() }
+        }
+    }
+
+    @Test(timeout = 45_000) fun outOfOrderPiecesDoNotCountAsStartupPrefix() {
+        val root = Files.createTempDirectory("popcorn-out-of-order")
+        val pieceLength = 16_384
+        val data = ByteArray(20 * pieceLength) { ((it * 13 + 19) % 251).toByte() }
+        val digest = MessageDigest.getInstance("SHA-1")
+        val hashes = (data.indices step pieceLength).flatMap { offset ->
+            digest.update(data, offset, pieceLength)
+            digest.digest().asIterable()
+        }.toByteArray()
+        val metadata = ("d4:infod6:lengthi${data.size}e4:name11:fixture.mp4" +
+            "12:piece lengthi${pieceLength}e6:pieces${hashes.size}:").toByteArray() + hashes + "ee".toByteArray()
+        val torrent = root.resolve("fixture.torrent")
+        Files.write(torrent, metadata)
+        try {
+            DesktopTorrent(torrent.toUri().toString(), root.resolve("downloads").toFile(), localOnly = true).use { engine ->
+                val url = engine.start()
+                val field = DesktopTorrent::class.java.getDeclaredField("handle").apply { isAccessible = true }
+                val handle = field.get(engine) as TorrentHandle
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (handle.status().state() != TorrentStatus.State.DOWNLOADING && System.nanoTime() < deadline) Thread.sleep(20)
+                assertEquals(TorrentStatus.State.DOWNLOADING, handle.status().state())
+                fun addPiece(piece: Int) = handle.addPiece(piece, data.copyOfRange(piece * pieceLength, (piece + 1) * pieceLength))
+                fun awaitPiece(piece: Int) {
+                    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                    while (!handle.havePiece(piece) && System.nanoTime() < end) Thread.sleep(20)
+                    assertTrue("A peça $piece deve estar verificada", handle.havePiece(piece))
+                }
+                addPiece(19)
+                addPiece(18)
+                awaitPiece(19)
+                awaitPiece(18)
+                assertFalse(engine.awaitStartupBuffer(200, TimeUnit.MILLISECONDS))
+                assertEquals(0f, engine.startupBufferProgress(), .001f)
+                val count = StartupBufferPolicy.pieceCount(null, data.size.toLong(), pieceLength, 0)
+                for (piece in (count - 1) downTo 0) addPiece(piece)
+                assertTrue(engine.awaitStartupBuffer(15, TimeUnit.SECONDS))
+                assertEquals(1f, engine.startupBufferProgress(), .001f)
+                val connection = URI(url).toURL().openConnection() as HttpURLConnection
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 10_000
+                val first = 19 * pieceLength + 3
+                connection.setRequestProperty("Range", "bytes=$first-${first + 100}")
+                try {
+                    assertEquals(206, connection.responseCode)
+                    assertArrayEquals(data.copyOfRange(first, first + 101), connection.inputStream.use { it.readBytes() })
+                } finally { connection.disconnect() }
+            }
+        } finally { root.toFile().deleteRecursively() }
     }
 }

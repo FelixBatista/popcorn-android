@@ -60,7 +60,7 @@
     "movie:tt90000001": {
       "streams": [
         { "title": "Vídeo local de teste 1080p MP4 H.264", "fixtureFile": "video.mp4" },
-        { "title": "Versão alternativa local 1080p MP4 H.264", "fixtureFile": "video.mp4" },
+        { "title": "Versão alternativa local 1080p MP4 H.264", "fixtureFile": "video-alternativo.mp4" },
         { "title": "Torrent sintético local 720p", "fixtureTorrent": "video.torrent" }
       ]
     },

@@ -45,3 +45,16 @@ tasks.named('startScripts') {
         script.write(original.replace(marker, signalChaining.getText('UTF-8') + '\n' + marker), 'UTF-8')
     }
 }
+
+// Used only by the optional browser-to-native-torrent integration test.
+tasks.register('torrentBrowserFixtureClasspath') {
+    dependsOn tasks.named('testClasses')
+    def target = layout.buildDirectory.file('torrent-browser-test-classpath.txt')
+    inputs.property('runtimeClasspath', providers.provider { sourceSets.test.runtimeClasspath.asPath })
+    outputs.file(target)
+    doLast {
+        def file = target.get().asFile
+        file.parentFile.mkdirs()
+        file.text = sourceSets.test.runtimeClasspath.asPath
+    }
+}

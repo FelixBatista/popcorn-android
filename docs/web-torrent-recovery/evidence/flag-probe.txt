@@ -1,0 +1,7 @@
+Comparação controlada das flags de preparação
+
+Um seeder e um cliente libtorrent4j 2.1.0-39 usaram um torrent sintético de 1 MiB, um tracker e um proxy TCP locais. DHT, descoberta local, UPnP e uTP ficaram desativados. A criptografia de transporte foi desativada apenas nessa captura local.
+
+Após obter os metadados, a seleção do arquivo foi atrasada artificialmente por dois segundos. Com UPLOAD_MODE, a seleção seguida da remoção da flag transferiu payload. Com DEFAULT_DONT_DOWNLOAD, o cliente entrou em FINISHED antes da seleção e não recebeu payload nas janelas observadas de 3 e 8 segundos. Remover também DEFAULT_DONT_DOWNLOAD após selecionar o arquivo não mudou esse resultado na repetição observada.
+
+A captura não mostrou uma mensagem upload_only=1 nas duas variantes. O teste não comprova que a flag causou os timeouts públicos, nem reproduz exatamente a seleção imediata em produção. A implementação existente foi mantida.

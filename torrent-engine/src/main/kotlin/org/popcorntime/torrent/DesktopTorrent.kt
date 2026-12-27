@@ -9,8 +9,11 @@ import org.libtorrent4j.swig.add_torrent_params
 import org.libtorrent4j.swig.error_code
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
+import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.swig.settings_pack.bool_types
 import org.popcorntime.shared.HttpByteRange
 import org.popcorntime.shared.TorrentFiles
 import java.io.File
@@ -26,6 +29,7 @@ class DesktopTorrent(
     private val source: String,
     private val directory: File,
     private val requestedIndex: Int? = null,
+    private val localOnly: Boolean = false,
 ) : AutoCloseable {
     private val closed = AtomicBoolean(false)
     private val session = run { NativeTorrentLibrary.configure(); SessionManager() }
@@ -41,7 +45,27 @@ class DesktopTorrent(
     fun start(): String {
         check(!closed.get())
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create download directory" }
-        session.start()
+        if (localOnly) {
+            require(source.startsWith("file:")) { "Local-only torrents require a local file" }
+            val settings = SettingsPack.defaultSettings()
+            settings.setEnableDht(false)
+            settings.setEnableLsd(false)
+            settings.setDhtBootstrapNodes("")
+            settings.listenInterfaces("")
+            listOf(
+                bool_types.enable_upnp,
+                bool_types.enable_natpmp,
+                bool_types.enable_ip_notifier,
+                bool_types.enable_outgoing_tcp,
+                bool_types.enable_incoming_tcp,
+                bool_types.enable_outgoing_utp,
+                bool_types.enable_incoming_utp,
+            ).forEach { settings.setBoolean(it.swigValue(), false) }
+            settings.setBoolean(bool_types.ban_web_seeds.swigValue(), true)
+            session.start(SessionParams(settings))
+        } else {
+            session.start()
+        }
         val metadata: ByteArray? = when {
             source.startsWith("magnet:") -> session.fetchMagnet(source, 30, directory)
             source.startsWith("file:") -> java.net.URI(source).toURL().openStream().use { it.readNBytes(32 * 1024 * 1024 + 1) }
@@ -76,6 +100,13 @@ class DesktopTorrent(
         params.filePriorities(priorities)
         params.setSavePath(root.absolutePath)
         params.flags = params.flags.or_(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        if (localOnly) {
+            params.trackers = emptyList()
+            params.urlSeeds = emptyList()
+            params.setDhtNodes(emptyList())
+            params.flags = params.flags.or_(TorrentFlags.DISABLE_DHT)
+                .or_(TorrentFlags.DISABLE_LSD).or_(TorrentFlags.DISABLE_PEX)
+        }
         session.swig().async_add_torrent(params.swig())
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         var current = session.find(torrent.infoHash())

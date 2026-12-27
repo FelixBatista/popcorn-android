@@ -17,6 +17,25 @@ O Plano 1 aprimora a reprodução, o streaming por torrent e a medição de dese
 | `stream-torrent`, `stream-server` | Transferência e servidor HTTP locais no Android. |
 | `torrent-engine` | Transferência e servidor HTTP de intervalos no desktop. |
 | `desktop` | Interface Compose Desktop, catálogo, reprodução VLC e fila de downloads. |
+| `web/server`, `web/client` | Servidor local JVM e interface para navegadores. |
+
+## Navegador
+
+Com o JDK e o Android SDK configurados conforme a seção Ambiente, gere a distribuição e inicie o servidor local.
+
+```bash
+./gradlew :web-server:installDist
+./scripts/web-service.sh start
+```
+
+Abra `http://127.0.0.1:8787` no servidor ou use o endereço IP do servidor na rede local, com a porta `8787`. O serviço não possui autenticação e deve ficar restrito a uma rede confiável. Para limitar o acesso à própria máquina, inicie com `WEB_HOST=127.0.0.1 ./scripts/web-service.sh start`. A porta pode ser alterada com `WEB_PORT`.
+
+```bash
+./scripts/web-service.sh status
+./scripts/web-service.sh stop
+```
+
+Consulte [web/README.md](web/README.md) para detalhes de configuração e testes. A reprodução depende dos formatos e codecs aceitos pelo navegador.
 
 ## Ambiente
 

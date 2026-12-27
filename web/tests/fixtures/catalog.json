@@ -1,0 +1,72 @@
+{
+  "catalog": {
+    "movie": {
+      "metas": [
+        {
+          "id": "tt90000001",
+          "type": "movie",
+          "name": "Filme de Teste",
+          "description": "Vídeo sintético para validar a reprodução local.",
+          "background": "/assets/feature-art.svg",
+          "genres": ["Drama", "Aventura"],
+          "runtime": 94,
+          "year": "2024"
+        }
+      ]
+    },
+    "series": {
+      "metas": [
+        {
+          "id": "tt90000002",
+          "type": "series",
+          "name": "Série de Teste",
+          "description": "Série sintética para validar episódios.",
+          "year": "2025"
+        }
+      ]
+    }
+  },
+  "details": {
+    "movie:tt90000001": {
+      "meta": {
+        "id": "tt90000001",
+        "type": "movie",
+        "name": "Filme de Teste",
+        "description": "Vídeo sintético para validar a reprodução local.",
+        "background": "/assets/feature-art.svg",
+        "genres": ["Drama", "Aventura"],
+        "runtime": "1h 34min",
+        "year": "2024"
+      }
+    },
+    "series:tt90000002": {
+      "meta": {
+        "id": "tt90000002",
+        "type": "series",
+        "name": "Série de Teste",
+        "year": "2025",
+        "videos": [
+          {
+            "id": "tt90000002:1:1",
+            "season": 1,
+            "episode": 1,
+            "title": "Primeiro episódio"
+          }
+        ]
+      }
+    }
+  },
+  "streams": {
+    "movie:tt90000001": {
+      "streams": [
+        { "title": "Vídeo local de teste 1080p MP4 H.264", "fixtureFile": "video.mp4" },
+        { "title": "Torrent sintético local 720p", "fixtureTorrent": "video.torrent" }
+      ]
+    },
+    "series:tt90000002:1:1": {
+      "streams": [
+        { "title": "Episódio local de teste", "fixtureFile": "video.mp4" }
+      ]
+    }
+  }
+}

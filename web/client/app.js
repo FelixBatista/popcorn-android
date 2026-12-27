@@ -105,6 +105,7 @@ let previousSearchView = 'explorar';
 let connectionState = null;
 let adaptiveMonitor = null;
 let adaptiveHomeDecision = null;
+let adaptiveHomeFailed = false;
 let adaptiveHomeKey = '';
 let adaptiveHomeGeneration = 0;
 let adaptiveDetailRefresh = null;
@@ -120,6 +121,29 @@ function validHeight(value) {
   return adaptiveHeights.includes(n) ? n : null;
 }
 function defaultHeight() { return validHeight(preferences.defaultHeight); }
+function automaticProfileLabel() {
+  const ceiling = adaptiveHomeDecision && validHeight(adaptiveHomeDecision.ceiling);
+  if (ceiling) return 'Automático · ' + heightLabel(ceiling);
+  if (adaptiveHomeDecision) return 'Automático · sem resolução compatível';
+  return adaptiveHomeFailed ? 'Automático · estimativa indisponível' : 'Automático · avaliando';
+}
+function paintProfileLabels() {
+  const setting = $('#settings-default-height');
+  if (setting) setting.textContent = defaultHeight()
+    ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : automaticProfileLabel();
+  const options = document.querySelectorAll('#adaptive-dialog [data-profile-height]');
+  const ceiling = adaptiveHomeDecision && validHeight(adaptiveHomeDecision.ceiling);
+  options.forEach(option => {
+    const height = validHeight(option.dataset.profileHeight);
+    if (!height) {
+      const label = option.querySelector('span');
+      if (label) label.textContent = automaticProfileLabel();
+    } else {
+      const warning = option.querySelector('.adaptive-warning');
+      if (warning) warning.hidden = !ceiling || height <= ceiling;
+    }
+  });
+}
 function adaptiveProfile(originalLanguage = '', overrideHeight = null) {
   return adaptiveMonitor ? adaptiveMonitor.profile(preferredAudioValue(), originalLanguage, overrideHeight) : {
     screenHeight: null, bandwidthKbps: null, ramMb: null, freeBytes: null, supportedCodecs: null,
@@ -236,8 +260,7 @@ function saveDefaultHeight(height) {
   preferences = { ...preferences, defaultHeight: height || null };
   writeStore('preferences', preferences);
   if (adaptiveMonitor) paintAdaptive(adaptiveMonitor.snapshot());
-  const label = $('#settings-default-height');
-  if (label) label.textContent = defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : 'Resolução automática';
+  paintProfileLabels();
 }
 function openProfileSelector(opener) {
   const ceiling = adaptiveHomeDecision && validHeight(adaptiveHomeDecision.ceiling);
@@ -247,14 +270,19 @@ function openProfileSelector(opener) {
     const list = el('div', 'adaptive-choices');
     const options = [null, ...adaptiveHeights];
     for (const height of options) {
-      const label = height ? heightLabel(height) : 'Automático';
+      const label = height ? heightLabel(height) : automaticProfileLabel();
       const option = button(label, null, 'option adaptive-choice', 'profile-height', () => {
         saveDefaultHeight(height);
         closeAdaptiveDialog();
         notify(height ? 'Resolução padrão alterada.' : 'Resolução automática ativada.');
       });
+      option.dataset.profileHeight = String(height || 0);
       option.setAttribute('aria-pressed', String(defaultHeight() === height));
-      if (height && ceiling && height > ceiling) option.append(el('small', 'adaptive-warning', 'Acima da recomendação'));
+      if (height) {
+        const warning = el('small', 'adaptive-warning', 'Acima da recomendação');
+        warning.hidden = !ceiling || height <= ceiling;
+        option.append(warning);
+      }
       list.append(option);
     }
     body.append(list);
@@ -293,11 +321,15 @@ function paintAdaptive(state) {
     adaptiveDecision([], '', null).then(decision => {
       if (generation !== adaptiveHomeGeneration) return;
       adaptiveHomeDecision = decision;
+      adaptiveHomeFailed = false;
+      paintProfileLabels();
       const ceiling = validHeight(decision.ceiling);
       $('#adaptive-ceiling').textContent = ceiling ? 'Até ' + heightLabel(ceiling) : 'Estimativa indisponível';
     }).catch(() => {
       if (generation !== adaptiveHomeGeneration) return;
       adaptiveHomeDecision = null;
+      adaptiveHomeFailed = true;
+      paintProfileLabels();
       $('#adaptive-ceiling').textContent = 'Até 720p · provisório';
       // Permit a later measurement or explicit retry to refresh the decision.
       adaptiveHomeKey = '';
@@ -310,7 +342,7 @@ function renderPlaybackSettings() {
   const section = el('section', 'playback-settings');
   section.append(el('h2', '', 'Reprodução'));
   const profile = button('Alterar resolução padrão', 'settings', 'btn btn-secondary', 'change-profile', () => openProfileSelector(profile));
-  const defaultLabel = el('p', 'help-text', defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : 'Resolução automática');
+  const defaultLabel = el('p', 'help-text', defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : automaticProfileLabel());
   defaultLabel.id = 'settings-default-height';
   section.append(defaultLabel, profile);
   const audioLabel = el('label', 'settings-audio');

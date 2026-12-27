@@ -53,7 +53,15 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
         addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
         val host = activity ?: return
         val qualities = DefaultQuality.prioritize(host, TVStreamPicker.DEFAULT_QUALITIES) { it }
-        addAction(WatchAction(100L, getString(butter.droid.base.R.string.adaptive_automatic), "__auto__"))
+        val cached = movie.torrents.orEmpty().flatMap { (language, qualities) ->
+            qualities.map { (quality, torrent) -> (if (language == "und") quality else "$language · $quality") to torrent }
+        }
+        val best = butter.droid.base.utils.StreamRecommendations.recommended(host, cached, { it.second }, { it.first }, movie.originalLanguage)
+        val height = best?.let { butter.droid.base.providers.media.StreamOptions.resolution(it.first) ?: it.second.quality }
+        val autoLabel = if (height != null) getString(butter.droid.base.R.string.adaptive_quality,
+            when (height) { "1440p" -> "2K"; "2160p" -> "4K"; "4320p" -> "8K"; else -> height })
+            else butter.droid.base.utils.StreamRecommendations.automaticLabel(host)
+        addAction(WatchAction(100L, autoLabel, "__auto__"))
         qualities.forEachIndexed { index, quality ->
             val label = TVStreamPicker.qualityLabel(host, quality)
             addAction(WatchAction(index.toLong(), getString(R.string.tv_stream_watch_quality, label), quality))

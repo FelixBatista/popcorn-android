@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="adaptive_panel_resolution">Resolution</string>
     <string name="adaptive_panel_title">Your cinema, at the pace of your connection</string>
     <string name="adaptive_panel_network">Connection</string>
     <string name="adaptive_panel_device">Device</string>

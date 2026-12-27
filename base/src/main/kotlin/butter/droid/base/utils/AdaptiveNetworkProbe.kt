@@ -19,7 +19,8 @@ object AdaptiveNetworkProbe {
     @Volatile private var sample: Sample? = null
     @Volatile private var running = false
     private var lastAttemptNetwork: Any? = null
-    private var lastAttemptAt = 0L
+    private var retryAfter = 0L
+    private var consecutiveFailures = 0
     private fun now() = android.os.SystemClock.elapsedRealtime()
 
     private fun network(context: Context): Any? {
@@ -47,9 +48,9 @@ object AdaptiveNetworkProbe {
         if (!PrefUtils.get(app, Prefs.ADAPTIVE_TEST_ENABLED, true) || running) return
         val current = runCatching { network(app) }.getOrNull() ?: return
         if (!force && bandwidth(app) != null) return
-        if (!force && current == lastAttemptNetwork && now() - lastAttemptAt < 60_000) return
+        if (!force && current == lastAttemptNetwork && now() < retryAfter) return
+        if (current != lastAttemptNetwork) consecutiveFailures = 0
         lastAttemptNetwork = current
-        lastAttemptAt = now()
         running = true
         Thread({
             val rates = mutableListOf<Long>()
@@ -82,12 +83,19 @@ object AdaptiveNetworkProbe {
                 // Keep a previous compatible sample when the endpoint is unavailable.
             } finally {
                 val sorted = rates.sorted()
-                if (sorted.size >= 2 && runCatching { network(app) }.getOrNull() == current) {
+                val measured = sorted.size >= 2 && runCatching { network(app) }.getOrNull() == current
+                if (measured) {
                     val middle = sorted.size / 2
                     val median = if (sorted.size % 2 == 0) (sorted[middle - 1] + sorted[middle]) / 2 else sorted[middle]
                     if (median > 0) sample = Sample(current, median, now(), rates.toList())
                 }
-                running = false
+                synchronized(this) {
+                    // Retry briefly when the network is still coming online, then back off.
+                    consecutiveFailures = if (measured) 0 else (consecutiveFailures + 1).coerceAtMost(5)
+                    val delay = if (measured) 60_000L else minOf(60_000L, 5_000L shl (consecutiveFailures - 1))
+                    retryAfter = now() + delay
+                    running = false
+                }
             }
         }, "adaptive-network-probe").apply { isDaemon = true }.start()
     }

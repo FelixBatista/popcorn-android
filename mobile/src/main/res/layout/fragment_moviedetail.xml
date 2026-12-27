@@ -73,7 +73,7 @@
             android:layout_height="56dp"
             android:visibility="gone"
             app:optionIcon="@drawable/ic_action_quality"
-            app:optionText="@string/quality" />
+            app:optionText="@string/adaptive_panel_resolution" />
 
         <LinearLayout
             android:id="@+id/stream_picker"

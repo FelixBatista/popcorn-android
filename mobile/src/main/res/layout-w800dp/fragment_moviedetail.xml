@@ -191,7 +191,7 @@
                 android:layout_below="@id/option_div_1"
                 android:visibility="gone"
                 app:optionIcon="@drawable/ic_action_quality"
-                app:optionText="@string/quality"
+                app:optionText="@string/adaptive_panel_resolution"
                 />
 
             <LinearLayout

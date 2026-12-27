@@ -60,6 +60,7 @@ test('automatic fallbacks follow the ranking while manual resolution stays fixed
   assert.equal(ids(api.playbackChoices(streams, '1080')), 'a,c,d');
   assert.equal(ids(api.playbackChoices(streams, '720')), 'b');
   assert.equal(ids(api.playbackChoices(streams)), 'a,b,c');
+  assert.equal(ids(api.playbackChoices([streams[2], streams[1], streams[0]])), 'c,b,a');
   assert.equal(ids(api.playbackChoices([streams[5], { id: 'g' }])), '');
   assert.equal(api.playbackChoices(streams, '2160').length, 0);
   assert.equal(ids(api.playbackChoices([{ id: 'a', label: '720p', seeds: 20 }, { id: 'a', label: '720p', seeds: 20 },
@@ -79,14 +80,14 @@ test('all versions sort by seed count globally, with language used only to break
   ];
   assert.equal(ids(api.rankVersionSources(options, 'fr')),
     'high-pt,high-en,medium,other,ten,low-pt,zero,unknown');
-  assert.equal(ids(api.playbackChoices(options)), 'high-en,high-pt,medium');
+  assert.equal(ids(api.playbackChoices(options)), 'high-en,medium,high-pt');
   assert.equal(ids(api.playbackChoices(options, '1080')), 'medium,other');
   assert.match(api.streamDescription(options[0]), /^2 seeders · fora da seleção automática/);
   assert.match(api.streamDescription(options[1]), /^Seeders desconhecidos · fora da seleção automática/);
 });
 
 function detailsHarness(preferredQuality = '', decide = null) {
-  const calls = [], writes = [], plays = [], decisions = [];
+  const calls = [], writes = [], plays = [], decisions = [], warnings = [];
   function deferred() {
     let resolve;
     const promise = new Promise(done => { resolve = done; });
@@ -94,11 +95,15 @@ function detailsHarness(preferredQuality = '', decide = null) {
   }
   const details = deferred(), streams = deferred();
   class Element {
-    constructor(tag = '') { this.tag = tag; this.children = []; this.events = {}; this.dataset = {}; this.value = ''; }
+    constructor(tag = '') {
+      this.tag = tag; this.children = []; this.events = {}; this.dataset = {}; this.value = '';
+      this.classes = new Set(); this.attributes = {};
+      this.classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
+    }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; if (this.tag === 'select') this.value = children[0]?.value || ''; }
     add(child) { this.children.push(child); }
-    setAttribute() {}
+    setAttribute(name, value) { this.attributes[name] = value; }
     addEventListener(name, fn) { this.events[name] = fn; }
     removeEventListener(name) { delete this.events[name]; }
     emit(name) { this.events[name]?.(); }
@@ -138,16 +143,18 @@ function detailsHarness(preferredQuality = '', decide = null) {
     adaptiveDecision: async (streams, original, height, signal) => {
       decisions.push({ streams, original, height, signal });
       if (decide) return decide(streams, original, height, signal);
-      const matching = streams.filter(s => !height || Number(api.streamQuality(s)) === height);
-      const ordered = matching.slice().sort((a, b) => {
+      const compatible = streams.filter(s => !height || Number(api.streamQuality(s)) === height);
+      const ordered = compatible.filter(s => api.seedCount(s) >= 20).sort((a, b) => {
         const lang = s => s.audioLanguages?.includes(context.testPreferred || original) ? 0 : 1;
-        return lang(a) - lang(b) || Number(api.streamQuality(b)) - Number(api.streamQuality(a));
+        return Number(api.streamQuality(b)) - Number(api.streamQuality(a)) || lang(a) - lang(b) || api.seedCount(b) - api.seedCount(a);
       });
-      return { ceiling: 1080, height: Number(api.streamQuality(ordered[0] || {})) || null,
-        sourceId: ordered[0]?.id || null, orderedIds: ordered.map(s => s.id), confidence: 'high' };
+      return { ceiling: 1080, warningCeiling: 1080, height: Number(api.streamQuality(ordered[0] || {})) || null,
+        sourceId: ordered[0]?.id || null, orderedIds: ordered.map(s => s.id),
+        compatibleIds: compatible.map(s => s.id), confidence: 'high' };
     },
     adaptiveProfile: (original, height) => ({ original, height, preferred: context.testPreferred }),
     openExplanation() {},
+    openResolutionWarning: (...args) => warnings.push(args),
     playbackFailure: code => Object.assign(Error(code), { code }),
     capture: (title, episode, options) => plays.push({ title, episode, options })
   };
@@ -174,7 +181,7 @@ function detailsHarness(preferredQuality = '', decide = null) {
     }
   }
   open({ id: 'm', type: 'movie', title: 'Movie' }, null, false, preferredQuality);
-  return { details, streams, calls, writes, plays, buttons, decisions, root, context, find: id => find(root, id) };
+  return { details, streams, calls, writes, plays, buttons, decisions, warnings, root, context, find: id => find(root, id) };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const sample = [stream('de', 1080, ['de']), stream('fr', 720, ['fr'])];
@@ -186,7 +193,7 @@ test('early and late playback share the same ranking and original-language reque
   const pending = early.plays[0].options.resolveSource(new AbortController().signal);
   early.streams.resolve({ streams: sample });
   early.details.resolve({ title: fullTitle });
-  assert.equal(ids(await pending), 'fr,de');
+  assert.equal(ids(await pending), 'de,fr');
   assert.equal(early.calls.filter(c => c.url.startsWith('/api/details')).length, 1);
 
   const late = detailsHarness();
@@ -194,7 +201,7 @@ test('early and late playback share the same ranking and original-language reque
   late.details.resolve({ title: fullTitle });
   await flush();
   late.buttons.find(b => b.dataset.action === 'play').emit('click');
-  assert.equal(ids(await late.plays[0].options.resolveSource(new AbortController().signal)), 'fr,de');
+  assert.equal(ids(await late.plays[0].options.resolveSource(new AbortController().signal)), 'de,fr');
 });
 
 test('audio preference reranks options while preserving a manual resolution and manual source', async () => {
@@ -267,7 +274,8 @@ test('the full versions list is seed-sorted even after a manual resolution or a 
 
 test('automatic rejects low or unknown counts even if returned by the server, but an explicit version may be opened', async () => {
   const decide = async streams => ({
-    ceiling: 1080, height: null, sourceId: null, orderedIds: streams.map(s => s.id), confidence: 'unknown'
+    ceiling: 1080, warningCeiling: 1080, height: null, sourceId: null,
+    orderedIds: streams.map(s => s.id), compatibleIds: streams.map(s => s.id), confidence: 'unknown'
   });
   const streams = [stream('low', 720, [], { seeds: 2 }), stream('unknown', 1080, [], { seeds: null })];
   const h = detailsHarness('', decide);
@@ -284,4 +292,45 @@ test('automatic rejects low or unknown counts even if returned by the server, bu
   versions.open = true; versions.emit('toggle');
   manual.buttons.find(b => b.dataset.sourceId === 'low').emit('click');
   assert.equal(ids(await manual.plays[0].options.resolveSource(new AbortController().signal)), 'low');
+});
+
+test('only a manual selection above a known limit shows the warning icon', async () => {
+  const decide = async streams => ({
+    ceiling: 720, warningCeiling: 1080, height: 720, sourceId: streams[0].id,
+    orderedIds: streams.map(s => s.id), compatibleIds: streams.map(s => s.id)
+  });
+  const h = detailsHarness('', decide);
+  h.streams.resolve({ streams: [stream('720', 720), stream('1080', 1080), stream('4k', 2160)] });
+  h.details.resolve({ title: fullTitle });
+  await flush();
+  const info = h.buttons.find(b => b.dataset.action === 'resolution-info');
+  const quality = h.find('quality-select');
+  assert.equal(info.classes.has('warning'), false);
+  quality.value = '1080'; quality.emit('change');
+  await flush();
+  assert.equal(info.classes.has('warning'), false);
+  quality.value = '2160'; quality.emit('change');
+  await flush();
+  assert.equal(info.classes.has('warning'), true);
+  assert.equal(info.attributes['aria-label'], 'Aviso sobre a resolução escolhida');
+  info.emit('click');
+  assert.equal(h.warnings[0][0], 2160);
+  assert.equal(h.warnings[0][1], 1080);
+  quality.value = ''; quality.emit('change');
+  await flush();
+  assert.equal(info.classes.has('warning'), false);
+});
+
+test('a known zero ceiling warns on a manual choice', async () => {
+  const h = detailsHarness('1080', async streams => ({
+    ceiling: 0, warningCeiling: 0, height: null, sourceId: null,
+    orderedIds: [], compatibleIds: streams.map(s => s.id)
+  }));
+  h.streams.resolve({ streams: [stream('1080', 1080)] });
+  h.details.resolve({ title: fullTitle });
+  await flush();
+  const info = h.buttons.find(b => b.dataset.action === 'resolution-info');
+  assert.equal(info.classes.has('warning'), true);
+  info.emit('click');
+  assert.equal(h.warnings[0][1], 0);
 });

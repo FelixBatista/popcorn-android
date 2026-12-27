@@ -171,6 +171,22 @@ class ProvidersTest {
         assertEquals(prepared.map { it.first.seeds }, prepareSources(input.reversed()).map { it.first.seeds })
     }
 
+    @Test fun responseLimitRetainsOtherResolutionsAndDeclaredAudio() {
+        val common = (1..2100).map { index ->
+            val hash = index.toString(16).padStart(40, '0')
+            PlayableSource("1080p", magnet = "magnet:?xt=urn:btih:$hash", seeds = index,
+                audioLanguages = setOf("en"), audioEvidence = "structured")
+        }
+        val preferred = PlayableSource("1080p", magnet = "magnet:?xt=urn:btih:${"a".repeat(40)}",
+            seeds = 20, audioLanguages = setOf("pt-BR"), audioEvidence = "structured")
+        val lower = PlayableSource("720p", magnet = "magnet:?xt=urn:btih:${"b".repeat(40)}", seeds = 20)
+        val selected = prepareSources(common + listOf(preferred, lower)).map { it.first }
+        assertEquals(1024, selected.size)
+        assertTrue(preferred in selected)
+        assertTrue(lower in selected)
+        assertEquals(selected, prepareSources((common + listOf(preferred, lower)).reversed()).map { it.first })
+    }
+
     @Test fun dnsBudgetIsSharedAcrossSourcesInAResponse() {
         val calls = mutableListOf<String>()
         val normalizer = TrackerNormalizer(resolver = { host ->

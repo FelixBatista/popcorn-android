@@ -124,7 +124,9 @@ O teste WebKitGTK usa uma janela estreita e um agente de usuário de iPhone. A v
 
 ## Áudio preferido e reprodução automática
 
-Nos detalhes de cada título, **Áudio preferido** permite seguir o navegador ou salvar um idioma neste navegador. Em **Automática**, o número de seeders vem primeiro entre as fontes compatíveis. O idioma preferido é usado em caso de empate. Em falhas elegíveis, até três fontes podem ser tentadas em ordem de seeders, inclusive em outra resolução. A escolha manual de versão ou resolução é preservada. Fontes com menos de 20 seeders ou contagem desconhecida não são tentadas automaticamente.
+Nos detalhes de cada título, **Áudio preferido** permite seguir o navegador ou salvar um idioma neste navegador. Em **Automática**, o app procura a maior resolução viável para o aparelho e a conexão. Nessa resolução, prioriza o áudio preferido anunciado e escolhe a versão com mais seeders. Sem áudio preferido disponível, escolhe a versão mais disponível na mesma resolução. Ao descer de resolução, procura novamente o idioma preferido. Fontes com menos de 20 seeders ou contagem desconhecida ficam disponíveis para escolha explícita.
+
+Até três fontes elegíveis podem ser tentadas durante a preparação. Uma resolução manual fixa as tentativas naquela resolução. A escolha explícita de versão mantém apenas aquela fonte. Quando a resolução escolhida manualmente supera um limite conhecido, o seletor mostra um triângulo amarelo que abre a explicação ao ser pressionado. A ausência de medição de rede, por si só, não gera o aviso.
 
 O player tenta iniciar com som e pode iniciar mudo se a política do navegador bloquear áudio. Os controles nativos permitem ativar o som. Um bloqueio total pode exigir uma interação nativa do usuário. Informações de idioma fornecidas apenas por bandeiras são indicadas como possíveis.
 

@@ -23,6 +23,7 @@ import android.widget.Toast
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.ui.AdaptiveResolutionInfoButton
 import butter.droid.base.utils.StreamRecommendations
 import butter.droid.tv.R
 import okhttp3.Call
@@ -53,6 +54,7 @@ class TVStreamPicker(
     private var popupWidth = 0
     private var popupMaxHeight = 0
     private val buttons = linkedMapOf<String, TextView>()
+    private var infoButton: AdaptiveResolutionInfoButton? = null
     private val qualityBar = LinearLayout(host).apply {
         id = R.id.tv_stream_quality_buttons
         orientation = LinearLayout.HORIZONTAL
@@ -361,22 +363,28 @@ class TVStreamPicker(
             background = focusBackground()
             setOnClickListener { playAutomatic() }
         })
-        if (groups != null) qualityBar.addView(TextView(host).apply {
-            text = "ⓘ"
-            contentDescription = host.getString(butter.droid.base.R.string.adaptive_explanation)
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            isFocusable = true
-            isClickable = true
+        infoButton = if (groups != null) AdaptiveResolutionInfoButton(host).apply {
             background = focusBackground()
-            setOnClickListener {
-                val choices = groups.orEmpty().flatMap { it.choices }
-                val decision = StreamRecommendations.decision(host, choices, { it.torrent }, { it.key }, originalLanguage)
-                AlertDialog.Builder(host).setMessage(decision.reason).setPositiveButton(android.R.string.ok, null).show()
-            }
-        })
+        } else null
+        infoButton?.let { qualityBar.addView(it, LinearLayout.LayoutParams(dp(48), dp(44))) }
         updateSelection()
+    }
+
+    private fun updateInfoButton() {
+        val height = selected?.takeUnless { it == ALL }?.let(StreamOptions::resolution)
+            ?.removeSuffix("p")?.toIntOrNull()
+        val info = infoButton ?: return
+        info.bind(height, StreamRecommendations.profile(host, originalLanguage)) {
+            val choices = groups.orEmpty().flatMap { it.choices }
+            StreamRecommendations.decision(host, choices, { it.torrent }, { it.key }, originalLanguage).reason
+        }
+        val selectedButton = selected?.let { buttons[it] } ?: return
+        val position = qualityBar.indexOfChild(selectedButton)
+        if (position >= 0 && qualityBar.indexOfChild(info) != position + 1) {
+            qualityBar.removeView(info)
+            qualityBar.addView(info, qualityBar.indexOfChild(selectedButton) + 1,
+                LinearLayout.LayoutParams(dp(48), dp(44)))
+        }
     }
 
     private fun updateSelection() {
@@ -389,6 +397,7 @@ class TVStreamPicker(
                 if (expanded) R.string.tv_stream_expanded else R.string.tv_stream_collapsed
             )}"
         }
+        updateInfoButton()
     }
 
     private fun render() {

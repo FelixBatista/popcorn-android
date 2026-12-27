@@ -275,6 +275,7 @@ html:has(.title-page[open]) { overflow: hidden; }
 }
 .quality-control select:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
 .synopsis, .versions, .watch-feedback { margin-top: 26px; }
+.watch-feedback:empty { display: none; }
 .synopsis h3 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
 .synopsis p { margin: 9px 0 0; color: #c4cce0; line-height: 1.62; font-size: 16px; }
 .versions { border-top: 1px solid #ffffff24; padding-top: 4px; }
@@ -427,8 +428,6 @@ html:has(.title-page[open]) { overflow: hidden; }
 .adaptive-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .adaptive-choice { min-height: 48px; flex-wrap: wrap; }
 .adaptive-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
-.adaptive-warning { color: #ffd28b; font-size: 13px; line-height: 1.45; }
-.adaptive-choice .adaptive-warning { display: block; width: 100%; }
 .adaptive-fallback {
   position: fixed; inset: 0; z-index: 1100; margin: auto;
   box-shadow: 0 0 0 100vmax #060914b8, 0 24px 80px #050711a8;
@@ -443,6 +442,7 @@ html:has(.title-page[open]) { overflow: hidden; }
   display: grid; place-items: center; border-radius: 12px;
 }
 .quality-info:hover { background: #9aafff20; }
+.quality-info.warning { color: #ffd28b; }
 .resolution-summary { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .playback-settings {
   display: grid; justify-items: start; gap: 12px;
@@ -466,7 +466,6 @@ html:has(.title-page[open]) { overflow: hidden; }
   .adaptive-device strong { font-size: 16px; }
   .adaptive-metrics > div { padding: 10px; }
   .adaptive-intro p { margin-bottom: 12px; }
-  .quality-group .quality-control { padding-right: 44px; }
   .title-info .quality-control select { padding-right: 44px; }
 }
 @media (max-width: 360px) {

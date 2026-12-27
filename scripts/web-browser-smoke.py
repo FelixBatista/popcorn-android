@@ -574,8 +574,43 @@ def main():
                 screenshot("alterar")
                 click('#adaptive-dialog [data-action="profile-height"]')
                 wait_until(lambda: execute("return document.activeElement.id === 'adaptive-change'"), "foco no seletor")
+                # Use a known device limit to exercise the warning independently of
+                # the screen size and network exposed by the test browser.
+                execute("""
+                    const original = window.fetch.bind(window);
+                    window.fetch = (...args) => {
+                        if (new URL(args[0], location.href).pathname === '/api/adaptive') {
+                            const body = JSON.parse(args[1].body);
+                            Object.assign(body.profile, { screenHeight: 480, bandwidthKbps: 1000000,
+                                ramMb: 8192, freeBytes: 10737418240, supportedCodecs: null, decodeLimits: null });
+                            args[1] = { ...args[1], body: JSON.stringify(body) };
+                        }
+                        return original(...args);
+                    };
+                    window.restoreAdaptiveLimit = () => { window.fetch = original; };
+                """)
                 click('[data-title-id="tt90000001"]')
                 wait_until(lambda: exists("#detail-dialog .quality-info"), "explicação de resolução")
+                wait_until(lambda: exists('#quality-select option[value="720"]'), "resoluções do filme")
+                if exists('#detail-dialog .quality-info.warning'):
+                    raise AssertionError("O automático exibiu um aviso de resolução.")
+                select_value('#quality-select', '720')
+                wait_until(lambda: exists('#detail-dialog .quality-info.warning'), "aviso da resolução manual")
+                if exists('#detail-dialog [data-selection-risk]'):
+                    raise AssertionError("O aviso apareceu fora do diálogo.")
+                click('#detail-dialog .quality-info')
+                wait_until(lambda: exists('#adaptive-dialog[open]'), "explicação do aviso")
+                warning_copy = execute("return document.querySelector('#adaptive-dialog .adaptive-dialog-copy')?.textContent")
+                if not warning_copy or '480p' not in warning_copy:
+                    raise AssertionError(f"O aviso não explicou o limite estimado: {warning_copy}")
+                click('#adaptive-dialog [data-action="close-explanation"]')
+                wait_until(lambda: execute("return document.activeElement.classList.contains('quality-info')"),
+                           "foco após aviso")
+                select_value('#quality-select', '')
+                wait_until(lambda: not exists('#detail-dialog .quality-info.warning'), "retorno ao automático")
+                execute("window.restoreAdaptiveLimit(); delete window.restoreAdaptiveLimit;")
+                select_value('#quality-select', '360')
+                select_value('#quality-select', '')
                 click("#detail-dialog .quality-info")
                 wait_until(lambda: exists("#adaptive-dialog[open]"), "janela de explicação")
                 wait_until(lambda: execute("""

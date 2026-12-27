@@ -131,7 +131,7 @@ object StreamRecommendations {
         val source = option(torrent, label)
         val height = source.height ?: 360
         return AdaptivePlayback.decide(listOf(source.copy(height = height)),
-            profile(context).copy(overrideHeight = height)).ordered.isNotEmpty()
+            profile(context).copy(overrideHeight = height)).compatible.isNotEmpty()
     }
 
     fun <T> recommended(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String,

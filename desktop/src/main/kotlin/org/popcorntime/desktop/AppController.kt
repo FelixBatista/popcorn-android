@@ -429,8 +429,17 @@ class AppController(private val store: AppStore) {
 
     fun adaptiveCeiling(): Int = AdaptivePlayback.ceiling(adaptiveProfile(null))
 
+    fun adaptiveWarningCeiling(): Int = AdaptivePlayback.warningCeiling(adaptiveProfile(null))
+
     fun recommendation(sources: List<StreamSource>): AdaptiveDecision =
         AdaptivePlayback.decide(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) }, adaptiveProfile())
+
+    fun automaticSources(sources: List<StreamSource>, title: CatalogTitle? = selected): List<StreamSource> {
+        val decision = AdaptivePlayback.decide(
+            sources.mapIndexed { i, source -> sourceOption(source, i.toString()) }, adaptiveProfile(title),
+        )
+        return decision.ordered.take(3).mapNotNull { it.id.toIntOrNull()?.let(sources::getOrNull) }
+    }
 
     private fun recommendedStream(sources: List<StreamSource>, title: CatalogTitle? = selected): StreamSource? =
         AdaptivePlayback.decide(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) },
@@ -444,7 +453,7 @@ class AppController(private val store: AppStore) {
         val option = sourceOption(source)
         val height = option.height ?: 360
         return AdaptivePlayback.decide(listOf(option.copy(height = height)),
-            adaptiveProfile().copy(overrideHeight = height)).ordered.isNotEmpty()
+            adaptiveProfile().copy(overrideHeight = height)).compatible.isNotEmpty()
     }
 
     private fun sourceOption(source: StreamSource, id: String = source.location): SourceOption {
@@ -851,7 +860,8 @@ class AppController(private val store: AppStore) {
             val sources = try { repository().streams(TitleType.SERIES, next.id) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { continue }
-            recommendedStream(sources, current.title)?.let { return NextSources(next, it, sources) }
+            val candidates = automaticSources(sources, current.title)
+            candidates.firstOrNull()?.let { return NextSources(next, it, candidates) }
         }
         return null
     }

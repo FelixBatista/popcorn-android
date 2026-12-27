@@ -66,7 +66,7 @@
     },
     "series:tt90000002:1:1": {
       "streams": [
-        { "title": "Episódio local de teste", "fixtureFile": "video.mp4", "seeds": 70 }
+        { "title": "Episódio local de teste 720p MP4 H.264", "fixtureFile": "video.mp4", "seeds": 70 }
       ]
     }
   }

@@ -30,6 +30,7 @@ import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.ui.AdaptiveResolutionInfoButton
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StreamRecommendations
 import java.util.Locale
@@ -54,6 +55,7 @@ class StreamPicker(
 
     private val context = root.context
     private val buttons = root.findViewById<LinearLayout>(R.id.stream_quality_buttons)
+    private val resolutionInfo = AdaptiveResolutionInfoButton(context).apply { selectableBackground(this) }
     private val space = root.findViewById<View>(R.id.stream_dropdown_space)
     private val size = root.findViewById<SeekBar>(R.id.stream_size_filter)
     private val sizeLabel = root.findViewById<TextView>(R.id.stream_size_label)
@@ -344,9 +346,10 @@ class StreamPicker(
         val qualities = if (loaded && groups.isNotEmpty()) groups.map { it.quality } else DEFAULT_QUALITIES
         val visibleQualities = (listOf(ALL, AUTO) + qualities + listOfNotNull(expanded)).distinct()
         val ordered = listOf(ALL, AUTO) + DefaultQuality.prioritize(context, visibleQualities.filterNot { it == AUTO || it == ALL }) { it }
-        val existing = (0 until buttons.childCount).map { buttons.getChildAt(it).tag as String }.toSet()
+        val existing = (0 until buttons.childCount).mapNotNull { buttons.getChildAt(it).tag as? String }.toSet()
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index)
+            if (button === resolutionInfo) continue
             val quality = button.tag as? String
             button.visibility = if (quality != null && quality in visibleQualities) View.VISIBLE else View.GONE
         }
@@ -376,6 +379,7 @@ class StreamPicker(
     }
 
     private fun updateButtonStates() {
+        buttons.removeView(resolutionInfo)
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index) as? TextView ?: continue
             val isExpanded = button.tag == expanded
@@ -391,6 +395,15 @@ class StreamPicker(
             ViewCompat.setStateDescription(button,
                 context.getString(if (isExpanded) R.string.stream_expanded else R.string.stream_collapsed))
         }
+        val target = expanded ?: AUTO
+        if (!loaded || target == ALL) return
+        val index = (0 until buttons.childCount).firstOrNull { buttons.getChildAt(it).tag == target } ?: return
+        val height = if (target == AUTO) null else StreamOptions.resolution(target)?.removeSuffix("p")?.toIntOrNull()
+        resolutionInfo.bind(height, StreamRecommendations.profile(context, originalLanguage)) {
+            val candidates = groups.flatMap { it.choices }
+            StreamRecommendations.decision(context, candidates, { it.torrent }, { it.key }, originalLanguage).reason
+        }
+        buttons.addView(resolutionInfo, index + 1, LinearLayout.LayoutParams(dp(48), dp(44)).apply { marginEnd = dp(8) })
     }
 
     private fun renderDropdown() {
@@ -427,13 +440,6 @@ class StreamPicker(
         }
         // The provider key also carries the audio language for movie sources.
         val label: (StreamOptions.Choice) -> String = { it.key }
-        if (quality == AUTO) {
-            val decision = StreamRecommendations.decision(context, candidates, { it.torrent }, label, originalLanguage)
-            list.addView(action(R.id.stream_retry, R.string.adaptive_explanation) {
-                android.app.AlertDialog.Builder(context).setMessage(decision.reason)
-                    .setPositiveButton(android.R.string.ok, null).show()
-            })
-        }
         recommended = StreamRecommendations.recommended(context, candidates, { it.torrent }, label, originalLanguage)
         visible = StreamRecommendations.order(context, candidates, { it.torrent }, label, originalLanguage)
         if (visible.isEmpty()) {

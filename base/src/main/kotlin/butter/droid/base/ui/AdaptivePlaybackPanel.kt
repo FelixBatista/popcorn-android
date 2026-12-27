@@ -43,6 +43,7 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
     private val device = label(14f, R.color.cinema_text)
     private val recommendation = label(20f, R.color.cinema_accent)
     private val fixedLabel = label(12f, R.color.cinema_secondary)
+    private val info = AdaptiveResolutionInfoButton(context)
     private val graph = SpeedGraph(context)
     private var ceiling = 0
 
@@ -52,8 +53,8 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
         setBackgroundResource(R.drawable.cinema_glass_panel)
         val heading = row()
         heading.addWeighted(label(16f, R.color.cinema_text, context.getString(R.string.adaptive_panel_title)))
-        heading.addView(action("ⓘ", context.getString(R.string.adaptive_panel_info)) { showInfo() },
-            LayoutParams(dp(48), dp(44)))
+        styleAction(info)
+        heading.addView(info, LayoutParams(dp(48), dp(44)))
         addView(heading, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         val metrics = row()
@@ -96,10 +97,15 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
             isFocusable = true
             isClickable = true
             setOnClickListener { click() }
-            val states = android.graphics.drawable.StateListDrawable()
-            states.addState(intArrayOf(android.R.attr.state_focused), context.getDrawable(R.drawable.cinema_primary_button))
-            states.addState(intArrayOf(), context.getDrawable(R.drawable.cinema_glass_button))
-            background = states
+            styleAction(this)
+        }
+
+    private fun styleAction(view: TextView) {
+        view.apply {
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), context.getDrawable(R.drawable.cinema_primary_button))
+                addState(intArrayOf(), context.getDrawable(R.drawable.cinema_glass_button))
+            }
             setTextColor(ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
                 intArrayOf(ContextCompat.getColor(context, R.color.cinema_primary_text),
@@ -107,6 +113,7 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
             ))
             setPadding(dp(8), 0, dp(8), 0)
         }
+    }
 
     private val update = object : Runnable {
         override fun run() {
@@ -146,6 +153,10 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
             else context.getString(R.string.adaptive_panel_unknown)
         fixedLabel.visibility = if (fixed != null) View.VISIBLE else View.GONE
         fixedLabel.text = fixed?.let { context.getString(R.string.adaptive_panel_fixed, heightLabel(it)) }.orEmpty()
+        info.bind(fixed, profile) {
+            val limit = if (ceiling > 0) heightLabel(ceiling) else context.getString(R.string.adaptive_panel_unknown)
+            context.getString(R.string.adaptive_panel_explanation, limit)
+        }
     }
 
     private fun heightLabel(height: Int) = when (height) {
@@ -155,23 +166,13 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
         else -> "$height" + "p"
     }
 
-    private fun showInfo() {
-        refresh()
-        val limit = if (ceiling > 0) heightLabel(ceiling) else context.getString(R.string.adaptive_panel_unknown)
-        AlertDialog.Builder(context)
-            .setTitle(R.string.adaptive_panel_info)
-            .setMessage(context.getString(R.string.adaptive_panel_explanation, limit))
-            .setPositiveButton(android.R.string.ok, null).show()
-    }
-
     private fun showChoices() {
         refresh()
         val heights = listOf(0, 360, 480, 720, 1080, 1440, 2160, 4320)
         val current = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto").removeSuffix("p").toIntOrNull() ?: 0
         val labels = heights.map { height ->
             if (height == 0) StreamRecommendations.automaticLabel(context)
-            else heightLabel(height) + if (height > ceiling)
-                " · " + context.getString(R.string.adaptive_panel_above) else ""
+            else heightLabel(height)
         }.toTypedArray()
         AlertDialog.Builder(context).setTitle(R.string.adaptive_panel_change)
             .setSingleChoiceItems(labels, heights.indexOf(current).coerceAtLeast(0)) { dialog, index ->

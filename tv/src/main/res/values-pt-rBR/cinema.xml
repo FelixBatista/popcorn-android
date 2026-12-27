@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_featured">Em destaque</string>
+    <string name="tv_view_details">Ver detalhes</string>
+    <string name="tv_retry">Tentar novamente</string>
+    <string name="tv_catalog_loading">Carregando catálogo…</string>
+    <string name="tv_catalog_empty">Nenhum título disponível para este perfil</string>
+    <string name="tv_catalog_unavailable">Catálogo indisponível</string>
+</resources>

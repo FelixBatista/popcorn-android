@@ -49,7 +49,8 @@ abstract class TVBaseDetailsFragment : DetailsSupportFragment(), OnActionClicked
         }
         val selector = ClassPresenterSelector()
         val presenter = FullWidthDetailsOverviewRowPresenter(detailPresenter(), DetailsOverviewLogoPresenter()).apply {
-            setBackgroundColor(mediaItem.color)
+            setBackgroundColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_surface))
+            setActionsBackgroundColor(androidx.core.content.ContextCompat.getColor(requireContext(), R.color.cinema_background))
             setOnActionClickedListener(this@TVBaseDetailsFragment)
             val helper = FullWidthDetailsOverviewSharedElementHelper()
             helper.setSharedElementEnterTransition(activity, TVMediaDetailActivity.SHARED_ELEMENT_NAME)

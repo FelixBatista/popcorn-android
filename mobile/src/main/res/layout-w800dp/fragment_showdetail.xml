@@ -5,7 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:gravity="center_horizontal"
-    android:background="@color/bg">
+    android:background="@color/cinema_background">
     
     <LinearLayout
         android:id="@+id/main_content"
@@ -130,7 +130,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fadingEdgeLength="0dp"
-        android:background="@color/bg" />
+        android:background="@color/cinema_background" />
 
     <View
         android:layout_width="match_parent"

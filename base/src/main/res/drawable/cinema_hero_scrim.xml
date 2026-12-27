@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <gradient android:angle="0" android:startColor="#F210131D" android:centerColor="#8010131D" android:endColor="#0010131D" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <gradient android:angle="270" android:startColor="#0010131D" android:centerColor="#0010131D" android:endColor="@color/cinema_background" />
+        </shape>
+    </item>
+</layer-list>

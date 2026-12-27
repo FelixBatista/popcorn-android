@@ -8,7 +8,7 @@ class ShowDetailsDescriptionPresenter : AbstractDetailsDescriptionPresenter() {
     override fun onBindDescription(holder: ViewHolder, item: Any) {
         val show = item as? Show
         holder.title.text = show?.title
-        holder.subtitle.text = show?.genre
+        holder.subtitle.text = listOfNotNull(show?.year, show?.genre, show?.rating?.let { "★ $it" }).joinToString("  ·  ")
         holder.body.text = show?.synopsis
     }
 }

@@ -157,7 +157,7 @@ object CatalogDiscovery {
     }.trim()
 
     fun search(records: List<DiscoveryRecord>, query: String, filter: DiscoveryFilter = DiscoveryFilter()): List<DiscoveryRecord> {
-        val words = normalize(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = SearchQuery.normalize(normalize(query)).split(' ').filter { it.isNotEmpty() }
         return records.asSequence().mapNotNull { record ->
             if (filter.genre != null && record.genres.none { normalize(it) == normalize(filter.genre) }) return@mapNotNull null
             if (filter.year != null && record.year != filter.year) return@mapNotNull null

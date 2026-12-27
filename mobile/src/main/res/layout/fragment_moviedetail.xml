@@ -32,7 +32,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_below="@id/top"
-        android:background="@color/bg"
+        android:background="@color/cinema_background"
         android:gravity="center_horizontal"
         android:orientation="vertical">
 

@@ -176,6 +176,7 @@ class WebIntegrationTest(unittest.TestCase):
             with self.subTest(media_type=media_type):
                 status, result = self.api("/api/streams?" + urlencode({"type": media_type, "id": media_id}))
                 self.assertEqual(status, 200)
+                self.assertEqual(result["streams"][0]["filename"], "video.mp4")
                 source_id = result["streams"][0]["id"]
                 status, result = self.api("/api/play", "POST", {"sourceId": source_id})
                 self.assertEqual(status, 200)
@@ -244,6 +245,12 @@ class WebIntegrationTest(unittest.TestCase):
         session, video_url = result["sessionId"], result["url"]
         session_path = "/api/session?" + urlencode({"sessionId": session})
         try:
+            # A browser can attach the player as soon as /api/play returns.
+            # Its first media request must wait for the torrent instead of getting 409.
+            status, headers, content = self.request(video_url, method="HEAD", timeout=75)
+            self.assertEqual(status, 200)
+            self.assertEqual(int(headers["Content-Length"]), len(self.video))
+            self.assertEqual(content, b"")
             deadline = time.monotonic() + 60
             while True:
                 status, state = self.api(session_path)

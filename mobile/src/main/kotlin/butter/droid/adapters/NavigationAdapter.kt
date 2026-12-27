@@ -26,7 +26,7 @@ class NavigationAdapter(context: Context, private val callback: Callback, initia
     }
 
     private val normal = ContextCompat.getColor(context, R.color.nav_drawer_deselected)
-    private val selected = ContextCompat.getColor(context, R.color.primary)
+    private val selected = ContextCompat.getColor(context, R.color.cinema_text)
     private var items = initialItems.toList()
     private var listener: OnItemClickListener? = null
 
@@ -58,7 +58,7 @@ class NavigationAdapter(context: Context, private val callback: Callback, initia
         val color = if (active) selected else normal
         holder.title.setText(item.title)
         holder.title.setTextColor(color)
-        holder.itemView.setBackgroundResource(if (active) R.color.nav_drawer_selected_bg else R.drawable.selectable_nav_background)
+        holder.itemView.setBackgroundResource(if (active) R.drawable.cinema_nav_selected else R.drawable.selectable_nav_background)
         if (item.icon != 0) {
             holder.icon.setImageResource(item.icon)
             holder.icon.setColorFilter(color, PorterDuff.Mode.SRC_IN)

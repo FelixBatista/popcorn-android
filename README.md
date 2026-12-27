@@ -37,6 +37,8 @@ Abra `http://127.0.0.1:8787` no servidor ou use o endereço IP do servidor na re
 
 Consulte [web/README.md](web/README.md) para detalhes de configuração e testes. A reprodução depende dos formatos e codecs aceitos pelo navegador.
 
+A identidade visual Cinema e as orientações de atualização na TV estão em [docs/design.md](docs/design.md).
+
 ## Ambiente
 
 Instale Git e JDK 17. Para compilar os aplicativos Android e executar o Gradle do projeto, instale o Android SDK com a plataforma `android-36` e as ferramentas `35.0.0`. Configure `ANDROID_HOME` ou o arquivo local `local.properties`. O wrapper fixa a versão do Gradle e verifica a soma de verificação.

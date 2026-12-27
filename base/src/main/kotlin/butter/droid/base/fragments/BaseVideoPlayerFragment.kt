@@ -2,6 +2,7 @@
 
 package butter.droid.base.fragments
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
@@ -18,7 +19,6 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
-import butter.droid.base.ButterApplication
 import butter.droid.base.R
 import butter.droid.base.beaming.BeamDeviceListener
 import butter.droid.base.beaming.BeamManager
@@ -29,6 +29,7 @@ import butter.droid.base.fragments.dialog.StringArraySelectorDialogFragment
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Episode
+import butter.droid.base.providers.media.models.Movie
 import butter.droid.base.providers.media.models.Show
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.providers.subs.SubsProvider
@@ -51,9 +52,13 @@ import butter.droid.base.utils.PrefUtils
 import butter.droid.base.vlc.PlaybackMarkers
 import butter.droid.base.vlc.RemotePlaybackBridge
 import butter.droid.base.vlc.PlaybackMediaPlayer
+import butter.droid.base.vlc.PlaybackMediaOptions
 import butter.droid.base.vlc.PlaybackTransportPolicy
 import butter.droid.base.vlc.PlaybackSurfaceGate
-import butter.droid.base.vlc.VLCInstance
+import butter.droid.base.vlc.AsyncResourceHandoff
+import butter.droid.base.vlc.PlaybackStartupTrace
+import butter.droid.base.vlc.PlaybackStartLifecycle
+import butter.droid.base.vlc.VlcPlaybackWarmup
 import butter.droid.base.vlc.VLCOptions
 import com.connectsdk.device.ConnectableDevice
 import com.github.se_bastiaan.torrentstream.StreamStatus
@@ -90,9 +95,15 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
 
     private val checkpoint = PlaybackCheckpointPolicy()
     private var libVlc: LibVLC? = null
+    private var playbackTrace: PlaybackStartupTrace? = null
+    private var playerInitGeneration = 0L
+    private var playerInit: AsyncResourceHandoff.Ticket<VlcPlaybackWarmup.Key, VlcPlaybackWarmup.Prepared>? = null
+    private var pendingLifecyclePlay = false
+    private var pendingPlayerError = false
     private var player: MediaPlayer? = null
     private var contentDescriptor: ParcelFileDescriptor? = null
     private var attachedSurface: SurfaceView? = null
+    private var attachedOutput: IVLCVout? = null
     private val surfaceGate = PlaybackSurfaceGate()
     private var surfaceSession = 0L
     private var surfaceRequest = 0L
@@ -117,6 +128,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     private var subtitleOffset = 0
     private var subtitleGeneration = 0L
     private var subtitleRequest: SubtitleDownloader.ISubtitleDownloaderListener? = null
+    private var subtitleLookup: SubsProvider.Callback? = null
     private var sleepTask: Runnable? = null
     private var countdownTask: Runnable? = null
     private var countdownDialog: AlertDialog? = null
@@ -167,6 +179,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     /** PiP can be paused at the Android lifecycle level while video continues. */
     fun setPlaybackInPictureInPicture(enabled: Boolean) {
         inPictureInPicture = enabled
+        if (enabled) resumeDeferredPlayback()
         handler.removeCallbacks(update)
         if (enabled || isResumed) handler.post(update)
     }
@@ -244,10 +257,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         if (!SourceSwitch.valid(activity, activity.intent)) { activity.finish(); return }
         val callback = mCallback ?: (activity as? Callback)?.also { mCallback = it }
         val info = callback?.getInfo()
-        if (callback == null || info == null || !VLCInstance.hasCompatibleCPU(activity)) {
-            activity.finish()
-            return
-        }
+        if (callback == null || info == null) { activity.finish(); return }
         released = false
         // A retained fragment may receive a new view after a configuration change.
         if (player != null) {
@@ -258,12 +268,46 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
             libVlc?.release()
             libVlc = null
         }
+        playerInit?.let(VlcPlaybackWarmup::cancel)
+        val generation = ++playerInitGeneration
+        val viewStarted = System.nanoTime()
+        val trace = PlaybackStartupTrace().also { it.mark("player_view") }
+        val app = activity.applicationContext
+        val profile = LibraryStore.activeProfileId(app)
+        profileId = profile
+        mediaLoaded = false
+        pendingLifecyclePlay = false
+        pendingPlayerError = false
+        // Establish the initial intent before the asynchronous engine claim. Commands
+        // received while LibVLC initializes must remain authoritative.
+        startPausedPending = callback.getRestoredPlaybackPaused()
+            ?: (callback.getStartPaused() || SourceSwitch.startPaused(activity.intent))
+        transport.reset(!startPausedPending)
+        playerInit = VlcPlaybackWarmup.claim(app, VlcPlaybackWarmup.key(profile, info), trace) { prepared ->
+            if (generation != playerInitGeneration || !isAdded || view == null || this.activity !== activity ||
+                activity.isFinishing || !isCurrentProfile()) {
+                prepared?.let(VlcPlaybackWarmup::discard)
+                return@claim
+            }
+            playerInit = null
+            if (prepared == null) {
+                Timber.e("Unable to initialize playback engine")
+                pendingPlayerError = true
+                resumeDeferredPlayback()
+                return@claim
+            }
+            playbackTrace = prepared.trace.also { it.markAt("player_view", viewStarted) }
+            initializePlayer(activity, callback, info, profile, prepared)
+        }
+    }
+
+    private fun initializePlayer(
+        activity: Activity, callback: Callback, info: StreamInfo, profile: String, prepared: VlcPlaybackWarmup.Prepared,
+    ) {
         surfaceSession = surfaceGate.begin()
         pendingSurfaceStart = null
         resumeOnSurfaceRestore = false
         val app = activity.applicationContext
-        val profile = LibraryStore.activeProfileId(app)
-        profileId = profile
         val storage = StorageSession(app, info, profile)
         storageSession = storage
         PLAYBACK_STORAGE.execute { storage.id = LibraryStore.beginSession(app, info, profile) }
@@ -280,9 +324,6 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         resumeApplied = false
         engineConfirmed = false
         resumeConfirmed = false
-        startPausedPending = callback.getRestoredPlaybackPaused()
-            ?: (callback.getStartPaused() || SourceSwitch.startPaused(activity.intent))
-        transport.reset(!startPausedPending)
         routeIntentVersion = null
         remoteEdition = butter.droid.base.pairing.PairingEdition.from(info.getTorrentUrl(), info.getTorrentFile())
         subtitleConfigured = false
@@ -292,8 +333,8 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         mMedia = info.getMedia()
         val location = info.getVideoLocation().orEmpty()
         fullMediaAvailable = location.startsWith("file://") || location.startsWith("/")
-        libVlc = VLCInstance.get(ButterApplication.getAppContext())
-        player = PlaybackMediaPlayer(libVlc!!).also { it.setEventListener(this) }
+        libVlc = prepared.vlc
+        player = PlaybackMediaPlayer(prepared.vlc).also { it.setEventListener(this) }
         remoteSession?.let(RemotePlaybackBridge::detach)
         remoteSession = RemotePlaybackBridge.attach(
             { LibraryStore.activeProfileId(app) == profile }, ::play, ::pause, ::seekTo, ::getCurrentTime,
@@ -302,21 +343,12 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         bindTorrentService(callback.getService())
         setProgressVisible(true)
 
-        val defaultSubtitle = PrefUtils.get(activity, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
+        val defaultSubtitle = PrefUtils.get(activity, Prefs.SUBTITLE_DEFAULT, "en")
         val preferredSubtitle = LibraryStore.getLanguage(app, profile, "subtitle")
-        if (info.getSubtitleLanguage() == null || info.getSubtitleLanguage() == defaultSubtitle) {
-            subtitleLanguage = preferredSubtitle?.takeIf { it.isNotEmpty() } ?: defaultSubtitle
-            info.setSubtitleLanguage(subtitleLanguage)
-        }
-        val media = mMedia
-        if (media == null) {
-            info.setSubtitleLanguage(SubsProvider.SUBTITLE_LANGUAGE_NONE)
-            subtitleLanguage = SubsProvider.SUBTITLE_LANGUAGE_NONE
-        }
-        info.getSubtitleLanguage()?.takeUnless { it == SubsProvider.SUBTITLE_LANGUAGE_NONE }?.let {
-            subtitleLanguage = it
-            loadOrDownloadSubtitle()
-        }
+        val subtitlePreference = StartupSubtitlePolicy.preference(info.getSubtitleLanguage(), defaultSubtitle, preferredSubtitle)
+        subtitleLanguage = if (mMedia == null) SubsProvider.SUBTITLE_LANGUAGE_NONE else subtitlePreference.language
+        info.setSubtitleLanguage(subtitleLanguage)
+        if (subtitleLanguage != SubsProvider.SUBTITLE_LANGUAGE_NONE) prepareStartupSubtitle(subtitlePreference)
         val textSize = if (PrefUtils.get(activity, Prefs.SUBTITLE_SIZE_AUTO, false)) -1 else
             PrefUtils.get(activity, Prefs.SUBTITLE_SIZE, resources.getInteger(R.integer.player_subtitles_default_text_size))
         updateSubtitleSize(textSize)
@@ -326,7 +358,12 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         markerLoadSession = null
         loadMarkers()
         prepareVlcVout()
-        if (mediaReady) loadMedia()
+        resumeDeferredPlayback()
+        playbackTrace?.mark("player_configured")
+        if (isResumed) {
+            handler.removeCallbacks(update)
+            handler.post(update)
+        }
     }
 
     override fun onResume() {
@@ -334,6 +371,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         if (!isCurrentProfile()) { pause(); activity?.finish(); return }
         if (shouldAttachVideoSurfaceOnResume()) prepareVlcVout()
         if (pendingSurfaceStart != null) scheduleSurfaceTimeout(surfaceSession)
+        resumeDeferredPlayback()
         activity?.let { BeamManager.getInstance(it).addDeviceListener(deviceListener) }
         handler.removeCallbacks(update)
         handler.post(update)
@@ -349,9 +387,11 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     }
 
     override fun onDestroy() {
+        cancelPlayerInitialization()
         cancelSurfaceStart()
         removeSurfaceCallback()
         attachedSurface = null
+        attachedOutput = null
         handler.removeCallbacks(update)
         sleepTask?.let(handler::removeCallbacks)
         cancelCountdown()
@@ -373,11 +413,20 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     }
 
     override fun onDestroyView() {
+        cancelPlayerInitialization()
+        playbackTrace = null
         inPictureInPicture = false
         handler.removeCallbacks(update)
         cancelSurfaceStart()
         detachVideoSurface()
         super.onDestroyView()
+    }
+
+    private fun cancelPlayerInitialization() {
+        playerInitGeneration++
+        playerInit?.let(VlcPlaybackWarmup::cancel)
+        playerInit = null
+        pendingPlayerError = false
     }
 
     /** The service can connect after the player view has been created. */
@@ -391,7 +440,32 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
 
     open fun onMediaReady() {
         mediaReady = true
-        if (libVlc != null && !mediaLoaded) loadMedia()
+        resumeDeferredPlayback()
+    }
+
+    private fun playbackVisible() = isResumed || inPictureInPicture || inPictureInPicture()
+
+    private fun resumeDeferredPlayback() {
+        if (pendingPlayerError && playbackVisible()) {
+            pendingPlayerError = false
+            setProgressVisible(false)
+            onErrorEncountered()
+            return
+        }
+        when (PlaybackStartLifecycle.action(
+            isResumed, inPictureInPicture || inPictureInPicture(), player != null && libVlc != null,
+            mediaReady, mediaLoaded, pendingLifecyclePlay && wantsPlayback,
+        )) {
+            PlaybackStartLifecycle.Action.LOAD -> {
+                pendingLifecyclePlay = false
+                loadMedia()
+            }
+            PlaybackStartLifecycle.Action.PLAY -> {
+                pendingLifecyclePlay = false
+                play()
+            }
+            PlaybackStartLifecycle.Action.NONE -> Unit
+        }
     }
 
     protected open fun disableHardwareAcceleration() {
@@ -400,7 +474,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     }
 
     protected open fun loadMedia() {
-        if (!isCurrentProfile()) return
+        if (!isCurrentProfile() || !playbackVisible()) return
         val info = mCallback?.getInfo()
         if (!awaitPlaybackSurface(info, PlaybackTransportPolicy.Operation.LOAD) { loadMedia() }) return
         if (!setMediaForOutputRoute(info?.getVideoLocation(), shouldUseNoDirectRender())) {
@@ -413,6 +487,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         val resume = resumePosition ?: 0L
         if (resume > 0) current.setTime(resume)
         if (current.length > 0) duration = current.length
+        playbackTrace?.mark("play_requested")
         current.play()
         ended = false
     }
@@ -432,7 +507,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         val uri = Uri.parse(location).let { if (it.scheme == null) Uri.parse("file://$location") else it }
         val flags = VLCOptions.MEDIA_VIDEO or (if (hardwareDisabled) VLCOptions.MEDIA_NO_HWACCEL else 0) or
             (if (externalOutput) VLCOptions.MEDIA_NO_DIRECT_RENDER else 0) or
-            (if (startPausedPending) VLCOptions.MEDIA_PAUSED else 0)
+            (if (startPausedPending && PlaybackStartLifecycle.usePausedMediaOption(location)) VLCOptions.MEDIA_PAUSED else 0)
         val media = try {
             if (uri.scheme.equals("content", true)) {
                 closeContentDescriptor()
@@ -449,6 +524,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         }
         try {
             VLCOptions.setMediaOptions(media, activity, flags)
+            if (PlaybackMediaOptions.useHttpAvformat(location)) media.addOption(":demux=avformat")
             audioConfigured = false
             current.media = media
         } finally {
@@ -528,6 +604,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         val mime = if (uri.scheme.equals("content", true))
             runCatching { context?.contentResolver?.getType(uri) }.getOrNull() else null
         val needsSurface = PlaybackSurfaceGate.needsSurface(location, mime)
+        if (operation == PlaybackTransportPolicy.Operation.PLAY && mediaLoaded) reconcileAttachedSurfaceForPlay()
         if (surfaceGate.request(surfaceSession, needsSurface)) {
             pendingSurfaceStart = null
             transport.clear()
@@ -591,12 +668,14 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         val output = current.vlcVout
         removeSurfaceCallback()
         attachedSurface = null
+        attachedOutput = null
         surfaceGate.surfaceDestroyed(surfaceSession)
         if (output.areViewsAttached()) output.detachViews()
         output.removeCallback(this)
         output.setVideoView(surface)
         output.addCallback(this)
         attachedSurface = surface
+        attachedOutput = output
         val session = surfaceSession
         surfaceCallback = object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -644,6 +723,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         surfaceGate.surfaceDestroyed(surfaceSession)
         resumeOnSurfaceRestore = false
         attachedSurface = null
+        attachedOutput = null
         val output = player?.vlcVout ?: return
         if (output.areViewsAttached()) output.detachViews()
         output.removeCallback(this)
@@ -735,8 +815,18 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         transport.play()
         resumeOnSurfaceRestore = false
         startPausedPending = false
+        if (playerInit != null || player == null || !playbackVisible()) {
+            pendingLifecyclePlay = true
+            return
+        }
+        pendingLifecyclePlay = false
         // Preserve the operation that will configure the media or output route.
-        if (transport.pending != null) return
+        if (transport.pending != null) {
+            if (transport.pending != PlaybackTransportPolicy.Operation.PLAY || !reconcileAttachedSurfaceForPlay()) return
+            pendingSurfaceStart = null
+            cancelSurfaceTimeout()
+            transport.clear()
+        }
         if (ended || !mediaLoaded) {
             startPausedPending = false
             loadMedia()
@@ -744,10 +834,22 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
                 if (wantsPlayback) play()
             }) player?.play()
     }
+
+    private fun reconcileAttachedSurfaceForPlay(): Boolean {
+        val current = player ?: return false
+        val surface = attachedSurface ?: return false
+        val output = current.vlcVout
+        return surfaceGate.reconcileForPlay(
+            surfaceSession, mediaLoaded, surface.holder.surface.isValid,
+            attachedOutput === output && output.areViewsAttached(),
+        )
+    }
+
     fun pause() {
         transport.pause()
+        pendingLifecyclePlay = false
         resumeOnSurfaceRestore = false
-        if (!mediaLoaded) startPausedPending = true
+        if (!mediaLoaded || playerInit != null || player == null) startPausedPending = true
         if (!released && player?.isPlaying == true) player?.pause()
     }
     protected open fun stopVideoForSurfaceTransition() {
@@ -898,6 +1000,60 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
     private fun invalidateSubtitleRequest() {
         subtitleGeneration++
         subtitleRequest = null
+        subtitleLookup = null
+    }
+
+    /** Subtitle discovery and download run independently of player startup. */
+    private fun prepareStartupSubtitle(preference: StartupSubtitlePolicy.Preference) {
+        val media = mMedia ?: return
+        val host = activity ?: return
+        try {
+            SubtitleDownloader.getDownloadedSubtitleFile(host, media, preference.language)
+            loadOrDownloadSubtitle()
+            return
+        } catch (_: FileNotFoundException) {
+            // A cached subtitle is optional. Resolve the provider list in the background.
+        }
+        fun applyLanguages(items: Map<String, String>?) {
+            media.subtitles = items?.toMutableMap()
+            val language = StartupSubtitlePolicy.available(preference, items?.keys.orEmpty().toList())
+            if (language == null) {
+                subtitleLanguage = SubsProvider.SUBTITLE_LANGUAGE_NONE
+                mCallback?.getInfo()?.setSubtitleLanguage(subtitleLanguage)
+                return
+            }
+            subtitleLanguage = language
+            mCallback?.getInfo()?.setSubtitleLanguage(language)
+            loadOrDownloadSubtitle()
+        }
+        if (media.subtitles != null) {
+            applyLanguages(media.subtitles)
+            return
+        }
+        val provider = providerManager.currentSubsProvider?.takeIf { it.isAvailable() } ?: return
+        invalidateSubtitleRequest()
+        val generation = subtitleGeneration
+        val lookup = object : SubsProvider.Callback {
+            override fun onSuccess(items: Map<String, String>?) {
+                handler.post {
+                    if (generation == subtitleGeneration && isAdded && !released && isCurrentProfile()) {
+                        subtitleLookup = null
+                        applyLanguages(items)
+                    }
+                }
+            }
+            override fun onFailure(e: Exception?) {
+                handler.post {
+                    if (generation == subtitleGeneration) subtitleLookup = null
+                }
+            }
+        }
+        subtitleLookup = lookup
+        when (media) {
+            is Movie -> provider.getList(media, lookup)
+            is Episode -> provider.getList(media, lookup)
+            else -> subtitleLookup = null
+        }
     }
 
     private fun loadOrDownloadSubtitle() {
@@ -954,12 +1110,14 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         sarNum: Int, sarDen: Int
     ) {
         if (width <= 0 || height <= 0) return
+        playbackTrace?.mark("video_layout")
         activeSurface()?.post { changeSurfaceSize(false) }
     }
 
     protected open fun onSubtitleEnabledStateChanged(enabled: Boolean) = Unit
     override fun onSurfacesCreated(output: IVLCVout) {
         if (output !== player?.vlcVout || attachedSurface?.holder?.surface?.isValid != true) return
+        playbackTrace?.mark("surface_ready")
         val session = surfaceSession
         val request = surfaceRequest
         val retry = surfaceGate.surfaceCreated(session)
@@ -1037,6 +1195,12 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         if (released) return
         when (event.type) {
             MediaPlayer.Event.Playing -> {
+                if (!engineConfirmed && !playbackVisible()) {
+                    pendingLifecyclePlay = wantsPlayback
+                    current.pause()
+                    return
+                }
+                playbackTrace?.mark("playing")
                 engineConfirmed = true
                 Timber.d("Video playback started")
                 playbackActive = true
@@ -1091,6 +1255,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
                 playbackActive = true
                 setProgressVisible(true)
             }
+            MediaPlayer.Event.Vout -> if (event.voutCount > 0) playbackTrace?.mark("video_output")
         }
         publishRemoteState()
     }

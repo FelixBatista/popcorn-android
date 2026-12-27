@@ -134,7 +134,7 @@ class BeamPlayerFragment : Fragment(), TorrentServerListener {
         activity.supportActionBar?.apply { setDisplayHomeAsUpEnabled(true); title = "" }
         ui.toolbar.background?.alpha = 0
         ui.toolbar.setNavigationIcon(R.drawable.abc_ic_clear_material)
-        val color = stream.getPaletteColor()?.takeIf { it != -1 } ?: resources.getColor(R.color.primary)
+        val color = stream.getPaletteColor()?.takeIf { it != -1 } ?: resources.getColor(R.color.cinema_accent)
         ui.play.background = butter.droid.base.utils.PixelUtils.changeDrawableColor(activity, R.drawable.play_button_circle, color)
         listOf(ui.seek, ui.volume).forEach { bar ->
             bar.progressDrawable?.mutate()?.setColorFilter(color, PorterDuff.Mode.SRC_IN)

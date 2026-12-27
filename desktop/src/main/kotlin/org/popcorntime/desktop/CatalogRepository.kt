@@ -52,8 +52,13 @@ class CatalogRepository(
         }
     }
 
-    suspend fun catalog(type: TitleType, search: String?, page: Int = 1): List<CatalogTitle> =
-        CatalogCodec.catalog(get(endpoint(catalogBase, CatalogPaths.catalog(type == TitleType.MOVIE, search, null, page))))
+    suspend fun catalog(type: TitleType, search: String?, page: Int = 1): List<CatalogTitle> {
+        val response = get(endpoint(catalogBase, CatalogPaths.catalog(type == TitleType.MOVIE, search, null, page)))
+        return withContext(Dispatchers.Default) {
+            DesktopArtwork.remember(response)
+            CatalogCodec.catalog(response)
+        }
+    }
 
     /** Search the provider and a bounded local catalog, including available credits. */
     suspend fun discovery(type: TitleType, search: String, page: Int, enrich: Boolean): List<CatalogTitle> = coroutineScope {
@@ -71,9 +76,13 @@ class CatalogRepository(
         (enriched + found.drop(25)).distinctBy { it.id }
     }
 
-    suspend fun details(title: CatalogTitle): CatalogTitle =
-        CatalogCodec.details(get(endpoint(catalogBase, "meta/" + title.type.apiName + "/" + CatalogPaths.encode(title.id) + ".json")))
-            ?: error("Title details unavailable")
+    suspend fun details(title: CatalogTitle): CatalogTitle {
+        val response = get(endpoint(catalogBase, "meta/" + title.type.apiName + "/" + CatalogPaths.encode(title.id) + ".json"))
+        return withContext(Dispatchers.Default) {
+            DesktopArtwork.remember(response)
+            CatalogCodec.details(response) ?: error("Title details unavailable")
+        }
+    }
 
     suspend fun streams(type: TitleType, videoId: String): List<StreamSource> =
         CatalogCodec.streams(get(endpoint(streamsBase, "stream/" + type.apiName + "/" + CatalogPaths.encode(videoId) + ".json")))

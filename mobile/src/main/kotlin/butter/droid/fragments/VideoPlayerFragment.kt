@@ -153,7 +153,7 @@ class VideoPlayerFragment : BaseVideoPlayerFragment(), View.OnSystemUiVisibility
             ui.forward.setImageDrawable(ui.rewind.drawable)
             ui.rewind.setImageDrawable(forward)
         }
-        val color = resources.getColor(R.color.primary)
+        val color = resources.getColor(R.color.cinema_accent)
         val drawable = ui.seek.progressDrawable
         val progress = when {
             !VersionUtils.isLollipop() -> resources.getDrawable(R.drawable.scrubber_progress_horizontal) as LayerDrawable

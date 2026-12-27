@@ -5,10 +5,16 @@ import com.github.se_bastiaan.torrentstreamserver.nanohttpd.NanoHTTPD
 import com.github.se_bastiaan.torrentstreamserver.nanohttpd.NanoHTTPD.IHTTPSession
 import com.github.se_bastiaan.torrentstreamserver.nanohttpd.NanoHTTPD.Response
 import com.github.se_bastiaan.torrentstreamserver.nanohttpd.SimpleWebServer
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import org.popcorntime.shared.HttpByteRange
+
+/** HEAD has GET's headers without opening or repositioning a torrent reader. */
+internal fun streamResponseBody(method: NanoHTTPD.Method, open: () -> InputStream): InputStream =
+    if (method == NanoHTTPD.Method.HEAD) ByteArrayInputStream(ByteArray(0)) else open()
 
 /** Serves verified torrent data and optional subtitles to the player or a casting device. */
 class TorrentStreamWebServer(host: String?, port: Int) : SimpleWebServer(host, port, true) {
@@ -73,7 +79,8 @@ class TorrentStreamWebServer(host: String?, port: Int) : SimpleWebServer(host, p
             // Demuxers often open a short end-of-file index probe alongside the
             // main stream. Keep that probe from replacing playback priorities.
             val probe = start > 0 && size - start <= 8 * 1024 * 1024L && length <= 8 * 1024 * 1024L
-            val input = torrent.getVideoStream(start, length, probe)
+            // HEAD must never open a reader or change the playback priorities.
+            val input = streamResponseBody(session.method) { torrent.getVideoStream(start, length, probe) }
             val status = if (range == null) Response.Status.OK else Response.Status.PARTIAL_CONTENT
             NanoHTTPD.newFixedLengthResponse(status, type.mimeType, input, length).also {
                 it.addHeader("Accept-Ranges", "bytes")

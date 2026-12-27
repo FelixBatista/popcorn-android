@@ -1,6 +1,8 @@
 package org.popcorntime.web
 
 import org.popcorntime.torrent.DesktopTorrent
+import org.popcorntime.torrent.TorrentMetadataTimeoutException
+import org.popcorntime.torrent.TorrentStorageException
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -46,10 +48,48 @@ internal class PlaybackSession(val id: String, val source: PlayableSource) {
     val stopped = CountDownLatch(1)
     val lastAccess = AtomicLong(System.currentTimeMillis())
     val activeRequests = AtomicInteger()
+    private val preparationFinished = CountDownLatch(1)
+    @Volatile private var torrent: DesktopTorrent? = null
+
+    fun progress(): Float = if (state == "ready") 1f else torrent?.startupBufferProgress() ?: 0f
+
+    @Synchronized fun attachTorrent(engine: DesktopTorrent) {
+        torrent = engine
+        if (stopped.count == 0L) engine.cancel()
+    }
+
+    @Synchronized fun detachTorrent() { torrent = null }
 
     fun touch() { lastAccess.set(System.currentTimeMillis()) }
     fun beginRequest() { activeRequests.incrementAndGet(); touch() }
     fun endRequest() { touch(); activeRequests.decrementAndGet() }
+
+    /** Wake media requests only after the upstream is available, or preparation has ended. */
+    @Synchronized fun markReady() {
+        if (stopped.count != 0L) {
+            state = "ready"
+            touch()
+        }
+        preparationFinished.countDown()
+    }
+
+    @Synchronized fun markFailed(message: String) {
+        if (stopped.count != 0L) {
+            error = message
+            state = "error"
+            touch()
+        }
+        preparationFinished.countDown()
+    }
+
+    @Synchronized fun stop() {
+        stopped.countDown()
+        preparationFinished.countDown()
+        torrent?.cancel()
+    }
+
+    fun awaitReady(timeout: Long, unit: TimeUnit): Boolean =
+        preparationFinished.await(timeout, unit) && stopped.count != 0L && state == "ready"
 }
 
 /** At most two torrent engines run at once, including engines still shutting down. */
@@ -86,6 +126,7 @@ internal class Sessions(private val dataDirectory: Path) : AutoCloseable {
         workers.execute {
             var engine: DesktopTorrent? = null
             try {
+                if (session.stopped.count == 0L) return@execute
                 if (source.fixtureFile != null) {
                     session.mediaPath = source.fixtureFile
                 } else {
@@ -94,22 +135,35 @@ internal class Sessions(private val dataDirectory: Path) : AutoCloseable {
                     val location = fixture?.toUri()?.toString() ?: source.magnet ?: error("Fonte sem magnet")
                     engine = DesktopTorrent(location, dataDirectory.resolve("downloads").toFile(), source.fileIndex,
                         localOnly = fixture != null)
-                    session.upstream = engine.start()
+                    session.attachTorrent(engine)
+                    val upstream = engine.start()
                     session.mediaPath = engine.filePath()?.let { Path.of(it) }
+                    if (!engine.awaitStartupBuffer(90, TimeUnit.SECONDS)) {
+                        if (session.stopped.count != 0L) {
+                            session.markFailed("O vídeo demorou para carregar. Verifique a disponibilidade da fonte e tente outra versão.")
+                            System.err.println("Falha ao preparar sessão ${session.id}: buffer inicial indisponível")
+                        }
+                        return@execute
+                    }
+                    session.upstream = upstream
                 }
+                session.markReady()
                 if (session.stopped.count == 0L) return@execute
-                session.state = "ready"
-                session.touch()
-                session.stopped.await()
+                // Continue checking space while libtorrent writes ahead of the player.
+                while (!session.stopped.await(1, TimeUnit.SECONDS)) engine?.ensureStorage()
             } catch (e: Throwable) {
                 if (e is VirtualMachineError || e is ThreadDeath) throw e
                 if (session.stopped.count != 0L) {
-                    session.error = "Não foi possível preparar a mídia. Verifique a disponibilidade da fonte."
-                    session.state = "error"
-                    session.touch()
+                    val message = when (e) {
+                        is TorrentStorageException -> "Espaço em disco insuficiente para continuar a reprodução. Libere espaço e tente novamente."
+                        is TorrentMetadataTimeoutException -> "Não foi possível obter os dados do torrent. Verifique a disponibilidade da fonte e tente outra versão."
+                        else -> "Não foi possível preparar a mídia. Verifique a disponibilidade da fonte."
+                    }
+                    session.markFailed(message)
                     System.err.println("Falha ao preparar sessão ${session.id}: ${e.javaClass.simpleName}")
                 }
             } finally {
+                session.detachTorrent()
                 runCatching { engine?.close() }
                 slots.release()
             }
@@ -124,7 +178,7 @@ internal class Sessions(private val dataDirectory: Path) : AutoCloseable {
     }
 
     fun stop(id: String) {
-        sessions.remove(id)?.stopped?.countDown()
+        sessions.remove(id)?.stop()
     }
 
     @Synchronized override fun close() {

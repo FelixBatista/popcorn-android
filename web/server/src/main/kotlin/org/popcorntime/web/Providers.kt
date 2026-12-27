@@ -24,6 +24,7 @@ internal data class PlayableSource(
     val magnet: String? = null,
     val fixtureFile: Path? = null,
     val fixtureTorrent: Path? = null,
+    val filename: String? = null,
 )
 
 internal interface MediaProvider {
@@ -33,7 +34,7 @@ internal interface MediaProvider {
 }
 
 internal fun StreamSource.playable(): PlayableSource? =
-    normalizeMagnet(location)?.let { PlayableSource(label, fileIndex, magnet = it) }
+    normalizeMagnet(location)?.let { PlayableSource(label, fileIndex, magnet = it, filename = filename) }
 
 /** Only retain torrent identifiers and public trackers. Discard external seed URLs and other extensions. */
 internal fun normalizeMagnet(raw: String): String? {
@@ -214,7 +215,7 @@ internal class FixtureProvider(file: Path) : MediaProvider {
             if (name != null) {
                 val path = fixturePath(name) ?: return@mapNotNull null
                 val label = (node["title"] as? JsonPrimitive)?.contentOrNull ?: path.fileName.toString()
-                PlayableSource(label, fixtureFile = path)
+                PlayableSource(label, fixtureFile = path, filename = path.fileName.toString())
             } else {
                 CatalogCodec.streams(buildJsonObject { put("streams", JsonArray(listOf(item))) }.toString())
                     .firstOrNull()?.playable()

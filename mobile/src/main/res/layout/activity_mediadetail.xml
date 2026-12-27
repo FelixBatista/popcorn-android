@@ -20,7 +20,7 @@
                 android:id="@+id/parallax"
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/parallax_header_height"
-                android:background="@color/overlay">
+                android:background="@color/cinema_background">
 
                 <ImageView
                     android:id="@+id/logo"
@@ -44,8 +44,8 @@
 
                 <View
                     android:layout_width="match_parent"
-                    android:layout_height="100dp"
-                    android:background="@drawable/ab_gradient" />
+                    android:layout_height="match_parent"
+                    android:background="@drawable/cinema_hero_scrim" />
 
                 <View
                     android:id="@+id/parallax_color"

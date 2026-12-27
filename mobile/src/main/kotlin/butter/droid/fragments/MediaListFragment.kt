@@ -149,8 +149,12 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
                 } else StreamLoadingActivity.startActivity(requireActivity(), info)
             }
         } else {
-            val holder = views?.recycler?.getChildViewHolder(view) as? MediaGridAdapter.ViewHolder
-            val bitmap = (holder?.coverImage?.drawable as? BitmapDrawable)?.bitmap
+            val image = when (val holder = views?.recycler?.getChildViewHolder(view)) {
+                is MediaGridAdapter.ViewHolder -> holder.coverImage
+                is MediaGridAdapter.FeaturedHolder -> holder.image
+                else -> null
+            }
+            val bitmap = (image?.drawable as? BitmapDrawable)?.bitmap
             if (bitmap == null) showLoadingDialog(position, item, profile)
             else Palette.Builder(bitmap).generate { palette ->
                 if (!isAdded || views == null) return@generate
@@ -199,9 +203,12 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         }
         val recycler = views?.recycler ?: return
         recycler.addOnScrollListener(scrollListener)
-        adapter = MediaGridAdapter(requireContext(), items, columns).also {
-            it.setOnItemClickListener(itemClick)
-            recycler.adapter = it
+        adapter = MediaGridAdapter(requireContext(), items, columns, showFeatured = mode == Mode.NORMAL).also { grid ->
+            grid.setOnItemClickListener(itemClick)
+            layoutManager?.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int) = if (grid.isHeader(position)) columns else 1
+            }
+            recycler.adapter = grid
         }
     }
 

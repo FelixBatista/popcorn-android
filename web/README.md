@@ -8,6 +8,8 @@ Use JDK 17 ou superior e o Gradle Wrapper do projeto. A configuração Gradle ta
 
 O motor de torrents empacotado para desktop requer Linux ou Windows x86-64.
 
+No Linux, o launcher e os comandos Gradle carregam `libjsig.so` do JDK antes da JVM para que os handlers de sinal do libtorrent e do HotSpot coexistam. Se o arquivo estiver ausente, o comando emite um aviso. No Windows, essa configuração não é necessária.
+
 ```bash
 WEB_HOST=127.0.0.1 WEB_PORT=8787 ./gradlew :web-server:run
 ```
@@ -28,6 +30,10 @@ O serviço registra a saída em `~/.local/state/popcorntime-web/server.log`. Se 
 O catálogo e as fontes podem consultar serviços externos. Use apenas mídia para a qual você tenha autorização. A reprodução por torrent pode compartilhar dados e expor seu IP aos participantes. A compatibilidade de vídeo e áudio depende dos codecs suportados pelo navegador.
 
 O motor grava os dados de torrents em `WEB_DATA_DIR/downloads`. No Linux, o diretório padrão é `~/.local/share/popcorntime-web/downloads`, salvo configuração de `XDG_DATA_HOME`. Os arquivos parciais permanecem no disco após fechar o player. Verifique o espaço disponível e remova-os manualmente quando não forem mais necessários. Vídeos com codecs incompatíveis podem exigir a escolha de outra fonte.
+
+Na reprodução por torrent, o player aguarda um prefixo de peças verificadas antes de conectar o vídeo. A reserva inicial mira 2 MiB e usa no máximo oito peças. O motor também prioriza as peças finais para leitura de índices MP4 e mantém uma janela próxima à posição de reprodução ou busca. O indicador no player acompanha o pré-carregamento. O servidor interrompe a sessão se o espaço livre atingir a reserva de 256 MiB.
+
+A seleção automática considera o formato, os codecs indicados no nome e a capacidade informada pelo navegador. Se uma fonte falhar ao decodificar antes de começar, o player pode tentar até duas alternativas da mesma resolução. Uma versão escolhida manualmente permanece selecionada.
 
 ## Acesso pela rede local ou Tailscale
 

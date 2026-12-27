@@ -7,7 +7,7 @@ import butter.droid.base.utils.PrefUtils
 
 object DefaultQuality {
     @JvmStatic fun get(context: Context, availableQualities: List<String>): String {
-        val preferred = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "720p")
+        val preferred = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto")
         return choose(preferred, availableQualities) ?: preferred
     }
 
@@ -18,7 +18,7 @@ object DefaultQuality {
         }
 
     fun <T> prioritize(context: Context, items: List<T>, quality: (T) -> String): List<T> =
-        prioritize(PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "720p"), items, quality)
+        prioritize(PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto"), items, quality)
 
     /** Keeps the original order within the preferred and remaining sources. */
     fun <T> prioritize(preferred: String, items: List<T>, quality: (T) -> String): List<T> {

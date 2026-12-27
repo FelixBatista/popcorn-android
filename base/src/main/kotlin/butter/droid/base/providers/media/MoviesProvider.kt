@@ -63,9 +63,10 @@ class MoviesProvider(
      * requests invoke the callback synchronously and return null.
      */
     fun getMovieStreams(movie: Movie, callback: MovieStreamsCallback): Call? {
-        val locale = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, ButterApplication.getSystemLanguage())).language
-        val cached = movie.torrents?.get(locale)
-        if (!cached.isNullOrEmpty()) {
+        val cached = movie.torrents.orEmpty().flatMap { (language, qualities) ->
+            qualities.map { (quality, torrent) -> (if (language == "und") quality else "$language · $quality") to torrent }
+        }.toMap()
+        if (cached.isNotEmpty()) {
             callback.onSuccess(cached)
             return null
         }
@@ -76,7 +77,7 @@ class MoviesProvider(
                     callback.onFailure(IOException("Torrentio returned no movie streams"))
                     return
                 }
-                movie.torrents = (movie.torrents ?: HashMap()).apply { put(locale, torrents) }
+                movie.torrents = (movie.torrents ?: HashMap()).apply { put("und", torrents) }
                 callback.onSuccess(torrents)
             }
             override fun onFailure(e: Exception) = callback.onFailure(e)

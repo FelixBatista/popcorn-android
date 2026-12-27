@@ -33,6 +33,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -56,7 +57,13 @@ private val muted = CinemaColors.secondary
 
 fun main() = application {
     val controller = remember { AppController(AppStore(AppStore.defaultDirectory())) }
-    LaunchedEffect(controller) { controller.initialize() }
+    LaunchedEffect(controller) {
+        controller.initialize()
+        while (true) {
+            controller.refreshDevice()
+            kotlinx.coroutines.delay(3000)
+        }
+    }
     Window(
         onCloseRequest = { controller.close(); exitApplication() },
         title = "Popcorn Time",
@@ -328,6 +335,7 @@ private fun CatalogScreen(c: AppController) {
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                item { AdaptivePlaybackCard(c) }
                 if (featured != null) item {
                     FeaturedArtwork(featured) {
                         Label(if (featured.type == TitleType.MOVIE) "FILME EM DESTAQUE" else "SÉRIE EM DESTAQUE", 11, accent, true)
@@ -373,6 +381,108 @@ private fun CatalogScreen(c: AppController) {
     }
 }
 
+private fun resolutionLabel(height: Int): String = when (height) {
+    1440 -> "2K"
+    2160 -> "4K"
+    4320 -> "8K"
+    0 -> "Indisponível"
+    else -> "${height}p"
+}
+
+@Composable
+private fun SpeedChart(samples: List<Long>) {
+    if (samples.isEmpty()) {
+        Label("Sem amostras", 13, muted)
+        return
+    }
+    val description = samples.joinToString(", ") { "%.1f Mb/s".format(it / 1000.0) }
+    val maximum = samples.maxOrNull()?.coerceAtLeast(1) ?: 1
+    Row(Modifier.semantics { contentDescription = "Amostras da conexão: $description" }.height(40.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+        samples.forEach { sample ->
+            val barHeight = (sample.toDouble() / maximum * 36).coerceIn(2.0, 36.0).dp
+            Box(Modifier.width(10.dp).height(barHeight).background(accent, RoundedCornerShape(3.dp)))
+        }
+    }
+}
+
+@Composable
+private fun AdaptivePlaybackCard(c: AppController) {
+    var selector by remember { mutableStateOf(false) }
+    val device = c.deviceInfo
+    val speed = if (c.testingConnection) "Medindo conexão…" else
+        c.measuredKbps?.let { "%.1f Mb/s".format(it / 1000.0) } ?: "Conexão ainda não medida"
+    val display = if (device.width != null && device.height != null) "${device.width} × ${device.height}" else "desconhecida"
+    val memory = device.ramMb?.let { "%.1f GB".format(it / 1024.0) } ?: "desconhecida"
+    val ceiling = resolutionLabel(c.adaptiveCeiling())
+    Column(Modifier.fillMaxWidth().background(surface, RoundedCornerShape(18.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("Seu cinema, no ritmo da sua conexão", 19, foreground, true)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val chart: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SpeedChart(c.speedSamples)
+                    Label(speed, 15, muted)
+                }
+            }
+            val recommendation: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Label("Até $ceiling", 18, foreground, true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("Alterar", { selector = true }, true)
+                        Action("ⓘ", { DesktopDialogs.info(c.adaptiveExplanation()) })
+                    }
+                }
+            }
+            val details: @Composable () -> Unit = {
+                Label("Tela $display · ${device.logicalCores} núcleos lógicos · RAM $memory · Decodificação desconhecida",
+                    14, muted)
+            }
+            if (maxWidth < 400.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { chart(); recommendation(); details() }
+            } else if (maxWidth < 620.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { chart(); recommendation() }
+                    details()
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Box(Modifier.weight(1f)) { chart() }
+                    Box(Modifier.weight(1f)) { details() }
+                    Box(Modifier.weight(1f)) { recommendation() }
+                }
+            }
+        }
+    }
+    if (selector) ResolutionSelector(c) { selector = false }
+}
+
+@Composable
+private fun ResolutionSelector(c: AppController, dismiss: () -> Unit) {
+    var pending by remember { mutableStateOf(c.preferredResolution()) }
+    val ceiling = c.adaptiveCeiling()
+    Dialog(onDismissRequest = dismiss) {
+        Column(Modifier.widthIn(min = 260.dp, max = 420.dp).background(background, RoundedCornerShape(18.dp))
+            .verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Label("Resolução de reprodução", 21, foreground, true)
+            Label("Limite recomendado · ${resolutionLabel(ceiling)}", 15, muted)
+            listOf("auto", "4320", "2160", "1440", "1080", "720", "480", "360").forEach { value ->
+                Action(if (value == "auto") "Automático" else resolutionLabel(value.toInt()),
+                    { pending = value }, pending == value)
+            }
+            if ((pending.toIntOrNull() ?: 0) > ceiling) {
+                Label("Esta resolução excede o limite recomendado e pode causar pausas.", 14, accent)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("Aplicar", { c.setResolution(pending); dismiss() }, true)
+                Action("Voltar ao automático", { c.setResolution("auto"); dismiss() })
+            }
+            Action("Cancelar", dismiss)
+        }
+    }
+}
+
 @Composable
 private fun DetailsScreen(c: AppController) {
     val title = c.selected ?: return
@@ -412,13 +522,24 @@ private fun StreamsScreen(c: AppController) {
     Label("Fontes disponíveis", 23, foreground, true)
     Spacer(Modifier.height(12.dp))
     val recommendation = c.recommendation(c.streams)
+    val best = recommendation.source?.id?.toIntOrNull()?.let { c.streams.getOrNull(it) }
+    if (best != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action("Assistir · Automático", {
+                c.play(best.location, c.selected?.title.orEmpty(), c.streamVideoId, best.fileIndex, stream = best)
+            }, true)
+            Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
+        }
+        Spacer(Modifier.height(8.dp))
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(c.streams) { stream ->
             val recommended = recommendation?.source?.id?.toIntOrNull()?.let { c.streams.getOrNull(it) } == stream
             Column(Modifier.fillMaxWidth().background(surface, RoundedCornerShape(8.dp)).padding(12.dp)) {
                 if (recommended) {
-                    Label("Recomendada · " + recommendation?.reasons?.joinToString(", ").orEmpty() +
-                        if (recommendation?.uncertain == true) " · dados incompletos" else "", 13, accent)
+                    val resolution = recommendation.height?.let { "${it}p" } ?: "resolução desconhecida"
+                    Label("Automático · $resolution · " + (stream.seeds?.let { "$it seeders" } ?: "seeders desconhecidos"), 13, accent)
+                    Action("ⓘ Detalhes", { DesktopDialogs.info(recommendation.reason) })
                 }
                 Label(stream.label, 15)
                 Spacer(Modifier.height(8.dp))
@@ -586,7 +707,9 @@ private fun OpenScreen(c: AppController) {
 
 @Composable
 private fun SettingsScreen(c: AppController) {
-    var height by remember { mutableStateOf(c.setting("preferredHeight", "720")) }
+    var resolutionSelector by remember { mutableStateOf(false) }
+    var height by remember { mutableStateOf(c.preferredResolution()) }
+    var adaptiveTest by remember { mutableStateOf(c.setting("adaptiveTest", "true") == "true") }
     var bandwidth by remember { mutableStateOf(c.setting("availableKbps", "")) }
     var maximum by remember { mutableStateOf(c.setting("maximumKbps", "")) }
     var quota by remember { mutableStateOf(c.setting("smartQuotaMb", "2048")) }
@@ -613,8 +736,17 @@ private fun SettingsScreen(c: AppController) {
         Action(if (subBackground) "Fundo ativado" else "Fundo desativado", { subBackground = !subBackground }, subBackground)
         Action(if (outline) "Contorno ativado" else "Contorno desativado", { outline = !outline }, outline)
         Label("Fontes e downloads", 20, foreground, true)
-        Field(height, { height = it }, "Resolução preferida", Modifier.fillMaxWidth())
-        Field(bandwidth, { bandwidth = it }, "Taxa disponível em kbps", Modifier.fillMaxWidth())
+        Label("Resolução", 17, foreground, true)
+        Action(if (height == "auto") "Automático" else resolutionLabel(height.toIntOrNull() ?: 0),
+            { resolutionSelector = true }, true)
+        if (resolutionSelector) ResolutionSelector(c) {
+            height = c.preferredResolution()
+            resolutionSelector = false
+        }
+        Action(if (adaptiveTest) "Teste de conexão ativado" else "Teste de conexão desativado",
+            { adaptiveTest = !adaptiveTest }, adaptiveTest)
+        Action("Testar novamente", { c.testConnection(true) })
+        Field(bandwidth, { bandwidth = it }, "Taxa disponível legada em kbps", Modifier.fillMaxWidth())
         Field(maximum, { maximum = it }, "Taxa máxima em kbps", Modifier.fillMaxWidth())
         Action(if (c.smartDownloads) "Downloads inteligentes ativados" else "Downloads inteligentes desativados",
             { c.updateSmartDownloads(!c.smartDownloads) }, c.smartDownloads)
@@ -625,7 +757,7 @@ private fun SettingsScreen(c: AppController) {
         Action("Salvar", {
             c.saveSettings()
             c.saveLanguage("audio", audio); c.saveLanguage("subtitle", subtitle)
-            listOf("preferredHeight" to height, "availableKbps" to bandwidth, "maximumKbps" to maximum,
+            listOf("adaptiveTest" to adaptiveTest.toString(), "availableKbps" to bandwidth, "maximumKbps" to maximum,
                 "smartQuotaMb" to quota, "metered" to metered.toString(), "allowMetered" to allowMetered.toString(),
                 "subtitleSize" to size, "subtitleColor" to color, "subtitleBackground" to subBackground.toString(),
                 "subtitleOutline" to outline.toString()).forEach { (key, value) -> c.setSetting(key, value) }

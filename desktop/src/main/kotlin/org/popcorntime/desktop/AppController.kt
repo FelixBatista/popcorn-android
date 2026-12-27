@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JFileChooser
 
+data class DesktopDeviceInfo(val width: Int?, val height: Int?, val ramMb: Long?, val logicalCores: Int)
+
 enum class Screen { CATALOG, DETAILS, STREAMS, PLAYER, DOWNLOADS, LIBRARY, PROFILES, DISCOVERY, OPEN, SETTINGS }
 
 private data class PlaybackTarget(
@@ -49,6 +51,12 @@ class AppController(private val store: AppStore) {
     var autoplay by mutableStateOf(store.setting("autoplay", "true") == "true"); private set
     var smartDownloads by mutableStateOf(store.setting("smartDownloads", "false") == "true"); private set
     private var previewFile: File? = null
+    private val connection = AdaptiveConnection()
+    private var lastNetwork = connection.networkKey()
+    var measuredKbps by mutableStateOf<Long?>(null); private set
+    var speedSamples by mutableStateOf<List<Long>>(emptyList()); private set
+    var testingConnection by mutableStateOf(false); private set
+    var deviceInfo by mutableStateOf(readDeviceInfo()); private set
     private val thumbnails = DesktopThumbnails()
     private var previewJob: Job? = null
     var previewImage by mutableStateOf<ImageBitmap?>(null); private set
@@ -104,6 +112,7 @@ class AppController(private val store: AppStore) {
     private fun clearMessage() { error = null; notice = null }
 
     fun initialize() {
+        testConnection()
         rememberCatalog(library.entries().map { it.title })
         updateRecommendations()
         loadCatalog()
@@ -340,42 +349,119 @@ class AppController(private val store: AppStore) {
         return hash.joinToString("") { "%02x".format(it) }
     }
 
-    private fun sourceEnvironment(): SourceEnvironment {
-        val height = runCatching { Toolkit.getDefaultToolkit().screenSize.height }.getOrNull()
-        val free = store.directory.toFile().usableSpace.takeIf { it > 0 }
-        return SourceEnvironment(screenHeight = height,
-            preferredHeight = store.setting("preferredHeight", "720").toIntOrNull(),
-            availableKbps = store.setting("availableKbps", "").toLongOrNull()?.takeIf { it > 0 },
-            maximumKbps = store.setting("maximumKbps", "").toLongOrNull()?.takeIf { it > 0 },
-            freeBytes = free, preferredAudio = store.setting("language:" + library.activeId + ":audio", ""),
-            preferredSubtitle = store.setting("language:" + library.activeId + ":subtitle", ""))
+    fun testConnection(force: Boolean = false) {
+        if (testingConnection || store.setting("adaptiveTest", "true") != "true" ||
+            store.setting("metered", "false") == "true") return
+        testingConnection = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    connection.test(force) { windows -> scope.launch { speedSamples = windows } }
+                }
+                measuredKbps = result
+                speedSamples = connection.samples()
+            } finally { testingConnection = false }
+        }
     }
 
-    fun recommendation(sources: List<StreamSource>): SourceRecommendation? =
-        SourceSelectionPolicy.recommend(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) },
-            sourceEnvironment())
+    private fun readDeviceInfo(): DesktopDeviceInfo {
+        val mode = runCatching {
+            val manager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            val device = manager.activeWindow?.graphicsConfiguration?.device
+                ?: java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
+            device.displayMode
+        }.getOrNull()
+        val ram = runCatching {
+            val bean = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+            bean.totalMemorySize / (1024 * 1024)
+        }.getOrNull()?.takeIf { it > 0 }
+        return DesktopDeviceInfo(mode?.width?.takeIf { it > 0 }, mode?.height?.takeIf { it > 0 },
+            ram, Runtime.getRuntime().availableProcessors())
+    }
 
-    private fun recommendedStream(sources: List<StreamSource>): StreamSource? =
-        recommendation(sources)?.source?.id?.toIntOrNull()?.let(sources::getOrNull)
+    fun refreshDevice() {
+        deviceInfo = readDeviceInfo()
+        val network = connection.networkKey()
+        val rate = connection.bandwidth()
+        if (network != lastNetwork || measuredKbps != rate) {
+            lastNetwork = network
+            measuredKbps = rate
+            speedSamples = connection.samples()
+            testConnection()
+        }
+    }
+
+    fun setResolution(value: String) {
+        if (value !in setOf("auto", "360", "480", "720", "1080", "1440", "2160", "4320")) return
+        store.setSetting("preferredHeight", value)
+        store.setSetting("adaptiveMode", if (value == "auto") "auto" else "manual")
+        flushState()
+    }
+
+    fun adaptiveExplanation(): String {
+        val ceiling = adaptiveCeiling()
+        val speed = measuredKbps?.let { "%.1f Mb/s".format(it / 1000.0) } ?: "conexão sem medição"
+        val limit = if (ceiling > 0) "${ceiling}p" else "nenhuma resolução"
+        return "O limite estimado é $limit, considerando a tela, a memória, o espaço livre e $speed. " +
+            "A medição reserva 30% de margem. A disponibilidade de cada título será avaliada pelos seeders. " +
+            "A aceleração de vídeo ainda não foi confirmada."
+    }
+
+    fun preferredResolution(): String {
+        val saved = store.setting("preferredHeight", "auto")
+        // Older versions wrote 720 on every settings save, even when untouched.
+        return if (saved == "720" && store.setting("adaptiveMode", "") != "manual") "auto" else saved
+    }
+
+    private fun adaptiveProfile(title: CatalogTitle? = selected): AdaptiveProfile {
+        val screen = deviceInfo.let { info ->
+            if (info.width != null && info.height != null) minOf(info.width, info.height) else null
+        }
+        val ram = deviceInfo.ramMb
+        val cacheVolume = generateSequence(store.directory.toFile()) { it.parentFile }.firstOrNull { it.exists() }
+        return AdaptiveProfile(screenHeight = screen, bandwidthKbps = measuredKbps,
+            ramMb = ram, freeBytes = cacheVolume?.usableSpace,
+            preferredAudio = store.setting("language:" + library.activeId + ":audio", "").ifBlank {
+                java.util.Locale.getDefault().toLanguageTag()
+            }, originalLanguage = title?.originalLanguage,
+            overrideHeight = preferredResolution().toIntOrNull())
+    }
+
+    fun adaptiveCeiling(): Int = AdaptivePlayback.ceiling(adaptiveProfile(null))
+
+    fun recommendation(sources: List<StreamSource>): AdaptiveDecision =
+        AdaptivePlayback.decide(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) }, adaptiveProfile())
+
+    private fun recommendedStream(sources: List<StreamSource>, title: CatalogTitle? = selected): StreamSource? =
+        AdaptivePlayback.decide(sources.mapIndexed { i, source -> sourceOption(source, i.toString()) },
+            adaptiveProfile(title)).source?.id?.toIntOrNull()?.let(sources::getOrNull)
 
     private fun orderStreams(sources: List<StreamSource>, title: CatalogTitle): List<StreamSource> {
-        val env = sourceEnvironment()
-        val options = sources.mapIndexed { i, source -> sourceOption(source, i.toString()) }.toMutableList()
-        val ordered = mutableListOf<StreamSource>()
-        while (options.isNotEmpty()) {
-            val recommended = SourceSelectionPolicy.recommend(options, env)?.source ?: break
-            ordered.add(sources[recommended.id.toInt()])
-            options.remove(recommended)
+        val options = sources.mapIndexed { i, source ->
+            // The same torrent and file index may be listed by multiple providers.
+            sourceOption(source, fingerprint(source.location, source.fileIndex))
         }
-        options.forEach { ordered.add(sources[it.id.toInt()]) }
-        return ordered
+        val decision = AdaptivePlayback.decide(options, adaptiveProfile(title))
+        val byId = options.zip(sources).toMapById()
+        val ordered = decision.ordered.mapNotNull { byId[it.id] }
+        val seen = decision.ordered.map { it.id }.toSet()
+        return ordered + sources.filterIndexed { i, _ -> options[i].id !in seen }
     }
 
-    private fun sourceOption(source: StreamSource, id: String = source.location) = SourceOption(id,
-        SourceSelectionPolicy.height(source.label), source.sizeBytes,
-        source.durationMs ?: selected?.takeIf { it.type == TitleType.MOVIE }?.durationMs,
-        source.bitrateKbps, source.seeds, SourceSelectionPolicy.codec(source.label),
-        source.audioLanguages, source.subtitleLanguages, source.editionId)
+    private fun List<Pair<SourceOption, StreamSource>>.toMapById(): Map<String, StreamSource> =
+        distinctBy { it.first.id }.associate { it.first.id to it.second }
+
+    private fun sourceOption(source: StreamSource, id: String = source.location): SourceOption {
+        val metadata = listOf(source.label, source.filename.orEmpty()).joinToString(" ")
+        return SourceOption(id, SourceSelectionPolicy.height(metadata), source.sizeBytes,
+            source.durationMs ?: selected?.takeIf { it.type == TitleType.MOVIE }?.durationMs,
+            source.bitrateKbps, source.seeds, SourceSelectionPolicy.codec(metadata),
+            source.audioLanguages, source.subtitleLanguages, source.editionId,
+            torrentId = fingerprint(source.location, null), fileIndex = source.fileIndex,
+            fps = Regex("""(?i)(\d{2,3}(?:\.\d+)?)\s*fps""").find(metadata)?.groupValues?.get(1)?.toDoubleOrNull(),
+            bitDepth = Regex("""(?i)\b(8|10|12)[ -]?bit\b""").find(metadata)?.groupValues?.get(1)?.toIntOrNull(),
+            hdr = if (Regex("""(?i)\bhdr(?:10\+?)?\b|dolby vision""").containsMatchIn(metadata)) true else null)
+    }
 
     fun resume(entry: DesktopLibraryEntry, restart: Boolean = false) {
         if (!library.allows(entry.title)) return
@@ -731,7 +817,7 @@ class AppController(private val store: AppStore) {
             val sources = try { repository().streams(TitleType.SERIES, next.id) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { continue }
-            recommendedStream(sources)?.let { return next to it }
+            recommendedStream(sources, current.title)?.let { return next to it }
         }
         return null
     }

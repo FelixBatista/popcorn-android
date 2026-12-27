@@ -6,6 +6,10 @@
     android:orientation="vertical"
     android:background="@color/cinema_background">
 
+  <butter.droid.base.ui.AdaptivePlaybackPanel
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content" />
+
   <FrameLayout
     android:id="@+id/cinema_featured_content"
     android:layout_width="match_parent"

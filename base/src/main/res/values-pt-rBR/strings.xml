@@ -295,4 +295,10 @@
   <string name="episode_number_format">Episódio %d</string>
   <!--PTVSettingsFragment-->
   <string name="version_pref">Versão</string>
+    <string name="adaptive_automatic">Automático</string>
+    <string name="adaptive_quality">Automático · %1$s</string>
+    <string name="adaptive_testing">Automático · avaliando</string>
+    <string name="adaptive_test_enabled">Testar conexão automaticamente</string>
+    <string name="adaptive_retest">Testar novamente</string>
+    <string name="adaptive_explanation">Detalhes da resolução</string>
 </resources>

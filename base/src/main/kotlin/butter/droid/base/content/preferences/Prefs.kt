@@ -39,6 +39,8 @@ object Prefs {
     const val SHOW_VPN = "show_vpn"
     const val PIXEL_FORMAT = "pixel_format"
     const val QUALITY_DEFAULT = "quality_default"
+    const val ADAPTIVE_TEST_ENABLED = "adaptive_test_enabled"
+    const val AUDIO_DEFAULT = "audio_default_language"
     const val STREAM_QUALITY_FILTER = "stream_quality_filter"
     const val STREAM_MAX_SIZE_GB = "stream_max_size_gb"
     const val API_SOURCES = "api_sources"

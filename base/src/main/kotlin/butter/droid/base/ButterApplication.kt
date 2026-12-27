@@ -14,6 +14,7 @@ import androidx.multidex.MultiDex
 import butter.droid.base.beaming.BeamManager
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.updater.ButterUpdateManager
+import butter.droid.base.utils.AdaptiveNetworkProbe
 import butter.droid.base.utils.StreamCache
 import butter.droid.base.utils.LocaleUtils
 import butter.droid.base.utils.PrefUtils
@@ -71,6 +72,7 @@ open class ButterApplication : Application(), ButterUpdateManager.Listener {
         Timber.d("Storage locations: %s", StorageUtils.getAllStorageLocations(this))
         Timber.i("Chosen cache location: %s", directory)
         Picasso.setSingletonInstance(picasso)
+        AdaptiveNetworkProbe.start(this)
     }
 
     override fun updateAvailable(updateFile: String) {

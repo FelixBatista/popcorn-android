@@ -23,6 +23,7 @@ abstract class Media : Parcelable {
     @JvmField var genre: String? = null
     @JvmField var rating: String? = null
     // Content certification is separate from the audience score and may be absent.
+    @Transient @JvmField var originalLanguage: String? = null
     @Transient @JvmField var ageRating: String? = null
     @JvmField var isMovie: Boolean? = false
     @JvmField var image: String? = null
@@ -63,6 +64,7 @@ abstract class Media : Parcelable {
             }
         }
         if (version >= 1) ageRating = input.readString()
+        if (version >= 2) originalLanguage = input.readString()
     }
 
     @ProviderManager.ProviderType
@@ -88,12 +90,13 @@ abstract class Media : Parcelable {
         dest.writeInt(values?.size ?: 0)
         values?.forEach { (key, value) -> dest.writeString(key); dest.writeString(value) }
         dest.writeString(ageRating)
+        dest.writeString(originalLanguage)
     }
 
     private companion object {
         // Outside the valid range of a Parcel String length and distinct from null (-1).
         const val PARCEL_MAGIC = Int.MIN_VALUE
-        const val PARCEL_VERSION = 1
+        const val PARCEL_VERSION = 2
     }
 
     class Torrent : Parcelable {
@@ -127,8 +130,8 @@ abstract class Media : Parcelable {
         constructor(input: Parcel) {
             url = input.readString()
             file = input.readString()
-            seeds = input.readInt()
-            peers = input.readInt()
+            seeds = input.readInt().takeIf { it >= 0 }
+            peers = input.readInt().takeIf { it >= 0 }
             hash = input.readString()
             name = input.readString()
             quality = input.readString()
@@ -140,8 +143,8 @@ abstract class Media : Parcelable {
         override fun writeToParcel(dest: Parcel, flags: Int) {
             dest.writeString(url)
             dest.writeString(file)
-            dest.writeInt(seeds ?: 0)
-            dest.writeInt(peers ?: 0)
+            dest.writeInt(seeds ?: -1)
+            dest.writeInt(peers ?: -1)
             dest.writeString(hash)
             dest.writeString(name)
             dest.writeString(quality)

@@ -5,6 +5,7 @@ package butter.droid.base.providers.media
 import butter.droid.base.providers.media.models.Media
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -63,5 +64,8 @@ class StreamOptionsTest {
         assertEquals(7, TorrentioMetadata.seedCount("Seeders: 7 Leechers: 2"))
         assertEquals(2, TorrentioMetadata.peerCount("Seeders: 7 Leechers: 2"))
         assertEquals(0, TorrentioMetadata.peerCount("No peer counts"))
+        assertNull(TorrentioMetadata.knownSeedCount("No seed counts"))
+        assertNull(TorrentioMetadata.knownPeerCount("No peer counts"))
+        assertEquals(0, TorrentioMetadata.knownSeedCount("Seeders: 0"))
     }
 }

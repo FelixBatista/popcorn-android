@@ -99,10 +99,11 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
                 isAdded && activity === host && show === currentShow &&
                     TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)
             },
+            originalLanguage = currentShow.originalLanguage,
             onPlay = { choice -> select(currentShow, episode, choice, profileId) },
         )
         streamPicker = picker
-        picker.show()
+        picker.playAutomatic()
     }
 
     private fun select(currentShow: Show, episode: Episode, choice: StreamOptions.Choice, profileId: String) {

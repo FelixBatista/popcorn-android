@@ -73,8 +73,8 @@ class TorrentioProvider(context: Context, client: OkHttpClient, mapper: ObjectMa
                 node.get(field)?.asInt(-1)?.takeIf { it >= 0 }
             }
             val torrent = Media.Torrent(magnet(node, hash, filename, title), selectedFile,
-                count("seeders", "seeds") ?: TorrentioMetadata.seedCount(description),
-                count("peers", "leechers", "leeches") ?: TorrentioMetadata.peerCount(description), hash,
+                count("seeders", "seeds") ?: TorrentioMetadata.knownSeedCount(description),
+                count("peers", "leechers", "leeches") ?: TorrentioMetadata.knownPeerCount(description), hash,
                 title.ifEmpty { filename }, quality, source(title), sizeBytes(title))
             Stream(label, torrent)
         }

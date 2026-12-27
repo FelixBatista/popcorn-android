@@ -1539,7 +1539,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
         fun enqueue(streams: Map<String, Media.Torrent>) {
             if (!isAdded || session != remoteSession || profileId != profile || !SmartDownloads.enabled(host) ||
                 !LibraryStore.allowsEpisode(host, show, episode, profile)) return
-            val selected = StreamRecommendations.recommended(host, streams.entries.toList(), { it.value }, { it.key }) ?: return
+            val selected = StreamRecommendations.recommended(host, streams.entries.toList(), { it.value }, { it.key }, show.originalLanguage) ?: return
             val info = StreamInfo(episode, show, selected.value.url, selected.value.file, null, selected.key)
             service.enqueueSmartDownload(DownloadItem.fromStreamInfo(info, selected.value), profile, show, episode)
         }
@@ -1610,7 +1610,7 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
             profileId == profile && LibraryStore.allowsEpisode(host, show, episode, profile)
         fun open(streams: Map<String, Media.Torrent>) {
             if (!authorized()) return
-            val entries = StreamRecommendations.order(host, streams.entries.toList(), { it.value }, { it.key })
+            val entries = StreamRecommendations.order(host, streams.entries.toList(), { it.value }, { it.key }, show.originalLanguage)
             if (entries.isEmpty()) { Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show(); return }
             fun launch(index: Int) {
                 if (!authorized()) return
@@ -1618,8 +1618,11 @@ abstract class BaseVideoPlayerFragment : Fragment(), IVLCVout.Callback,
                 val info = StreamInfo(episode, show, entry.value.url, entry.value.file, null, entry.key)
                 startNextEpisode(info, show)
             }
-            if (automatic || entries.size == 1) launch(0)
-            else AlertDialog.Builder(host).setTitle(episode.title)
+            if (automatic || entries.size == 1) {
+                val best = StreamRecommendations.recommended(host, entries, { it.value }, { it.key }, show.originalLanguage)
+                if (best == null) Toast.makeText(host, R.string.no_video_found, Toast.LENGTH_SHORT).show()
+                else launch(entries.indexOf(best))
+            } else AlertDialog.Builder(host).setTitle(episode.title)
                 .setItems(entries.map { it.key }.toTypedArray()) { _, index -> launch(index) }.show()
         }
         val existing = episode.torrents.orEmpty()

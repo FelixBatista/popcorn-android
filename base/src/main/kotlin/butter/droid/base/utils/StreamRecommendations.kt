@@ -1,73 +1,123 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package butter.droid.base.utils
 
+import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecList
-import android.net.ConnectivityManager
 import android.os.Build
+import butter.droid.base.ButterApplication
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.models.Media
-import butter.droid.base.utils.PrefUtils
-import org.popcorntime.shared.SourceEnvironment
+import org.popcorntime.shared.AdaptivePlayback
+import org.popcorntime.shared.DecodeLimit
+import org.popcorntime.shared.AdaptiveProfile
+import org.popcorntime.shared.AdaptiveDecision
+import org.popcorntime.shared.LanguageCodes
 import org.popcorntime.shared.SourceOption
 import org.popcorntime.shared.SourceSelectionPolicy
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 
-/** Converts the metadata exposed by torrent providers into portable selection signals. */
+/** Maps provider metadata and local device signals into the shared playback policy. */
 object StreamRecommendations {
-    private val codecs: Set<String>? by lazy {
+    private val decoderLimits: Map<String, DecodeLimit>? by lazy {
         runCatching {
-            val available = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                .filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }
-            buildSet {
-                if ("video/avc" in available) add("avc")
-                if ("video/hevc" in available) add("hevc")
-                if ("video/av01" in available && Build.VERSION.SDK_INT >= 29) add("av1")
-                if ("video/x-vnd.on2.vp9" in available) add("vp9")
-            }.takeIf { it.isNotEmpty() }
+            val names = mapOf("video/avc" to "avc", "video/hevc" to "hevc",
+                "video/av01" to "av1", "video/x-vnd.on2.vp9" to "vp9")
+            val limits = mutableMapOf<String, DecodeLimit>()
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filterNot { it.isEncoder }.forEach { info ->
+                info.supportedTypes.forEach { mime ->
+                    val name = names[mime.lowercase()] ?: return@forEach
+                    val limit = runCatching {
+                        val video = info.getCapabilitiesForType(mime).videoCapabilities ?: return@runCatching null
+                        val height = listOf(4320, 2160, 1440, 1080, 720, 480, 360).firstOrNull { h ->
+                            val width = ((h * 16 / 9 + video.widthAlignment - 1) / video.widthAlignment) * video.widthAlignment
+                            video.isSizeSupported(width, h)
+                        } ?: return@runCatching null
+                        // A frame rate reported at the maximum size may be lower than at smaller sizes.
+                        DecodeLimit(maxHeight = height,
+                            hardwareAccelerated = if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else null)
+                    }.getOrNull() ?: return@forEach
+                    val previous = limits[name]
+                    if (previous == null || (limit.maxHeight ?: 0) > (previous.maxHeight ?: 0) ||
+                        (limit.maxHeight == previous.maxHeight && limit.hardwareAccelerated == true)) limits[name] = limit
+                }
+            }
+            limits.takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 
-    private fun environment(context: Context): SourceEnvironment {
+    fun profile(context: Context, originalLanguage: String? = null): AdaptiveProfile {
         val display = context.resources.displayMetrics
-        val preferred = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "720p")
-        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val bandwidth = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                connectivity?.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
-                    ?.linkDownstreamBandwidthKbps?.toLong()?.takeIf { it > 0 }
-            } else null
-        }.getOrNull()
-        return SourceEnvironment(
+        val memory = ActivityManager.MemoryInfo()
+        val ram = runCatching {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+            memory.totalMem / (1024 * 1024)
+        }.getOrNull()?.takeIf { it > 0 }
+        val cache = generateSequence(File(ButterApplication.getStreamDir())) { it.parentFile }.firstOrNull { it.exists() }
+        val override = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto").let(SourceSelectionPolicy::height)
+        val audio = PrefUtils.get(context, Prefs.AUDIO_DEFAULT, "").ifBlank { Locale.getDefault().toLanguageTag() }
+        return AdaptiveProfile(
             screenHeight = minOf(display.widthPixels, display.heightPixels).takeIf { it > 0 },
-            preferredHeight = SourceSelectionPolicy.height(preferred),
-            supportedCodecs = codecs,
-            availableKbps = bandwidth,
-            freeBytes = StorageUtils.getDownloadDirectory(context).usableSpace.takeIf { it > 0 },
-            preferredSubtitle = PrefUtils.get(context, Prefs.SUBTITLE_DEFAULT, ""),
+            bandwidthKbps = AdaptiveNetworkProbe.bandwidth(context),
+            ramMb = ram,
+            freeBytes = cache?.usableSpace,
+            supportedCodecs = decoderLimits?.keys,
+            decodeLimits = decoderLimits,
+            preferredAudio = LanguageCodes.normalize(audio),
+            originalLanguage = LanguageCodes.normalize(originalLanguage),
+            overrideHeight = override,
         )
     }
 
-    private fun option(id: String, torrent: Media.Torrent, label: String): SourceOption {
+    private fun identity(torrent: Media.Torrent): String {
+        val key = (torrent.hash?.takeIf { it.isNotBlank() } ?: torrent.url.orEmpty()) + "|" + torrent.file.orEmpty()
+        return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun option(torrent: Media.Torrent, label: String): SourceOption {
         val metadata = listOf(label, torrent.name, torrent.file, torrent.quality).joinToString(" ")
+        // Only explicitly labelled audio fields are trusted. A language prefix on a
+        // legacy movie source is supplied by its provider, separated by a middle dot.
+        val languagePrefix = label.substringBefore(" · ", "").takeIf { it.isNotBlank() }?.let(LanguageCodes::normalize)
+        val audioText = Regex("""(?im)\baudio\s*[:=]\s*([^\n|]+)""").find(metadata)?.groupValues?.get(1)
+        val audio = (audioText?.let(LanguageCodes::inDeclaredText).orEmpty() + listOfNotNull(languagePrefix)).toSet()
+        val flags = mapOf("🇧🇷" to "pt-BR", "🇵🇹" to "pt-PT", "🇺🇸" to "en-US", "🇬🇧" to "en-GB",
+            "🇪🇸" to "es", "🇫🇷" to "fr", "🇯🇵" to "ja", "🇩🇪" to "de", "🇮🇹" to "it")
+        val hints = flags.filterKeys { it in metadata }.values.toSet()
         return SourceOption(
-            id = id,
-            height = SourceSelectionPolicy.height(metadata),
-            sizeBytes = torrent.sizeBytes.takeIf { it > 0 },
-            seeds = torrent.seeds,
-            codec = SourceSelectionPolicy.codec(metadata),
+            id = identity(torrent), height = SourceSelectionPolicy.height(metadata),
+            sizeBytes = torrent.sizeBytes.takeIf { it > 0 }, seeds = torrent.seeds?.takeIf { it >= 0 },
+            codec = SourceSelectionPolicy.codec(metadata), audioLanguages = audio,
+            torrentId = torrent.hash?.takeIf { it.isNotBlank() },
+            fileIndex = torrent.file?.removePrefix("__pct_file_index:")?.takeIf { torrent.file?.startsWith("__pct_file_index:") == true }?.toIntOrNull(),
+            audioHints = hints,
+            fps = Regex("""(?i)(\d{2,3}(?:\.\d+)?)\s*fps""").find(metadata)?.groupValues?.get(1)?.toDoubleOrNull(),
+            bitDepth = Regex("""(?i)\b(8|10|12)[ -]?bit\b""").find(metadata)?.groupValues?.get(1)?.toIntOrNull(),
+            hdr = if (Regex("""(?i)\bhdr(?:10\+?)?\b|dolby vision""").containsMatchIn(metadata)) true else null,
         )
     }
 
-    fun <T> order(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String): List<T> {
-        val environment = environment(context)
-        val options = items.mapIndexed { index, item -> option(index.toString().padStart(6, '0'), torrent(item), label(item)) }
-        return SourceSelectionPolicy.order(options, environment).map { items[it.id.toInt()] }
+    fun <T> decision(context: Context, items: List<T>, torrent: (T) -> Media.Torrent,
+                     label: (T) -> String, originalLanguage: String? = null): AdaptiveDecision =
+        AdaptivePlayback.decide(items.map { option(torrent(it), label(it)) }, profile(context, originalLanguage))
+
+    fun <T> order(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String,
+                  originalLanguage: String? = null): List<T> {
+        val options = items.map { option(torrent(it), label(it)) }
+        val byId = items.zip(options).groupBy { it.second.id }
+        val decision = AdaptivePlayback.decide(options, profile(context, originalLanguage))
+        val ordered = decision.ordered.mapNotNull { byId[it.id]?.firstOrNull()?.first }
+        val seen = ordered.map { identity(torrent(it)) }.toSet()
+        return ordered + items.filter { identity(torrent(it)) !in seen }
     }
 
-    fun <T> recommended(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String): T? {
-        val options = items.mapIndexed { index, item -> option(index.toString(), torrent(item), label(item)) }
-        val recommendation = SourceSelectionPolicy.recommend(options, environment(context)) ?: return null
-        return items[recommendation.source.id.toInt()]
+    fun <T> recommended(context: Context, items: List<T>, torrent: (T) -> Media.Torrent, label: (T) -> String,
+                        originalLanguage: String? = null): T? {
+        val options = items.map { option(torrent(it), label(it)) }
+        val source = AdaptivePlayback.decide(options, profile(context, originalLanguage)).source ?: return null
+        return items.getOrNull(options.indexOfFirst { it.id == source.id })
     }
 
     fun order(context: Context, torrents: List<Media.Torrent>): List<Media.Torrent> =

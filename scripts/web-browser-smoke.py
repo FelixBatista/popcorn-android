@@ -75,6 +75,14 @@ def main():
             [sys.executable, str(ROOT / "web/tests/prepare_fixture.py"), str(temp / "fixtures")],
             check=True,
         )
+        # A second local episode exercises selection and playback after returning from the player.
+        catalog_path = temp / "fixtures/catalog.json"
+        catalog = json.loads(catalog_path.read_text())
+        series = catalog["details"]["series:tt90000002"]["meta"]
+        if not any(video["id"] == "tt90000002:1:2" for video in series["videos"]):
+            series["videos"].append({"id": "tt90000002:1:2", "season": 1, "episode": 2, "title": "Segundo episódio"})
+            catalog["streams"]["series:tt90000002:1:2"] = catalog["streams"]["series:tt90000002:1:1"]
+        catalog_path.write_text(json.dumps(catalog, ensure_ascii=False))
         web_port = available_port()
         driver_port = available_port()
         while driver_port == web_port:
@@ -87,15 +95,18 @@ def main():
             WEB_PORT=str(web_port),
             WEB_DATA_DIR=str(temp / "data"),
             WEB_FIXTURES=str(temp / "fixtures/catalog.json"),
+            WEB_ROOT=str(ROOT / "web/client"),
         )
         server = browser = None
         session = None
         with (temp / "server.log").open("w+") as server_log, (temp / "driver.log").open("w+") as driver_log:
             try:
-                server = subprocess.Popen([str(SERVER)], env=env, stdout=server_log, stderr=subprocess.STDOUT)
+                server = subprocess.Popen([str(SERVER)], env=env, stdout=server_log, stderr=subprocess.STDOUT,
+                                          start_new_session=True)
                 wait_until(lambda: request(web, "GET", "/api/health").get("status") == "ok", "servidor")
                 browser = subprocess.Popen(
-                    [driver, "--port", str(driver_port)], stdout=driver_log, stderr=subprocess.STDOUT
+                    [driver, "--port", str(driver_port)], stdout=driver_log, stderr=subprocess.STDOUT,
+                    start_new_session=True
                 )
                 wait_until(lambda: request(webdriver, "GET", "/status")["value"]["ready"], "geckodriver")
                 result = request(
@@ -128,6 +139,45 @@ def main():
                 def exists(selector):
                     return execute("return !!document.querySelector(arguments[0])", selector)
 
+                def select_value(selector, value):
+                    execute("""
+                        const select = document.querySelector(arguments[0]);
+                        select.value = arguments[1];
+                        if (select.value !== arguments[1]) throw new Error('Opção indisponível');
+                        select.dispatchEvent(new Event('change', { bubbles: true }));
+                    """, selector, value)
+
+                def check_player_advances(name):
+                    wait_until(
+                        lambda: execute("""
+                            const video = document.querySelector('#detail-dialog video');
+                            return !!video && video.readyState >= 2 && video.currentTime > 0;
+                        """),
+                        f"início automático de {name}",
+                    )
+                    snapshot = execute("""
+                        const video = document.querySelector('#detail-dialog video');
+                        const hint = document.querySelector('.player-audio-hint');
+                        const message = document.querySelector('.player-message');
+                        const bounds = video.getBoundingClientRect();
+                        return {time: video.currentTime, muted: video.muted, controls: video.controls,
+                            inline: video.playsInline, autoplay: video.autoplay,
+                            hint: !!hint && !hint.hidden, message: !!message && !message.hidden,
+                            hintBelow: !hint || hint.hidden || hint.getBoundingClientRect().top >= bounds.bottom - 1,
+                            overlay: !!document.querySelector('#detail-dialog [data-action="resume"]')};
+                    """)
+                    if not (snapshot["controls"] and snapshot["inline"] and not snapshot["autoplay"]
+                            and not snapshot["overlay"] and not snapshot["message"]
+                            and snapshot["hint"] == snapshot["muted"] and snapshot["hintBelow"]):
+                        raise AssertionError(f"Controles ou estado de áudio incorretos: {snapshot}")
+                    wait_until(
+                        lambda: execute("""
+                            const video = document.querySelector('#detail-dialog video');
+                            return !!video && video.currentTime > arguments[0] + 0.15;
+                        """, snapshot["time"]),
+                        f"avanço do vídeo de {name} sem novo clique",
+                    )
+
                 def play_from_details(name, check_pending_player=False):
                     page = "#detail-dialog.title-page[open]"
                     play = page + ' [data-action="play"]:enabled'
@@ -151,7 +201,7 @@ def main():
                     """, page)
                     if not (
                         layout["title"] == name and "Assistir" in layout["action"]
-                        and layout["width"] <= 560 and layout["visible"]
+                        and (not check_pending_player or layout["width"] <= 560) and layout["visible"]
                         and abs(layout["left"]) <= 1 and abs(layout["top"]) <= 1
                         and abs(layout["right"] - layout["width"]) <= 1
                         and abs(layout["bottom"] - layout["height"]) <= 1
@@ -159,71 +209,98 @@ def main():
                     ):
                         raise AssertionError(f"Detalhes fora da tela ou ação indisponível: {layout}")
                     if check_pending_player:
-                        # Hold the play request and then report a partial buffer before readiness.
+                        # Keep the POST pending and move the monotonic UI clock across
+                        # the 5 s and 30 s thresholds without delaying the test.
                         execute("""
                             const original = window.fetch.bind(window);
-                            const sessionGate = new Promise(resolve => { window.releaseSessionRequest = resolve; });
-                            let reportedProgress = false;
+                            const originalNow = performance.now.bind(performance);
+                            window.testClockOffset = 0;
+                            Object.defineProperty(performance, 'now', {
+                                configurable: true, value: () => originalNow() + window.testClockOffset
+                            });
+                            window.playStops = [];
                             window.fetch = async (...args) => {
                                 const path = new URL(args[0], location.href).pathname;
                                 if (path === '/api/play') {
+                                    window.heldAttempt = JSON.parse(args[1].body).attemptId;
                                     await new Promise(resolve => { window.releasePlayRequest = resolve; });
-                                } else if (path === '/api/session') {
-                                    if (!reportedProgress) {
-                                        reportedProgress = true;
-                                        return new Response(JSON.stringify({ state: 'preparing', progress: 0.42 }),
-                                            { status: 200, headers: { 'Content-Type': 'application/json' } });
-                                    }
-                                    await sessionGate;
-                                    window.fetch = original;
                                 }
+                                if (path === '/api/stop') window.playStops.push(JSON.parse(args[1].body));
                                 return original(...args);
+                            };
+                            window.restorePendingTest = () => {
+                                window.fetch = original;
+                                delete performance.now;
+                                delete window.testClockOffset;
                             };
                         """)
                     click(play)
                     if check_pending_player:
                         wait_until(
-                            lambda: execute("return !!window.releasePlayRequest && !!document.querySelector('#detail-dialog video')"),
-                            "player antes de a sessão ficar pronta",
+                            lambda: execute("return !!window.releasePlayRequest && !!document.querySelector('.playback-preparation')"),
+                            "preparação antes da resposta de reprodução",
                         )
                         layout = execute("""
                             const panel = document.querySelector('#detail-dialog');
-                            const video = panel.querySelector('video');
-                            const bounds = video.getBoundingClientRect();
-                            const dialog = panel.getBoundingClientRect();
+                            const bounds = panel.getBoundingClientRect();
                             return {
                                 width: innerWidth, height: innerHeight,
                                 left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom,
-                                dialogLeft: dialog.left, dialogTop: dialog.top,
-                                controls: video.controls,
-                                loading: !panel.querySelector('.player-loading').hidden,
-                                text: panel.innerText,
-                                buttons: Array.from(panel.querySelectorAll('button')).map(b => b.dataset.action),
+                                video: !!panel.querySelector('video'),
+                                status: panel.querySelector('.preparation-status')?.textContent,
+                                title: panel.querySelector('#dialog-title')?.textContent,
+                                cancel: !panel.querySelector('[data-action="cancel"]').hidden,
+                                focus: document.activeElement?.id,
                             };
                         """)
                         if not (
-                            layout["controls"] and layout["loading"] and abs(layout["left"]) <= 1 and abs(layout["top"]) <= 1
+                            layout["width"] <= 560 and abs(layout["left"]) <= 1 and abs(layout["top"]) <= 1
                             and abs(layout["right"] - layout["width"]) <= 1
                             and abs(layout["bottom"] - layout["height"]) <= 1
-                            and abs(layout["dialogLeft"]) <= 1 and abs(layout["dialogTop"]) <= 1
-                            and not layout["text"].strip() and layout["buttons"] == ["close"]
+                            and not layout["video"] and layout["cancel"] and layout["title"] == name
+                            and layout["focus"] == "dialog-title"
                         ):
-                            raise AssertionError(f"Player contém conteúdo ou margens indevidas: {layout}")
-                        execute("window.releasePlayRequest(); delete window.releasePlayRequest;")
-                        wait_until(
-                            lambda: exists('#detail-dialog .player-loading[aria-valuenow="42"]:not([hidden])'),
-                            "progresso do pré-carregamento",
-                        )
-                        if not execute("return !document.querySelector('#detail-dialog video').hasAttribute('src')"):
-                            raise AssertionError("O vídeo foi conectado antes de a sessão ficar pronta.")
+                            raise AssertionError(f"Preparação fora do esperado: {layout}")
+                        execute("window.testClockOffset = 6000;")
+                        wait_until(lambda: exists('.preparation-explanation:not([hidden])'), "explicação de espera")
+                        execute("window.testClockOffset = 31000;")
+                        wait_until(lambda: exists('[data-action="retry"]:not([hidden])'), "ações após 30 segundos")
+                        if not exists('[data-action="back-options"]:not([hidden])'):
+                            raise AssertionError("Voltar às opções não foi oferecido.")
+                        attempt = execute("return window.heldAttempt")
+                        click('[data-action="cancel"]')
+                        wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após cancelar POST")
+                        wait_until(lambda: execute("return window.playStops.some(s => s.attemptId === arguments[0])", attempt),
+                                   "parada da tentativa pendente")
+                        execute("window.releasePlayRequest(); window.restorePendingTest();")
+                        # A late response cannot open a player. Start again with a controlled
+                        # buffering snapshot, then allow the real local session to proceed.
+                        execute("""
+                            const original = window.fetch.bind(window);
+                            let reported = false;
+                            window.fetch = async (...args) => {
+                                const path = new URL(args[0], location.href).pathname;
+                                if (path === '/api/session') {
+                                    if (!reported) {
+                                        reported = true;
+                                        return new Response(JSON.stringify({
+                                            state: 'preparing', phase: 'buffering', progress: 0.42
+                                        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                                    }
+                                    await new Promise(resolve => { window.releaseSessionRequest = resolve; });
+                                    window.fetch = original;
+                                }
+                                return original(...args);
+                            };
+                        """)
+                        click(play)
+                        wait_until(lambda: exists('.playback-preparation .player-loading[aria-valuenow="42"]'),
+                                   "reserva inicial medida")
+                        if exists('#detail-dialog video'):
+                            raise AssertionError("O vídeo foi montado antes de ready.")
+                        wait_until(lambda: execute("return !!window.releaseSessionRequest"), "consulta retida")
                         execute("window.releaseSessionRequest(); delete window.releaseSessionRequest;")
-                    wait_until(
-                        lambda: execute("""
-                            const video = document.querySelector('#detail-dialog video');
-                            return !!video && video.readyState >= 2 && video.currentTime > 0;
-                        """),
-                        f"reprodução direta de {name}",
-                    )
+                    check_player_advances(name)
 
                 def check_cancelled_preload():
                     # A pending status request must be aborted and its torrent session stopped.
@@ -266,7 +343,7 @@ def main():
 
                 def check_format_fallback(manual=False):
                     # Simulate a decoder failure before playback starts. Automatic
-                    # selection may retry at the same resolution, manual selection may not.
+                    # selection may retry another source, manual selection may not.
                     execute("""
                         const original = window.fetch.bind(window);
                         window.playAttempts = [];
@@ -293,8 +370,9 @@ def main():
                     """)
                     if manual:
                         click('#detail-dialog .versions summary')
+                        wait_until(lambda: exists('#detail-dialog [data-action="version"]'), "versões expandidas")
                         click('#detail-dialog [data-action="version"]')
-                        wait_until(lambda: exists('#detail-dialog .player-message:not([hidden])'), "erro de versão manual")
+                        wait_until(lambda: exists('#detail-dialog .playback-preparation [role="alert"]'), "erro de versão manual")
                         if execute("return window.playAttempts.length") != 1:
                             raise AssertionError("A versão manual foi trocada automaticamente.")
                     else:
@@ -310,6 +388,131 @@ def main():
                     click('#detail-dialog [data-action="close"]')
                     wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após tentativa")
 
+                def check_autoplay_gesture():
+                    # Exercise both browser policies while retaining the real video element.
+                    execute("""
+                        const proto = HTMLMediaElement.prototype;
+                        const play = proto.play;
+                        window.autoplayTest = { mode: 'blocked', calls: [] };
+                        proto.play = function() {
+                            const test = window.autoplayTest;
+                            test.calls.push({ muted: this.muted, src: this.getAttribute('src') });
+                            if (test.mode === 'blocked' || (test.mode === 'muted-only' && !this.muted))
+                                return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'));
+                            return play.call(this);
+                        };
+                        window.restoreAutoplay = () => {
+                            proto.play = play;
+                            delete window.autoplayTest;
+                        };
+                    """)
+                    click('#detail-dialog [data-action="play"]:enabled')
+                    wait_until(lambda: exists('#detail-dialog .player-message:not([hidden])'), "bloqueio das duas tentativas")
+                    blocked = execute("""
+                        const video = document.querySelector('#detail-dialog video');
+                        const box = document.querySelector('.player-message');
+                        const loading = document.querySelector('.player-loading');
+                        return {calls: window.autoplayTest.calls, paused: video.paused, inline: video.playsInline,
+                            controls: video.controls, autoplay: video.autoplay, loading: !loading.hidden,
+                            overlay: !!box.querySelector('button') || !!document.querySelector('[data-action="resume"]'),
+                            below: box.getBoundingClientRect().top >= video.getBoundingClientRect().bottom - 1};
+                    """)
+                    if not (len(blocked["calls"]) == 2 and [c["muted"] for c in blocked["calls"]] == [False, True]
+                            and blocked["calls"][0]["src"] == blocked["calls"][1]["src"]
+                            and blocked["paused"] and blocked["inline"] and blocked["controls"]
+                            and not blocked["autoplay"] and not blocked["loading"] and not blocked["overlay"]
+                            and blocked["below"]):
+                        raise AssertionError(f"Bloqueio de autoplay fora do esperado: {blocked}")
+                    # Keyboard input to the focused native video control supplies the gesture.
+                    execute("document.querySelector('#detail-dialog video').focus();")
+                    video = element('#detail-dialog video')
+                    request(webdriver, "POST", base + f"/element/{video}/value", {"text": " "})
+                    wait_until(lambda: execute("""
+                        const v = document.querySelector('#detail-dialog video');
+                        return !!v && v.readyState >= 2 && v.currentTime > 0;
+                    """), "reprodução pelo controle nativo")
+                    if execute("return window.autoplayTest.calls.length") != 2:
+                        raise AssertionError("A aplicação repetiu autoplay após o gesto nativo.")
+                    execute("document.querySelector('#detail-dialog video').pause();")
+                    wait_until(lambda: execute("return document.querySelector('#detail-dialog video').paused"), "pausa")
+                    execute("document.querySelector('#detail-dialog video').focus();")
+                    video = element('#detail-dialog video')
+                    request(webdriver, "POST", base + f"/element/{video}/value", {"text": " "})
+                    wait_until(lambda: execute("""
+                        const v = document.querySelector('#detail-dialog video');
+                        return !v.paused && v.currentTime > 0;
+                    """), "retomada")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após gesto")
+                    execute("window.autoplayTest.mode = 'muted-only'; window.autoplayTest.calls = [];")
+                    play_from_details("Filme de Teste")
+                    muted = execute("""
+                        const video = document.querySelector('#detail-dialog video');
+                        const hint = document.querySelector('.player-audio-hint');
+                        return { muted: video.muted, calls: window.autoplayTest.calls,
+                            hint: !!hint && !hint.hidden,
+                            below: !!hint && hint.getBoundingClientRect().top >= video.getBoundingClientRect().bottom - 1 };
+                    """)
+                    if not (muted["muted"] and muted["hint"] and muted["below"]
+                            and [c["muted"] for c in muted["calls"]] == [False, True]):
+                        raise AssertionError(f"Fallback mudo fora do esperado: {muted}")
+                    execute("window.restoreAutoplay(); delete window.restoreAutoplay;")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após autoplay mudo")
+
+                def check_360_fallback():
+                    # Supply two distinct 360p choices while retaining the real IDs.
+                    # Only the first session is synthetic, and no media is requested for it.
+                    wait_until(lambda: not exists('#detail-dialog[open]'), "fechamento dos detalhes")
+                    execute("""
+                        const original = window.fetch.bind(window);
+                        window.playAttempts = [];
+                        window.fetch = async (...args) => {
+                            const url = new URL(args[0], location.href);
+                            if (url.pathname === '/api/streams') {
+                                const response = await original(...args);
+                                const body = await response.json();
+                                const streams = body.streams.filter(s => /1080p/i.test(s.label));
+                                streams.forEach(s => { s.label = s.label.replace(/1080p/ig, '360p'); });
+                                return new Response(JSON.stringify({ streams }), {
+                                    status: 200, headers: { 'Content-Type': 'application/json' }
+                                });
+                            }
+                            if (url.pathname === '/api/play') {
+                                window.playAttempts.push(JSON.parse(args[1].body).sourceId);
+                                if (window.playAttempts.length === 1) return new Response(JSON.stringify({
+                                    sessionId: 'ui-test', url: '/video/ui-test'
+                                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                            }
+                            if (url.pathname === '/api/session' && url.searchParams.get('sessionId') === 'ui-test') {
+                                return new Response(JSON.stringify({ state: 'error', errorCode: 'metadata_timeout' }),
+                                    { status: 200, headers: { 'Content-Type': 'application/json' } });
+                            }
+                            if (url.pathname === '/api/stop' && JSON.parse(args[1].body).sessionId === 'ui-test') {
+                                return new Response('{}', { status: 200 });
+                            }
+                            return original(...args);
+                        };
+                        window.restore360 = () => { window.fetch = original; };
+                    """)
+                    click('[data-title-id="tt90000001"]')
+                    wait_until(lambda: exists('#quality-select option[value="360"]'), "opções 360p")
+                    select_value('#quality-select', '360')
+                    click('#detail-dialog [data-action="play"]:enabled')
+                    wait_until(lambda: execute("""
+                        const v = document.querySelector('#detail-dialog video');
+                        return window.playAttempts.length === 2 && !!v && v.currentTime > 0;
+                    """), "alternativa 360p")
+                    if not execute("return window.playAttempts[0] !== window.playAttempts[1]"):
+                        raise AssertionError("A alternativa repetiu a mesma fonte.")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno 360p")
+                    wait_until(lambda: execute("return document.querySelector('#quality-select')?.value === '360'"),
+                               "resolução preservada")
+                    execute("window.restore360(); delete window.restore360;")
+                    click('#detail-dialog [data-action="close"]')
+                    wait_until(lambda: not exists('#detail-dialog[open]'), "fechamento após alternativa")
+
                 request(webdriver, "POST", base + "/window/rect", {"width": 390, "height": 900})
                 request(webdriver, "POST", base + "/url", {"url": web})
                 wait_until(lambda: exists('[data-title-id="tt90000001"]'), "cartão do filme")
@@ -319,8 +522,18 @@ def main():
                 wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "volta aos detalhes")
                 check_cancelled_preload()
                 check_format_fallback()
-                wait_until(lambda: exists('#detail-dialog [data-action="version"]'), "versões disponíveis")
+                wait_until(lambda: exists('#detail-dialog .versions:not([hidden]) summary'), "versões disponíveis")
                 check_format_fallback(manual=True)
+                check_autoplay_gesture()
+                wait_until(lambda: exists('#preferred-audio'), "preferência de áudio")
+                select_value('#preferred-audio', 'pt-PT')
+                request(webdriver, "POST", base + "/refresh", {})
+                wait_until(lambda: execute("return document.readyState === 'complete'"), "recarga")
+                if not exists('#preferred-audio'):
+                    wait_until(lambda: exists('[data-title-id="tt90000001"]'), "filme após recarga")
+                    click('[data-title-id="tt90000001"]')
+                wait_until(lambda: execute("return document.querySelector('#preferred-audio')?.value === 'pt-PT'"),
+                           "preferência de áudio persistida")
                 wait_until(lambda: exists('#quality-select:enabled'), "resoluções disponíveis")
                 qualities = execute("""
                     const select = document.querySelector('#quality-select');
@@ -332,13 +545,14 @@ def main():
                 """)
                 if qualities != ["", "Automática", "1080p", "720p"]:
                     raise AssertionError(f"Resolução padrão ou opções incorretas: {qualities}")
-                click('#quality-select option[value="1080"]')
+                select_value('#quality-select', '1080')
                 play_from_details("Filme de Teste")
                 click('#detail-dialog [data-action="close"]')
                 wait_until(lambda: exists('#detail-dialog [data-action="favorite"]'), "volta aos detalhes")
                 click('#detail-dialog [data-action="favorite"]')
                 click('#detail-dialog [data-action="close"]')
                 wait_until(lambda: not exists("#detail-dialog[open]"), "fechamento dos detalhes")
+                check_360_fallback()
                 click('nav [data-view="lista"]')
                 wait_until(lambda: exists('[data-title-id="tt90000001"]'), "lista salva")
                 search = element("#search-input")
@@ -347,8 +561,19 @@ def main():
                 click('[data-title-id="tt90000002"]')
                 wait_until(lambda: exists("#season-select option:checked"), "temporada selecionada")
                 wait_until(lambda: exists("#episode-select option:checked"), "episódio selecionado")
+                request(webdriver, "POST", base + "/window/rect", {"width": 1100, "height": 800})
                 play_from_details("Série de Teste")
-                print("OK: Firefox validou tela cheia mobile, reprodução direta, lista, busca e episódios.")
+                click('#detail-dialog [data-action="close"]')
+                wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno aos episódios")
+                wait_until(lambda: exists('#episode-select option[value="tt90000002:1:2"]'), "segundo episódio")
+                select_value('#episode-select', 'tt90000002:1:2')
+                play_from_details("Série de Teste")
+                if not execute("""
+                    const video = document.querySelector('#detail-dialog video');
+                    return video.getAttribute('aria-label').includes('T1 E2');
+                """):
+                    raise AssertionError("O episódio selecionado não foi reproduzido.")
+                print("OK: Firefox validou autoplay, áudio persistido, gesto nativo, pausa, fallback e troca de episódio.")
             except Exception:
                 server_log.flush()
                 server_log.seek(0)

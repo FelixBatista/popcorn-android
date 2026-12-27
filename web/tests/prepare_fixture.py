@@ -44,10 +44,12 @@ def prepare(directory: Path) -> Path:
     video = directory / "video.mp4"
     torrent = directory / "video.torrent"
     downloaded = directory / "data" / "downloads" / "video.mp4"
-    if any(path.exists() for path in (destination, video, torrent, downloaded)):
+    alternative = directory / "video-alternativo.mp4"
+    if any(path.exists() for path in (destination, video, alternative, torrent, downloaded)):
         raise FileExistsError("O destino já contém arquivos da fixture")
     shutil.copyfile(CATALOG, destination)
     shutil.copyfile(VIDEO, video)
+    shutil.copyfile(VIDEO, alternative)
     torrent.write_bytes(local_torrent(video.read_bytes()))
     downloaded.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(video, downloaded)

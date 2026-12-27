@@ -190,6 +190,12 @@ class WebIntegrationTest(unittest.TestCase):
                             break
                         time.sleep(0.1)
                     self.assertEqual(state["state"], "ready", state)
+                    self.assertEqual(state["phase"], "ready")
+                    self.assertEqual(state["progress"], 1)
+                    self.assertGreaterEqual(state["elapsedMs"], 0)
+                    self.assertGreaterEqual(state["stalledMs"], 0)
+                    self.assertIsNone(state["errorCode"])
+                    self.assertNotIn("magnet:", json.dumps(state))
                     video_url = result["url"]
                     self.assertTrue(video_url.startswith("/api/video/"))
                     status, headers, content = self.request(video_url, headers={"Range": "bytes=0-63"})
@@ -224,6 +230,37 @@ class WebIntegrationTest(unittest.TestCase):
                 status, _, body = self.request(path)
                 self.assertIn(status, (400, 403, 404))
                 self.assertNotIn(b"rootProject.name", body)
+
+    def test_attempt_cancellation_and_idempotent_play(self):
+        status, result = self.api("/api/streams?type=movie&id=tt90000001")
+        self.assertEqual(status, 200)
+        source = result["streams"][0]["id"]
+        before = "a" * 32
+        after = "b" * 32
+        for _ in range(2):
+            self.assertEqual(self.api("/api/stop", "POST", {"attemptId": before})[0], 200)
+        status, _ = self.api("/api/play", "POST", {"sourceId": source, "attemptId": before})
+        self.assertEqual(status, 409)
+
+        status, first = self.api("/api/play", "POST", {"sourceId": source, "attemptId": after})
+        self.assertEqual(status, 200)
+        try:
+            status, repeated = self.api("/api/play", "POST", {"sourceId": source, "attemptId": after})
+            self.assertEqual(status, 200)
+            self.assertEqual(first["sessionId"], repeated["sessionId"])
+            self.assertEqual(self.api("/api/stop", "POST", {"attemptId": after})[0], 200)
+            self.assertEqual(self.api("/api/session?sessionId=" + first["sessionId"])[0], 404)
+            self.assertEqual(self.api(first["url"])[0], 404)
+            self.assertEqual(self.api("/api/stop", "POST", {"attemptId": after})[0], 200)
+            self.assertEqual(self.api("/api/play", "POST", {"sourceId": source, "attemptId": after})[0], 409)
+        finally:
+            self.api("/api/stop", "POST", {"sessionId": first["sessionId"]})
+        for invalid in ("short", "z" * 32, 123, None):
+            with self.subTest(attempt=invalid):
+                self.assertEqual(self.api("/api/play", "POST", {"sourceId": source, "attemptId": invalid})[0], 400)
+        self.assertEqual(self.api("/api/stop", "POST", {
+            "sessionId": first["sessionId"], "attemptId": after
+        })[0], 400)
 
     def test_manual_source_validation(self):
         magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"

@@ -1,0 +1,13 @@
+   1.4s  Servidor isolado pronto
+   1.6s  Firefox usa sua política padrão de autoplay
+   5.3s  Fontes 360p disponíveis: 1
+   5.4s  Preparação da fonte 360p iniciada
+   5.4s  API {}
+   6.0s  API {"route": "/api/session", "state": "preparing", "phase": "starting", "progress": 0}
+   6.6s  API {"route": "/api/session", "state": "preparing", "phase": "metadata", "progress": 0, "discovery": {"dhtRunning": false, "dhtNodes": 0, "trackerReplies": 0, "trackerErrors": 0, "trackerPeers": 0}}
+   7.2s  API {"route": "/api/session", "state": "preparing", "phase": "buffering", "progress": 0, "discovery": {"peers": 0, "dhtRunning": false, "dhtNodes": 0, "trackersAccepted": 1, "trackerReplies": 1, "trackerErrors": 0, "trackerPeers": 1, "seeds": 0, "payloadBytes": 0, "payloadRate": 0}}
+   9.0s  API {"route": "/api/session", "state": "ready", "phase": "ready", "progress": 1, "discovery": {"peers": 0, "dhtRunning": false, "dhtNodes": 0, "trackersAccepted": 1, "trackerReplies": 1, "trackerErrors": 0, "trackerPeers": 1, "seeds": 0, "payloadBytes": 147441, "payloadRate": 0}}
+   9.0s  Leitura HTTP 206, 64 bytes, Content-Range presente
+   9.0s  PASSOU: primeiro quadro e relógio avançando, áudio ativo
+   9.0s  Encerramento da sessão HTTP 200
+  10.6s  Processos isolados encerrados

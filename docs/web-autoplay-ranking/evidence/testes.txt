@@ -1,0 +1,35 @@
+Verificação em 27 de dezembro de 2026
+
+Gradle
+./gradlew --offline :shared:desktopTest :web-server:test :torrent-engine:test
+60 testes shared, 25 web-server e 12 torrent-engine. Nenhuma falha.
+
+JavaScript
+node --test web/tests/*.test.cjs
+47 aprovados, zero falhas.
+
+API
+WEB_TEST_DIST=1 python3 -m unittest discover -s web/tests -v
+9 aprovados.
+
+Firefox
+python3 scripts/web-browser-smoke.py
+Aprovado para autoplay, pausa, gesto nativo, troca de episódio, alternativas e preferência persistida.
+python3 scripts/web-language-ranking-e2e.py
+Aprovado para prioridade de idioma, fallback de idioma e resolução, persistência e autoplay mudo sem clique adicional.
+python3 scripts/web-torrent-browser-e2e.py
+Aprovado com torrent sintético local, leitura HTTP 206, primeiro quadro e relógio avançando.
+
+WebKitGTK
+xvfb-run -a /usr/bin/python3 scripts/web-torrent-webkit-smoke.py --simulate-blocked-audio
+Aprovado com torrent sintético e bloqueio de áudio simulado. O ambiente emitiu avisos de aceleração gráfica e WebVTT.
+
+Ray Gunn em 360p
+python3 scripts/web-torrent-browser-e2e.py --ray-gunn --automatic
+Duas fontes disponíveis. A reprodução não começou. A última tentativa terminou em metadata_timeout, com zero peers conectados e zero bytes de vídeo recebidos.
+python3 scripts/web-torrent-browser-e2e.py --ray-gunn --source-index 1
+A reprodução não começou. A preparação chegou ao buffering e terminou em buffer_timeout, com zero bytes de vídeo recebidos.
+
+catalogo-ordem.log registra a consulta de metadados de Ray Gunn e Parasite com capacidades de navegador simuladas. A ordenação inicial permaneceu estável ao inverter os resultados. Os detalhes consultados não informaram o idioma original.
+
+O teste em Safari de um iPhone físico permanece pendente. As capturas usam catálogo e vídeo sintéticos.

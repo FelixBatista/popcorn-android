@@ -4,6 +4,10 @@ import kotlinx.serialization.json.*
 import org.popcorntime.shared.CatalogCodec
 import org.popcorntime.shared.CatalogPaths
 import org.popcorntime.shared.CatalogTitle
+import org.popcorntime.shared.LanguageCodes
+import org.popcorntime.shared.SourceEnvironment
+import org.popcorntime.shared.SourceOption
+import org.popcorntime.shared.SourceSelectionPolicy
 import org.popcorntime.shared.StreamSource
 import org.popcorntime.shared.TitleType
 import java.net.HttpURLConnection
@@ -15,8 +19,12 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 internal val json = Json { ignoreUnknownKeys = true }
+private const val MAX_PROVIDER_STREAMS = 2048
+private const val MAX_API_STREAMS = 1024
 
 internal data class PlayableSource(
     val label: String,
@@ -25,6 +33,14 @@ internal data class PlayableSource(
     val fixtureFile: Path? = null,
     val fixtureTorrent: Path? = null,
     val filename: String? = null,
+    val seeds: Int? = null,
+    val audioLanguages: Set<String> = emptySet(),
+    val audioEvidence: String = "unknown",
+    val languageHints: Set<String> = emptySet(),
+    val subtitleLanguages: Set<String> = emptySet(),
+    val sizeBytes: Long? = null,
+    val durationMs: Long? = null,
+    val bitrateKbps: Long? = null,
 )
 
 internal interface MediaProvider {
@@ -33,55 +49,351 @@ internal interface MediaProvider {
     fun streams(type: TitleType, id: String): List<PlayableSource>
 }
 
-internal fun StreamSource.playable(): PlayableSource? =
-    normalizeMagnet(location)?.let { PlayableSource(label, fileIndex, magnet = it, filename = filename) }
+// These public UDP trackers are used only for remote catalog streams with no tracker parameter.
+// Announcing reveals the torrent info-hash and the client's IP to each tracker. Set
+// WEB_PUBLIC_TRACKERS=off to disable the fallback. Manual magnets and fixtures never use it.
+// List source https://ngosang.github.io/trackerslist/
+private val publicUdpTrackers = listOf(
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
+)
 
-/** Only retain torrent identifiers and public trackers. Discard external seed URLs and other extensions. */
-internal fun normalizeMagnet(raw: String): String? {
-    if (raw.length !in 10..8192 || !raw.startsWith("magnet:?", ignoreCase = true)) return null
-    val pairs = try {
-        raw.substringAfter('?').split('&').take(100).map {
-            val key = URLDecoder.decode(it.substringBefore('='), StandardCharsets.UTF_8)
-            val value = URLDecoder.decode(it.substringAfter('=', ""), StandardCharsets.UTF_8)
-            key to value
+internal fun publicTrackersEnabled(value: String?): Boolean = !value.orEmpty().trim().equals("off", true)
+
+internal fun StreamSource.playable(
+    usePublicTrackers: Boolean = false,
+    normalizer: TrackerNormalizer = trackerNormalizer,
+    lookupBudget: TrackerLookupBudget? = null,
+): PlayableSource? {
+    val original = normalizer.normalize(location, lookupBudget) ?: return null
+    // An invalid or private tracker still counts as a supplied tracker. Never replace a
+    // provider's explicit tracker choice with third-party announcements.
+    val hasTracker = runCatching {
+        location.substringAfter('?', "").split('&').any {
+            URLDecoder.decode(it.substringBefore('='), StandardCharsets.UTF_8).equals("tr", true)
         }
-    } catch (_: IllegalArgumentException) { return null }
-    val hash = pairs.firstOrNull { (key, value) ->
-        key.equals("xt", true) && value.matches(Regex("urn:btih:(?:[a-fA-F0-9]{40}|[a-zA-Z2-7]{32})", RegexOption.IGNORE_CASE))
-    }?.second ?: return null
-    fun encode(value: String) = java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
-    return buildString {
-        append("magnet:?xt=").append(hash)
-        pairs.firstOrNull { it.first.equals("dn", true) }?.second?.take(256)?.let { append("&dn=").append(encode(it)) }
-        pairs.filter { it.first.equals("tr", true) }.take(12).forEach { (_, tracker) ->
-            val uri = runCatching { URI(tracker) }.getOrNull()
-            val scheme = uri?.scheme?.lowercase()
-            if (uri != null && scheme in setOf("udp", "http", "https") &&
-                uri.host != null && uri.userInfo == null && uri.rawFragment == null &&
-                (uri.port in 1..65535 || (uri.port == -1 && scheme != "udp"))) {
-                val host = uri.host.removeSurrounding("[", "]")
-                val addresses = publicAddresses(host)
-                val address = addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull()
-                // A hostname cannot be pinned for TLS without changing its certificate identity.
-                val numericHost = host.contains(':') || host.matches(Regex("[0-9.]+"))
-                if (address != null && (scheme != "https" || numericHost)) {
-                    val literal = if (address is Inet6Address) "[${address.hostAddress}]" else address.hostAddress
-                    val pinned = buildString {
-                        append(uri.scheme.lowercase()).append("://").append(literal)
-                        if (uri.port != -1) append(':').append(uri.port)
-                        append(uri.rawPath.orEmpty())
-                        uri.rawQuery?.let { append('?').append(it) }
-                    }
-                    append("&tr=").append(encode(pinned))
+    }.getOrDefault(true)
+    val magnet = if (usePublicTrackers && !hasTracker) {
+        val augmented = original.magnet + publicUdpTrackers.joinToString("") {
+            "&tr=" + java.net.URLEncoder.encode(it, StandardCharsets.UTF_8)
+        }
+        normalizer.normalize(augmented, lookupBudget)?.magnet ?: original.magnet
+    } else original.magnet
+    return withMetadata(PlayableSource(label, fileIndex, magnet = magnet))
+}
+
+// Flags are interpreted only in an explicitly marked audio section, or retained as
+// uncertain hints when a whole line consists of flags. Multilingual countries
+// without a clear convention are deliberately absent.
+private val languageFlags = linkedMapOf(
+    "🇬🇧" to "en-GB", "🇺🇸" to "en-US", "🇧🇷" to "pt-BR", "🇵🇹" to "pt-PT",
+    "🇫🇷" to "fr", "🇮🇹" to "it", "🇩🇪" to "de", "🇪🇸" to "es",
+    "🇯🇵" to "ja", "🇰🇷" to "ko", "🇷🇺" to "ru", "🇵🇱" to "pl",
+    "🇲🇽" to "es-MX", "🇦🇷" to "es-AR", "🇹🇷" to "tr",
+)
+private val audioMarker = Regex(
+    """(?<![\p{L}\d])(?:multi[\s-]+audio|audio|áudio|dubbing|dubbed|dublagem|dublado|dublada)\s*(?::|=|/|\||[–—]|\s-\s)\s*""",
+    RegexOption.IGNORE_CASE)
+private val subtitleMarker = Regex(
+    """(?<![\p{L}\d])(?:eng(?:lish)?[ ._-]*subs?|subtitles?|subs?|legendas?|leg)(?![\p{L}\d])""",
+    RegexOption.IGNORE_CASE)
+private val subtitleField = Regex(
+    """(?<![\p{L}\d])(?:subtitles?|subs?|legendas?|leg)\s*[:=]\s*""", RegexOption.IGNORE_CASE)
+private val nextField = Regex(
+    """(?<![\p{L}\d])(?:seeds?|seeders?|size|video|codec|quality|resolution)\s*[:=]""", RegexOption.IGNORE_CASE)
+private val seedPatterns = listOf(
+    Regex("""👤\uFE0F?\s*([0-9]+)(?![\p{L}\d_.,]|\s*/\s*\d)"""),
+    Regex("""(?<![\p{L}\d])(?:seeds?|seeders?)\s*[:=]\s*([0-9]+)(?![\p{L}\d_.,]|\s*/\s*\d)""", RegexOption.IGNORE_CASE),
+    Regex("""(?<![\p{L}\d_.,])([0-9]+)\s+(?:seeds?|seeders?)(?![\p{L}\d_])""", RegexOption.IGNORE_CASE),
+)
+
+internal data class LabelEvidence(
+    val audio: Set<String>, val hints: Set<String>, val subtitles: Set<String>, val seeds: Int?,
+)
+
+/** Parse only marked sections of the original label, before any display truncation. */
+internal fun labelEvidence(label: String): LabelEvidence {
+    val audio = linkedSetOf<String>()
+    val hints = linkedSetOf<String>()
+    val subtitles = linkedSetOf<String>()
+    fun declared(segment: String): Set<String> {
+        var text = segment
+        languageFlags.forEach { (flag, code) -> text = text.replace(flag, " " + code + " ") }
+        return LanguageCodes.inDeclaredText(text)
+    }
+    val original = label.take(65_536)
+    var subtitleSection = false
+    for (line in original.lineSequence()) {
+        val subOnLine = subtitleMarker.find(line)
+        val possibleAudio = audioMarker.find(line)
+        val marker = possibleAudio?.takeIf { subOnLine == null || it.range.first < subOnLine.range.first }
+        if (marker != null) subtitleSection = false
+        if (marker != null) {
+            val tail = line.substring(marker.range.last + 1)
+            val sub = subtitleMarker.find(tail)
+            val field = nextField.find(tail)
+            val end = listOfNotNull(sub?.range?.first, field?.range?.first).minOrNull() ?: tail.length
+            val segment = tail.substring(0, end)
+            // A trailing bare subtitle marker after flags does not identify which
+            // flags belong to audio. A field separator or colon makes the scope clear.
+            val ambiguous = sub != null && end == sub.range.first &&
+                languageFlags.keys.any { it in segment } &&
+                !segment.trimEnd().endsWithAny("/", "|", ";", ",") &&
+                !tail.substring(sub.range.last + 1).trimStart().startsWith(":")
+            if (!ambiguous) audio.addAll(declared(segment))
+        } else if (!subtitleSection && subOnLine == null) {
+            var remainder = line.trim()
+            val found = linkedSetOf<String>()
+            for ((flag, code) in languageFlags) {
+                if (flag in remainder) {
+                    found.add(code)
+                    remainder = remainder.replace(flag, "")
                 }
             }
+            if (found.isNotEmpty() && remainder.all { it.isWhitespace() || it in "/|,+" }) hints.addAll(found)
         }
+        if (subOnLine != null) subtitleSection = true
+        subtitleField.find(line)?.let { match ->
+            val tail = line.substring(match.range.last + 1)
+            val end = nextField.find(tail)?.range?.first ?: tail.length
+            subtitles.addAll(declared(tail.substring(0, end)))
+        }
+    }
+    val seeds = seedPatterns.asSequence().flatMap { it.findAll(original) }
+        .mapNotNull { it.groupValues[1].toIntOrNull() }.distinct().toList().singleOrNull()
+    return LabelEvidence(audio.take(16).toSet(), hints.take(16).toSet(), subtitles.take(16).toSet(), seeds)
+}
+
+private fun String.endsWithAny(vararg suffixes: String): Boolean = suffixes.any(::endsWith)
+
+private fun StreamSource.withMetadata(source: PlayableSource): PlayableSource {
+    val parsed = labelEvidence(label)
+    val structured = audioLanguages.isNotEmpty()
+    val explicit = !structured && parsed.audio.isNotEmpty()
+    return source.copy(
+        filename = filename ?: source.filename,
+        seeds = seeds ?: parsed.seeds,
+        audioLanguages = if (structured) audioLanguages else parsed.audio,
+        audioEvidence = if (structured) "structured" else if (explicit) "explicit" else "unknown",
+        languageHints = parsed.hints,
+        subtitleLanguages = subtitleLanguages.ifEmpty { parsed.subtitles },
+        sizeBytes = sizeBytes, durationMs = durationMs, bitrateKbps = bitrateKbps,
+    )
+}
+
+/** The reason counts stay on the server and never include tracker destinations. */
+internal enum class TrackerDiscard {
+    INVALID, DUPLICATE, DNS_BUDGET, DNS_FAILURE, NON_PUBLIC, HTTP_HOSTNAME, LIMIT
+}
+
+/** Limits new DNS lookups across every source in one provider response. */
+internal class TrackerLookupBudget(private var remaining: Int = 32) {
+    fun take(): Boolean {
+        if (remaining <= 0) return false
+        remaining--
+        return true
     }
 }
 
-private val hostCache = object : LinkedHashMap<String, Pair<Long, List<InetAddress>>>(128, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<InetAddress>>>): Boolean = size > 512
+internal data class NormalizedMagnet(
+    val magnet: String,
+    val trackersAccepted: Int,
+    val discarded: Map<TrackerDiscard, Int>,
+)
+
+/** Limits DNS lookups independently of accepted trackers and pins all destinations. */
+internal class TrackerNormalizer(
+    private val resolver: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    private val nanoTime: () -> Long = System::nanoTime,
+    private val dnsBudget: Int = 32,
+) {
+    private val cache = object : LinkedHashMap<String, Pair<Long, List<InetAddress>>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<InetAddress>>>): Boolean =
+            size > 512
+    }
+    private val ttl = TimeUnit.SECONDS.toNanos(60)
+
+    fun normalize(raw: String, lookupBudget: TrackerLookupBudget? = null): NormalizedMagnet? {
+        if (raw.length !in 10..8192 || !raw.startsWith("magnet:?", ignoreCase = true)) return null
+        val pairs = try {
+            raw.substringAfter('?').split('&').take(100).map {
+                URLDecoder.decode(it.substringBefore('='), StandardCharsets.UTF_8) to
+                    URLDecoder.decode(it.substringAfter('=', ""), StandardCharsets.UTF_8)
+            }
+        } catch (_: IllegalArgumentException) { return null }
+        val hash = pairs.firstOrNull { (key, value) ->
+            key.equals("xt", true) && value.matches(Regex("urn:btih:(?:[a-fA-F0-9]{40}|[a-zA-Z2-7]{32})", RegexOption.IGNORE_CASE))
+        }?.second ?: return null
+
+        val discarded = mutableMapOf<TrackerDiscard, Int>()
+        fun discard(reason: TrackerDiscard) { discarded[reason] = (discarded[reason] ?: 0) + 1 }
+        val budget = lookupBudget ?: TrackerLookupBudget(dnsBudget)
+        val seen = mutableSetOf<String>()
+        val pinned = linkedSetOf<String>()
+        for ((key, tracker) in pairs) {
+            if (!key.equals("tr", true)) continue
+            val uri = runCatching { URI(tracker) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase(Locale.ROOT)
+            val host = uri?.host?.removeSurrounding("[", "]")?.lowercase(Locale.ROOT)
+            if (uri == null || scheme !in setOf("udp", "http", "https") || host.isNullOrEmpty() ||
+                uri.userInfo != null || uri.rawFragment != null || host.contains('%') ||
+                !(uri.port in 1..65535 || (uri.port == -1 && scheme != "udp")) ||
+                host.trimEnd('.') == "localhost" || host.trimEnd('.').endsWith(".localhost") ||
+                host.trimEnd('.').endsWith(".local")) {
+                discard(TrackerDiscard.INVALID)
+                continue
+            }
+            val numeric = host.contains(':') || host.matches(Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}"))
+            if (!numeric && host.matches(Regex("[0-9.]+"))) {
+                discard(TrackerDiscard.INVALID)
+                continue
+            }
+            // HTTP transports need the original Host and TLS identity. Until the engine can pin
+            // both safely, only accept an already numeric HTTP(S) destination.
+            if (scheme != "udp" && !numeric) {
+                discard(TrackerDiscard.HTTP_HOSTNAME)
+                continue
+            }
+            val port = if (uri.port == -1 && scheme == "http") 80 else if (uri.port == -1 && scheme == "https") 443 else uri.port
+            val trackerKey = "$scheme|$host|$port|${uri.rawPath.orEmpty()}|${uri.rawQuery.orEmpty()}"
+            if (!seen.add(trackerKey)) {
+                discard(TrackerDiscard.DUPLICATE)
+                continue
+            }
+            val addresses: List<InetAddress> = if (numeric) {
+                runCatching { listOf(InetAddress.getByName(host)) }.getOrDefault(emptyList())
+            } else {
+                val now = nanoTime()
+                val cached = synchronized(cache) { cache[host]?.takeIf { now - it.first < ttl }?.second }
+                if (cached != null) cached
+                else {
+                    if (!budget.take()) {
+                        discard(TrackerDiscard.DNS_BUDGET)
+                        continue
+                    }
+                    val resolved = runCatching { resolver(host) }.getOrDefault(emptyList())
+                    synchronized(cache) { cache[host] = now to resolved }
+                    resolved
+                }
+            }
+            if (addresses.isEmpty()) {
+                discard(TrackerDiscard.DNS_FAILURE)
+                continue
+            }
+            if (!addresses.all(::isPublicAddress)) {
+                discard(TrackerDiscard.NON_PUBLIC)
+                continue
+            }
+            val address = addresses.firstOrNull { it is Inet4Address } ?: addresses.first()
+            val literal = if (address is Inet6Address) "[${address.hostAddress}]" else address.hostAddress
+            val destination = buildString {
+                append(scheme).append("://").append(literal)
+                if (uri.port != -1) append(':').append(uri.port)
+                append(uri.rawPath.orEmpty())
+                uri.rawQuery?.let { append('?').append(it) }
+            }
+            if (destination in pinned) {
+                discard(TrackerDiscard.DUPLICATE)
+            } else if (pinned.size >= 12) {
+                discard(TrackerDiscard.LIMIT)
+            } else {
+                pinned.add(destination)
+            }
+        }
+        fun encode(value: String) = java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+        val magnet = buildString {
+            append("magnet:?xt=urn:btih:").append(hash.substringAfterLast(':'))
+            pairs.firstOrNull { it.first.equals("dn", true) }?.second?.take(256)?.let { append("&dn=").append(encode(it)) }
+            pinned.forEach { append("&tr=").append(encode(it)) }
+        }
+        return NormalizedMagnet(magnet, pinned.size, discarded.toMap())
+    }
 }
+
+private val trackerNormalizer = TrackerNormalizer()
+
+/** Only retain torrent identifiers and validated, pinned trackers. */
+internal fun normalizeMagnet(raw: String): String? = trackerNormalizer.normalize(raw)?.magnet
+
+/** Identifies the same torrent file across provider results and opaque source handles. */
+internal fun PlayableSource.torrentIdentity(): String? {
+    val hash = magnet?.substringAfter("magnet:?xt=urn:btih:", "")?.substringBefore('&')
+        ?.takeIf { it.matches(Regex("[a-fA-F0-9]{40}|[a-zA-Z2-7]{32}")) } ?: return null
+    val hex = if (hash.length == 40) hash.lowercase(Locale.ROOT) else {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        val bytes = StringBuilder()
+        var bits = 0
+        var value = 0
+        for (char in hash.uppercase(Locale.ROOT)) {
+            value = (value shl 5) or alphabet.indexOf(char)
+            bits += 5
+            if (bits >= 8) {
+                bits -= 8
+                bytes.append("%02x".format((value shr bits) and 255))
+            }
+        }
+        bytes.toString()
+    }
+    return "$hex:${fileIndex ?: "auto"}"
+}
+
+/** An internal identity is never sent to the browser. */
+private fun PlayableSource.selectionIdentity(): String =
+    torrentIdentity()?.let { "torrent:$it" }
+        ?: fixtureTorrent?.let { "fixture-torrent:$it:$fileIndex" }
+        ?: fixtureFile?.let { "fixture-file:$it" }
+        ?: "source:$fileIndex\u0000$filename\u0000$label"
+
+private fun mergeSources(group: List<PlayableSource>): PlayableSource {
+    val first = group.first()
+    val label = group.sortedWith(compareByDescending<PlayableSource> { it.label.length }.thenBy { it.label }).first().label
+    val evidence = when {
+        group.any { it.audioEvidence == "structured" && it.audioLanguages.isNotEmpty() } -> "structured"
+        group.any { it.audioEvidence == "explicit" && it.audioLanguages.isNotEmpty() } -> "explicit"
+        else -> "unknown"
+    }
+    fun languages(values: Sequence<String>) = values.distinct().sorted().take(16).toSet()
+    return first.copy(
+        label = label,
+        filename = group.mapNotNull { it.filename }.minOrNull(),
+        seeds = group.mapNotNull { it.seeds }.maxOrNull(),
+        audioEvidence = evidence,
+        audioLanguages = languages(group.asSequence().filter { it.audioEvidence == evidence }
+            .flatMap { it.audioLanguages.asSequence() }),
+        languageHints = languages(group.asSequence().flatMap { it.languageHints.asSequence() }),
+        subtitleLanguages = languages(group.asSequence().flatMap { it.subtitleLanguages.asSequence() }),
+        sizeBytes = group.mapNotNull { it.sizeBytes }.maxOrNull(),
+        durationMs = group.mapNotNull { it.durationMs }.maxOrNull(),
+        bitrateKbps = group.mapNotNull { it.bitrateKbps }.maxOrNull(),
+    )
+}
+
+/**
+ * Keep transport order while merging duplicate metadata. Rank only by availability
+ * and stable identity here. Browser-local codec and language choices rank the result.
+ */
+internal fun prepareSources(found: List<PlayableSource>): List<Pair<PlayableSource, Int>> {
+    val groups = found.take(MAX_PROVIDER_STREAMS).groupBy { it.selectionIdentity() }.entries
+    val merged = groups.map { (id, entries) -> id to mergeSources(entries) }
+    val order = SourceSelectionPolicy.order(
+        merged.map { (id, source) -> SourceOption(id = id, seeds = source.seeds) },
+        SourceEnvironment(),
+    ).mapIndexed { index, option -> option.id to index }.toMap()
+    // Apply the response limit after ranking so a late, well-seeded source is
+    // retained. Preserve transport order among the selected entries.
+    return merged.filter { (id, _) -> order.getValue(id) < MAX_API_STREAMS }
+        .map { (id, source) -> source to order.getValue(id) }
+}
+
+private val privateUri = Regex("""(?i)(?:magnet:\?|(?:https?|udp|file)://)\S+""")
+private val privateHash = Regex("""(?i)(?<![a-z0-9])(?:[a-f0-9]{40,64}|[a-z2-7]{32})(?![a-z0-9])""")
+private val privatePath = Regex("""(?<![\p{L}\d])(?:[A-Za-z]:[\\/]|/(?!/)[\w.-]+/|\\\\)\S*""")
+
+/** Strip private locations and torrent identifiers from display-only text. */
+internal fun publicSourceText(value: String, limit: Int): String =
+    value.replace(privateUri, "").replace(privateHash, "").replace(privatePath, "")
+        .filter { !it.isISOControl() || it == '\n' || it == '\t' }.take(limit).trim()
 
 /** Reject private, reserved, documentation and multicast address ranges. */
 internal fun isPublicAddress(address: InetAddress): Boolean {
@@ -108,20 +420,18 @@ internal fun isPublicAddress(address: InetAddress): Boolean {
     return false
 }
 
-/** Cache DNS results and pin tracker destinations to validated public addresses. */
+// Provider base URLs are configured by the server. Validate every redirect as well.
 private fun publicAddresses(host: String): List<InetAddress> {
     if (host.equals("localhost", true) || host.endsWith(".localhost", true) || host.endsWith(".local", true)) return emptyList()
-    val now = System.currentTimeMillis()
-    synchronized(hostCache) {
-        hostCache[host.lowercase()]?.takeIf { now - it.first < 60_000 }?.let { return it.second }
-    }
     val resolved = runCatching { InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList())
-    val addresses = if (resolved.all(::isPublicAddress)) resolved else emptyList()
-    synchronized(hostCache) { hostCache[host.lowercase()] = now to addresses }
-    return addresses
+    return if (resolved.all(::isPublicAddress)) resolved else emptyList()
 }
 
-internal class RemoteProvider(catalogBase: String, streamsBase: String) : MediaProvider {
+internal class RemoteProvider(
+    catalogBase: String,
+    streamsBase: String,
+    private val usePublicTrackers: Boolean = publicTrackersEnabled(System.getenv("WEB_PUBLIC_TRACKERS")),
+) : MediaProvider {
     private val catalog = validateBase(catalogBase)
     private val streams = validateBase(streamsBase)
 
@@ -172,7 +482,10 @@ internal class RemoteProvider(catalogBase: String, streamsBase: String) : MediaP
 
     override fun streams(type: TitleType, id: String): List<PlayableSource> =
         CatalogCodec.streams(get(streams, "stream/${type.apiName}/${CatalogPaths.encode(id)}.json"))
-            .take(200).mapNotNull { it.playable() }
+            .take(MAX_PROVIDER_STREAMS).let { sources ->
+                val budget = TrackerLookupBudget()
+                sources.mapNotNull { it.playable(usePublicTrackers, lookupBudget = budget) }
+            }
 }
 
 /** Explicit offline mode. Fixture paths must be regular files underneath the JSON's directory. */
@@ -200,8 +513,10 @@ internal class FixtureProvider(file: Path) : MediaProvider {
     override fun streams(type: TitleType, id: String): List<PlayableSource> {
         val body = data["streams"]?.jsonObject?.get("${type.apiName}:$id")?.jsonObject ?: return emptyList()
         val entries = body["streams"] as? JsonArray ?: return emptyList()
-        return entries.mapNotNull { item ->
+        val budget = TrackerLookupBudget()
+        return entries.take(MAX_PROVIDER_STREAMS).mapNotNull { item ->
             val node = item as? JsonObject ?: return@mapNotNull null
+            val metadata = CatalogCodec.streamSource(node, "")
             val torrent = (node["fixtureTorrent"] as? JsonPrimitive)?.contentOrNull
             if (torrent != null) {
                 val path = fixturePath(torrent) ?: return@mapNotNull null
@@ -209,16 +524,18 @@ internal class FixtureProvider(file: Path) : MediaProvider {
                     return@mapNotNull null
                 }
                 val label = (node["title"] as? JsonPrimitive)?.contentOrNull ?: path.fileName.toString()
-                return@mapNotNull PlayableSource(label, fixtureTorrent = path)
+                return@mapNotNull metadata.copy(label = label).withMetadata(
+                    PlayableSource(label, metadata.fileIndex, fixtureTorrent = path))
             }
             val name = (node["fixtureFile"] as? JsonPrimitive)?.contentOrNull
             if (name != null) {
                 val path = fixturePath(name) ?: return@mapNotNull null
                 val label = (node["title"] as? JsonPrimitive)?.contentOrNull ?: path.fileName.toString()
-                PlayableSource(label, fixtureFile = path, filename = path.fileName.toString())
+                metadata.copy(label = label).withMetadata(
+                    PlayableSource(label, metadata.fileIndex, fixtureFile = path, filename = path.fileName.toString()))
             } else {
                 CatalogCodec.streams(buildJsonObject { put("streams", JsonArray(listOf(item))) }.toString())
-                    .firstOrNull()?.playable()
+                    .firstOrNull()?.playable(lookupBudget = budget)
             }
         }
     }

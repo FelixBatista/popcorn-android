@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import kotlinx.serialization.json.*
 import org.popcorntime.shared.CatalogTitle
 import org.popcorntime.shared.HttpByteRange
+import org.popcorntime.shared.LanguageCodes
 import org.popcorntime.shared.TitleType
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -121,13 +122,29 @@ internal class HttpApp(
                     method(exchange, "GET")
                     val query = query(exchange)
                     val found = upstream { provider.streams(type(query), id(query)) }
-                    val entries = found.take(200).map { source ->
+                    val entries = prepareSources(found).map { (source, selectionOrder) ->
                         val id = sources.add(source)
                         buildJsonObject {
                             put("id", id)
-                            put("label", source.label.take(1000))
-                            source.filename?.let { put("filename", it.take(1024)) }
+                            put("label", publicSourceText(source.label, 1000).ifEmpty { "Fonte" })
+                            source.filename?.let { publicSourceText(it, 1024) }?.takeIf { it.isNotBlank() }
+                                ?.let { put("filename", it) }
                             source.fileIndex?.let { put("fileIndex", it) }
+                            source.seeds?.takeIf { it >= 0 }?.let { put("seeds", it) }
+                            fun languageArray(key: String, values: Set<String>) {
+                                putJsonArray(key) {
+                                    values.asSequence().mapNotNull(LanguageCodes::normalize).distinct()
+                                        .take(16).forEach { add(it) }
+                                }
+                            }
+                            languageArray("audioLanguages", source.audioLanguages)
+                            put("audioEvidence", source.audioEvidence)
+                            languageArray("languageHints", source.languageHints)
+                            languageArray("subtitleLanguages", source.subtitleLanguages)
+                            source.sizeBytes?.takeIf { it > 0 }?.let { put("sizeBytes", it) }
+                            source.durationMs?.takeIf { it > 0 }?.let { put("durationMs", it) }
+                            source.bitrateKbps?.takeIf { it > 0 }?.let { put("bitrateKbps", it) }
+                            put("selectionOrder", selectionOrder)
                         }
                     }
                     sendJson(exchange, 200, buildJsonObject { put("streams", JsonArray(entries)) })
@@ -147,24 +164,58 @@ internal class HttpApp(
                 }
                 "/api/play" -> {
                     method(exchange, "POST")
-                    val session = sessions.start(sources.get(string(body(exchange), "sourceId")))
-                    sendJson(exchange, 200, buildJsonObject {
-                        put("sessionId", session.id)
-                        put("url", "/api/video/${session.id}")
-                    })
+                    val request = body(exchange)
+                    val attempt = optionalAttempt(request)
+                    val session = sessions.start(sources.get(string(request, "sourceId")), attempt)
+                    try {
+                        sendJson(exchange, 200, buildJsonObject {
+                            put("sessionId", session.id)
+                            put("url", "/api/video/${session.id}")
+                        })
+                    } catch (e: Exception) {
+                        // A failed response must never leave an unreachable native session running.
+                        sessions.stop(session.id)
+                        throw e
+                    }
                 }
                 "/api/session" -> {
                     method(exchange, "GET")
-                    val session = sessions.get(query(exchange)["sessionId"].orEmpty())
+                    val snapshot = sessions.get(query(exchange)["sessionId"].orEmpty()).snapshot()
                     sendJson(exchange, 200, buildJsonObject {
-                        put("state", session.state)
-                        put("progress", session.progress())
-                        session.error?.let { put("error", it) }
+                        put("state", snapshot.state)
+                        put("progress", snapshot.progress)
+                        put("phase", snapshot.phase)
+                        put("elapsedMs", snapshot.elapsedMs)
+                        put("stalledMs", snapshot.stalledMs)
+                        snapshot.error?.let { put("error", it) }
+                        put("errorCode", snapshot.errorCode?.let { JsonPrimitive(it) } ?: JsonNull)
+                        snapshot.discovery?.let { discovery ->
+                            val details = buildJsonObject {
+                                discovery.peers?.let { put("peers", it) }
+                                discovery.dhtRunning?.let { put("dhtRunning", it) }
+                                discovery.dhtNodes?.let { put("dhtNodes", it) }
+                                discovery.trackersAccepted?.let { put("trackersAccepted", it) }
+                                discovery.trackerReplies?.let { put("trackerReplies", it) }
+                                discovery.trackerErrors?.let { put("trackerErrors", it) }
+                                discovery.trackerPeers?.let { put("trackerPeers", it) }
+                                discovery.seeds?.let { put("seeds", it) }
+                                discovery.payloadBytes?.let { put("payloadBytes", it) }
+                                discovery.payloadRate?.let { put("payloadRate", it) }
+                            }
+                            if (details.isNotEmpty()) put("discovery", details)
+                        }
                     })
                 }
                 "/api/stop" -> {
                     method(exchange, "POST")
-                    sessions.stop(string(body(exchange), "sessionId"))
+                    val request = body(exchange)
+                    val attempt = optionalAttempt(request)
+                    if (attempt != null) {
+                        if ("sessionId" in request) throw ApiException(400, "Informe uma tentativa ou uma sessão.")
+                        sessions.stopAttempt(attempt)
+                    } else {
+                        sessions.stop(string(request, "sessionId"))
+                    }
                     sendJson(exchange, 200, buildJsonObject { put("ok", true) })
                 }
                 else -> {
@@ -173,7 +224,7 @@ internal class HttpApp(
                         val sessionId = path.removePrefix("/api/video/")
                         if (!sessionId.matches(Regex("[a-f0-9-]{36}"))) throw ApiException(404, "Sessão inexistente.")
                         val session = sessions.get(sessionId)
-                        session.beginRequest()
+                        if (!session.beginRequest()) throw ApiException(404, "Sessão encerrada.")
                         try {
                             if (session.state == "preparing") {
                                 if (!pendingVideoRequests.tryAcquire()) throw ApiException(503, "Servidor ocupado.")
@@ -186,8 +237,12 @@ internal class HttpApp(
                             if (session.stopped.count == 0L) throw ApiException(404, "Sessão encerrada.")
                             if (session.state == "error") throw ApiException(503, session.error ?: "Mídia indisponível.")
                             if (session.state != "ready") throw ApiException(504, "A mídia demorou para ficar disponível.")
-                            if (session.source.fixtureFile != null) serveFile(exchange, session.source.fixtureFile)
-                            else serveTorrent(exchange, session)
+                            if (session.source.fixtureFile != null) {
+                                val reader = session.registerReader { exchange.close() }
+                                    ?: throw ApiException(404, "Sessão encerrada.")
+                                try { serveFile(exchange, session.source.fixtureFile) }
+                                finally { reader.close() }
+                            } else serveTorrent(exchange, session)
                         } finally {
                             session.endRequest()
                         }
@@ -249,6 +304,13 @@ internal class HttpApp(
         catch (_: Exception) { throw ApiException(400, "JSON inválido.") }
     }
 
+    private fun optionalAttempt(body: JsonObject): String? {
+        val value = body["attemptId"] ?: return null
+        val token = (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            ?: throw ApiException(400, "Identificador de tentativa inválido.")
+        return normalizeAttemptId(token)
+    }
+
     private fun string(body: JsonObject, key: String): String {
         val value = (body[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
         if (!value.matches(Regex("[a-f0-9-]{36}"))) throw ApiException(400, "Identificador inválido.")
@@ -265,6 +327,7 @@ internal class HttpApp(
         if (title.background.isNotEmpty()) put("background", title.background)
         if (title.genres.isNotEmpty()) putJsonArray("genres") { title.genres.forEach { add(it) } }
         if (title.runtime.isNotEmpty()) put("runtime", title.runtime)
+        LanguageCodes.normalize(title.originalLanguage)?.let { put("originalLanguage", it) }
         if (episodes) put("episodes", JsonArray(title.episodes.map {
             buildJsonObject {
                 put("id", it.id)
@@ -343,6 +406,10 @@ internal class HttpApp(
         connection.requestMethod = exchange.requestMethod
         // Let the range server return 416 with the known media length for malformed ranges.
         range?.let { connection.setRequestProperty("Range", if (it.length <= 128) it else "bytes=invalid") }
+        val reader = session.registerReader {
+            connection.disconnect()
+            exchange.close()
+        } ?: throw ApiException(404, "Sessão encerrada.")
         try {
             val status = connection.responseCode
             if (status !in setOf(200, 206, 416)) throw ApiException(502, "Falha na leitura da mídia.")
@@ -357,7 +424,10 @@ internal class HttpApp(
             }
             exchange.sendResponseHeaders(status, if (length >= 0) length else 0)
             connection.inputStream.use { input -> exchange.responseBody.use { output -> input.copyTo(output, 64 * 1024) } }
-        } finally { connection.disconnect() }
+        } finally {
+            reader.close()
+            connection.disconnect()
+        }
     }
 
     private fun serveStatic(exchange: HttpExchange, rawPath: String) {

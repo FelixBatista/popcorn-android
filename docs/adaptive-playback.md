@@ -14,7 +14,7 @@ O motor compartilhado escolhe a resolução com base na tela, na conexão, na me
 
 A medição HTTP é pequena e aproximada. O teste não garante a velocidade de um torrent. A rede entre o navegador e o servidor local é medida separadamente da conexão do servidor com a internet. Dados que o sistema ou o navegador não expõem permanecem desconhecidos. Uma tela ou um codec anunciado também não confirma aceleração por hardware.
 
-O teste externo usa o endpoint HTTPS de download da Cloudflare, com até três amostras de 256 KiB e orçamento aproximado de 1,5 segundo. O resultado é reutilizado por 15 minutos. A Cloudflare recebe o endereço IP da conexão que realiza o teste. A opção de medição automática pode ser desativada nas configurações. No servidor web, `PLAYBACK_SPEED_TEST=off` desativa a medição externa para todos os clientes. A medição local entre navegador e servidor pode continuar quando solicitada.
+O teste externo usa o endpoint HTTPS de download da Cloudflare, com até quatro amostras de 256 KiB no Android e orçamento aproximado de 1,5 segundo. No navegador, são feitas até três amostras. O resultado é reutilizado por 15 minutos. Após uma falha, o Android repete a medição com intervalos crescentes. A Cloudflare recebe o endereço IP da conexão que realiza o teste. A opção de medição automática pode ser desativada nas configurações. No servidor web, `PLAYBACK_SPEED_TEST=off` desativa a medição externa para todos os clientes. A medição local entre navegador e servidor pode continuar quando solicitada.
 
 A referência do endpoint está em [Cloudflare Network Quality](https://developers.cloudflare.com/network-quality/reference/measurement-endpoints/). O teste não envia identificadores de hardware ou informações do catálogo.
 

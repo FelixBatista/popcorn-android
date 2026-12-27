@@ -169,7 +169,7 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
         val heights = listOf(0, 360, 480, 720, 1080, 1440, 2160, 4320)
         val current = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto").removeSuffix("p").toIntOrNull() ?: 0
         val labels = heights.map { height ->
-            if (height == 0) context.getString(R.string.adaptive_panel_auto)
+            if (height == 0) StreamRecommendations.automaticLabel(context)
             else heightLabel(height) + if (height > ceiling)
                 " · " + context.getString(R.string.adaptive_panel_above) else ""
         }.toTypedArray()

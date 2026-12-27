@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_estimated_quality">Automatic · %1$s (estimate)</string>
+</resources>

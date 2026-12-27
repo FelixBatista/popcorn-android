@@ -389,6 +389,9 @@ private fun resolutionLabel(height: Int): String = when (height) {
     else -> "${height}p"
 }
 
+private fun automaticResolutionLabel(ceiling: Int): String =
+    if (ceiling > 0) "Automático · ${resolutionLabel(ceiling)}" else "Automático"
+
 @Composable
 private fun SpeedChart(samples: List<Long>) {
     if (samples.isEmpty()) {
@@ -468,7 +471,7 @@ private fun ResolutionSelector(c: AppController, dismiss: () -> Unit) {
             Label("Resolução de reprodução", 21, foreground, true)
             Label("Limite recomendado · ${resolutionLabel(ceiling)}", 15, muted)
             listOf("auto", "4320", "2160", "1440", "1080", "720", "480", "360").forEach { value ->
-                Action(if (value == "auto") "Automático" else resolutionLabel(value.toInt()),
+                Action(if (value == "auto") automaticResolutionLabel(ceiling) else resolutionLabel(value.toInt()),
                     { pending = value }, pending == value)
             }
             if ((pending.toIntOrNull() ?: 0) > ceiling) {
@@ -737,7 +740,7 @@ private fun SettingsScreen(c: AppController) {
         Action(if (outline) "Contorno ativado" else "Contorno desativado", { outline = !outline }, outline)
         Label("Fontes e downloads", 20, foreground, true)
         Label("Resolução", 17, foreground, true)
-        Action(if (height == "auto") "Automático" else resolutionLabel(height.toIntOrNull() ?: 0),
+        Action(if (height == "auto") automaticResolutionLabel(c.adaptiveCeiling()) else resolutionLabel(height.toIntOrNull() ?: 0),
             { resolutionSelector = true }, true)
         if (resolutionSelector) ResolutionSelector(c) {
             height = c.preferredResolution()

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_estimated_quality">Automático · %1$s (estimativa)</string>
+    <string name="adaptive_automatic">Automático</string>
+    <string name="adaptive_quality">Automático · %1$s</string>
+    <string name="adaptive_testing">Automático · avaliando</string>
+</resources>

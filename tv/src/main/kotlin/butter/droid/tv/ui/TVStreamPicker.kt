@@ -359,8 +359,11 @@ class TVStreamPicker(
         }
         val automaticHeight = automatic?.let { StreamOptions.resolution(it.key) ?: it.torrent.quality }
         qualityBar.addView(TextView(host).apply {
-            text = host.getString(butter.droid.base.R.string.adaptive_quality,
-                automaticHeight?.let { qualityLabel(host, it) } ?: "…")
+            text = if (automaticHeight != null) host.getString(butter.droid.base.R.string.adaptive_quality,
+                qualityLabel(host, automaticHeight))
+                else if (groups != null) host.getString(butter.droid.base.R.string.adaptive_quality,
+                    host.getString(butter.droid.base.R.string.adaptive_panel_unknown))
+                else StreamRecommendations.automaticLabel(host)
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER

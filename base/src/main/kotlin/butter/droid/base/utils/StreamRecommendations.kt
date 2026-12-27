@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
+import butter.droid.base.R
 import butter.droid.base.ButterApplication
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.models.Media
@@ -69,6 +70,21 @@ object StreamRecommendations {
             originalLanguage = LanguageCodes.normalize(originalLanguage),
             overrideHeight = override,
         )
+    }
+
+    fun resolutionLabel(height: Int): String = when (height) {
+        1440 -> "2K"
+        2160 -> "4K"
+        4320 -> "8K"
+        else -> "${height}p"
+    }
+
+    /** The home and settings estimate uses the device ceiling before a title is selected. */
+    fun automaticLabel(context: Context): String {
+        val ceiling = AdaptivePlayback.ceiling(profile(context))
+        val estimate = if (ceiling > 0) resolutionLabel(ceiling)
+            else context.getString(R.string.adaptive_panel_unknown)
+        return context.getString(R.string.adaptive_estimated_quality, estimate)
     }
 
     private fun identity(torrent: Media.Torrent): String {

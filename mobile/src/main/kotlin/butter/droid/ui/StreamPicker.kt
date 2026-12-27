@@ -353,8 +353,7 @@ class StreamPicker(
         ordered.filterNot { it in existing }.forEach { quality ->
             val button = TextView(context).apply {
                 tag = quality
-                text = if (quality == AUTO) context.getString(R.string.adaptive_quality,
-                    automaticQuality?.let(::displayQuality) ?: "…") else displayQuality(quality)
+                text = if (quality == AUTO) automaticLabel() else displayQuality(quality)
                 textSize = 14f
                 setTextColor(color(R.color.text_color))
                 gravity = Gravity.CENTER
@@ -376,8 +375,7 @@ class StreamPicker(
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index) as? TextView ?: continue
             val isExpanded = button.tag == expanded
-            if (button.tag == AUTO) button.text = context.getString(R.string.adaptive_quality,
-                automaticQuality?.let(::displayQuality) ?: "…")
+            if (button.tag == AUTO) button.text = automaticLabel()
             button.background = roundedBackground(
                 if (isExpanded) color(R.color.accent) else color(R.color.div_white),
                 if (isExpanded) color(R.color.accent) else color(R.color.div_white), 22
@@ -570,6 +568,13 @@ class StreamPicker(
         play.isEnabled = choice != null || (!loaded && !loading)
         play.alpha = if (play.isEnabled) 1f else 0.45f
         onSelection(choice)
+    }
+
+    private fun automaticLabel(): String {
+        val quality = automaticQuality
+        if (quality != null) return context.getString(R.string.adaptive_quality, displayQuality(quality))
+        if (loaded) return context.getString(R.string.adaptive_quality, context.getString(R.string.adaptive_panel_unknown))
+        return StreamRecommendations.automaticLabel(context)
     }
 
     private fun displayQuality(quality: String): String = when (quality) {

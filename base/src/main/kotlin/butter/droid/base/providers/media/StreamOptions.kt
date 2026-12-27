@@ -38,7 +38,7 @@ object StreamOptions {
         return seeds >= 5 && seeds >= peers
     }
 
-    internal fun resolution(label: String): String? {
+    fun resolution(label: String): String? {
         val match = resolutionPattern.find(label)?.value?.lowercase() ?: return null
         return when (match) {
             "8k" -> "4320p"

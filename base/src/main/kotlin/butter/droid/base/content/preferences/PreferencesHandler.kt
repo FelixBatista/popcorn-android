@@ -158,11 +158,16 @@ private class Settings(
                     else players.getOrNull(index - 1)?.let { DefaultPlayer.set(it.value, it.key) }
                 }
             }, subtitle = { PrefUtils.get(context, Prefs.DEFAULT_PLAYER_NAME, text(R.string.internal_player)) })
-        val qualities = context.resources.getStringArray(R.array.video_qualities)
-        row(R.string.quality, R.drawable.ic_action_quality, Prefs.QUALITY_DEFAULT, "720p", true,
-            click = { item -> select(item, qualities, simple, qualities.indexOf(item.value)) { pos, _ ->
+        val qualities = arrayOf("auto", "4320p", "2160p", "1440p", "1080p", "720p", "480p", "360p")
+        val qualityLabels = qualities.map { if (it == "auto") text(R.string.adaptive_automatic) else it }.toTypedArray()
+        row(R.string.quality, R.drawable.ic_action_quality, Prefs.QUALITY_DEFAULT, "auto", true,
+            click = { item -> select(item, qualityLabels, simple, qualities.indexOf(item.value)) { pos, _ ->
                 qualities.getOrNull(pos)?.let(item::saveValue)
-            } }, subtitle = { it.value.toString() })
+            } }, subtitle = { item -> if (item.value == "auto") text(R.string.adaptive_automatic) else item.value.toString() })
+        toggle(R.string.adaptive_test_enabled, R.drawable.ic_action_quality, Prefs.ADAPTIVE_TEST_ENABLED, true,
+            changed = { if (it) butter.droid.base.utils.AdaptiveNetworkProbe.start(context, true) })
+        row(R.string.adaptive_retest, R.drawable.ic_action_quality, "adaptive_retest", false,
+            click = { butter.droid.base.utils.AdaptiveNetworkProbe.start(context, true) })
         language(R.string.i18n_language, Prefs.LOCALE, "", R.array.translation_languages, R.string.device_language, true)
         if (!isTV) toggle(R.string.stream_over_wifi_only, R.drawable.ic_prefs_wifi_only, Prefs.WIFI_ONLY, true)
 

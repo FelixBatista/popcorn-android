@@ -132,7 +132,7 @@ class EpisodeDialogFragment : DialogFragment() {
             smoothDismiss()
             activity.playEpisodeStream(info(choice), currentShow)
         }
-        val streams = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent) { choice ->
+        val streams = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent, currentShow.originalLanguage) { choice ->
             val service = (activity as? MediaDetailActivity)?.getTorrentService()
             if (service == null) Toast.makeText(context, R.string.download_service_unavailable, Toast.LENGTH_SHORT).show()
             else {
@@ -145,7 +145,7 @@ class EpisodeDialogFragment : DialogFragment() {
             if (!streamRequest) loadStreams(view, currentShow, current, streams)
         }
         play.setOnClickListener {
-            streams.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+            streams.playOrLoad()
         }
         openMagnet.setOnClickListener { if (canUseCurrent()) activity?.let { magnet?.open(it) } }
         SubtitleSelector(this, view, providers) { subtitle = it }.load(current)

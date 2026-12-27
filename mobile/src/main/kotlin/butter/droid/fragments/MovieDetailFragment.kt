@@ -140,7 +140,7 @@ class MovieDetailFragment : BaseDetailFragment() {
         fun playChoice(choice: StreamPicker.Choice) {
             if (canUseCurrent()) (activity as? FragmentListener)?.playStream(info(choice))
         }
-        val streamPicker = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent) { choice ->
+        val streamPicker = StreamPicker(view, ::select, ::playChoice, ::canUseCurrent, current.originalLanguage) { choice ->
             val service = (activity as? MediaDetailActivity)?.getTorrentService()
             if (service == null) Toast.makeText(context, R.string.download_service_unavailable, Toast.LENGTH_SHORT).show()
             else {
@@ -180,13 +180,12 @@ class MovieDetailFragment : BaseDetailFragment() {
             }
         }
         play.setOnClickListener {
-            streamPicker.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+            streamPicker.playOrLoad()
         }
-        val language = PrefUtils.get(context, Prefs.LOCALE, ButterApplication.getSystemLanguage())
-        val contentLanguage = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, language)).language
-        val choices = current.torrents?.get(contentLanguage)
-            ?: current.torrents?.get("en") ?: current.torrents?.values?.firstOrNull()
-        choices?.takeIf { it.isNotEmpty() }?.let(streamPicker::setChoices)
+        val choices = current.torrents.orEmpty().flatMap { (language, qualities) ->
+            qualities.map { (quality, torrent) -> (if (language == "und") quality else "$language · $quality") to torrent }
+        }.toMap()
+        if (choices.isNotEmpty()) streamPicker.setChoices(choices)
         SubtitleSelector(this, view, MobileButterApplication.getAppContext().component.providerManager()) { subtitle = it }.load(current)
         view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).fit().centerCrop().into(it) }
     }

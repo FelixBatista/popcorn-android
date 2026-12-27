@@ -33,6 +33,7 @@ class TVStreamPicker(
     initialStreams: Map<String, Media.Torrent>? = null,
     private val onRequest: (TVStreamPicker) -> Call?,
     private val canPlay: () -> Boolean = { true },
+    private val originalLanguage: String? = null,
     private val onPlay: (StreamOptions.Choice) -> Unit,
 ) {
     private var groups = if (canPlay()) initialStreams?.takeIf { it.isNotEmpty() }?.let(::recommendedGroups) else null
@@ -40,6 +41,7 @@ class TVStreamPicker(
     private var loading = false
     private var failed = false
     private var allSources = false
+    private var autoPending = false
     private var closed = false
     private var request: Call? = null
     private var visibleCount = 0
@@ -57,7 +59,7 @@ class TVStreamPicker(
 
     private fun recommendedGroups(streams: Map<String, Media.Torrent>): List<StreamOptions.Group> =
         StreamOptions.groups(streams).map { group ->
-            group.copy(choices = StreamRecommendations.order(host, group.choices, { it.torrent }, { it.key }))
+            group.copy(choices = StreamRecommendations.order(host, group.choices, { it.torrent }, { it.key }, originalLanguage))
         }
 
     /** Close stale UI and cancel its request as soon as its profile is no longer authorized. */
@@ -71,6 +73,25 @@ class TVStreamPicker(
     /** The currently open dropdown, if any. Its content contains the torrent rows. */
     var activeDropdown: PopupWindow? = null
         private set
+
+    /** Resolve the title once and start its recommended source without another selection. */
+    fun playAutomatic() {
+        if (!allowed()) return
+        val available = groups?.flatMap { it.choices }
+        if (available != null) {
+            val best = StreamRecommendations.recommended(host, available, { it.torrent }, { it.key }, originalLanguage)
+            if (best == null) {
+                AlertDialog.Builder(host).setMessage("Nenhuma fonte compatível está disponível.")
+                    .setPositiveButton(android.R.string.ok, null).show()
+            } else {
+                dismiss()
+                onPlay(best)
+            }
+        } else {
+            autoPending = true
+            showAll()
+        }
+    }
 
     /** Shows resolution headers for an episode. Each header opens its own dropdown. */
     fun show(initialQuality: String? = null): AlertDialog? {
@@ -216,6 +237,11 @@ class TVStreamPicker(
         request = null
         loading = false
         failed = false
+        if (autoPending) {
+            autoPending = false
+            playAutomatic()
+            return
+        }
         if (activeDropdown == null) updateQualityButtons() else render()
     }
 
@@ -225,6 +251,7 @@ class TVStreamPicker(
         request = null
         loading = false
         failed = true
+        autoPending = false
         if (allSources && activeDropdown == null) updateQualityButtons()
         render()
     }
@@ -327,6 +354,37 @@ class TVStreamPicker(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginEnd = dp(8) })
         }
+        val automatic = groups.orEmpty().flatMap { it.choices }.let { choices ->
+            StreamRecommendations.recommended(host, choices, { it.torrent }, { it.key }, originalLanguage)
+        }
+        val automaticHeight = automatic?.let { StreamOptions.resolution(it.key) ?: it.torrent.quality }
+        qualityBar.addView(TextView(host).apply {
+            text = host.getString(butter.droid.base.R.string.adaptive_quality,
+                automaticHeight?.let { qualityLabel(host, it) } ?: "…")
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(15), dp(8), dp(15), dp(8))
+            isFocusable = true
+            isClickable = true
+            background = focusBackground()
+            setOnClickListener { playAutomatic() }
+        })
+        if (groups != null) qualityBar.addView(TextView(host).apply {
+            text = "ⓘ"
+            contentDescription = host.getString(butter.droid.base.R.string.adaptive_explanation)
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            isFocusable = true
+            isClickable = true
+            background = focusBackground()
+            setOnClickListener {
+                val choices = groups.orEmpty().flatMap { it.choices }
+                val decision = StreamRecommendations.decision(host, choices, { it.torrent }, { it.key }, originalLanguage)
+                AlertDialog.Builder(host).setMessage(decision.reason).setPositiveButton(android.R.string.ok, null).show()
+            }
+        })
         updateSelection()
     }
 

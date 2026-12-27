@@ -8,6 +8,7 @@
   <title>Popcorn Time · Web</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <script defer src="/adaptive.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -28,6 +29,8 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 6-2 2a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m4 8a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-2 2" transform="translate(0 1)"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol>
   </svg>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Navegação principal">
@@ -42,6 +45,7 @@
         <a href="#series" data-view="series" aria-label="Séries" title="Séries"><svg class="icon" aria-hidden="true"><use href="#i-tv"/></svg><span>Séries</span></a>
         <a href="#lista" data-view="lista" aria-label="Minha lista" title="Minha lista"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span>Minha lista</span><span class="nav-count" id="list-count" hidden></span></a>
         <a href="#abrir" data-view="abrir" aria-label="Abrir mídia" title="Abrir mídia"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>Abrir mídia</span></a>
+        <a href="#configuracoes" data-view="configuracoes" aria-label="Configurações" title="Configurações"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Configurações</span></a>
       </nav>
       <div class="sidebar-footer">
         <div class="local-status" role="status" aria-label="Servidor local: conectando"><span class="status-dot" id="status-dot"></span><span><strong>Servidor local</strong><small id="connection-text">Conectando…</small></span></div>
@@ -57,6 +61,31 @@
         </form>
       </header>
       <div class="content" id="content" tabindex="-1">
+        <section class="adaptive-card" id="adaptive-card" aria-labelledby="adaptive-heading">
+          <div class="adaptive-intro">
+            <h2 id="adaptive-heading">Seu cinema, no ritmo da sua conexão</h2>
+            <p>Reprodução adaptada ao seu aparelho e à disponibilidade das fontes.</p>
+          </div>
+          <div class="adaptive-metrics">
+            <div class="adaptive-speed">
+              <span class="adaptive-label">Conexão local</span>
+              <strong id="adaptive-local">Medindo…</strong>
+              <svg id="adaptive-chart" class="adaptive-chart" viewBox="0 0 120 30" role="img" aria-label="Ainda sem amostras de velocidade"><polyline points=""/></svg>
+            </div>
+            <div class="adaptive-device">
+              <span class="adaptive-label">Aparelho</span>
+              <strong id="adaptive-device">Verificando…</strong>
+              <small id="adaptive-network">Internet do servidor desconhecida</small>
+              <small id="adaptive-decoding">GPU e aceleração desconhecidas</small>
+            </div>
+            <div class="adaptive-recommendation">
+              <span class="adaptive-label">Resolução automática</span>
+              <strong id="adaptive-ceiling">Até 720p</strong>
+              <small id="adaptive-default" hidden></small>
+              <button type="button" class="btn btn-secondary" id="adaptive-change">Alterar</button>
+            </div>
+          </div>
+        </section>
         <section class="feature" id="feature" aria-label="Destaque do catálogo">
           <div class="feature-art" aria-hidden="true"></div>
           <div class="feature-copy">
@@ -82,6 +111,9 @@
   </div>
   <dialog id="detail-dialog" class="dialog" aria-labelledby="dialog-title">
     <div class="dialog-inner" id="dialog-content"></div>
+  </dialog>
+  <dialog id="adaptive-dialog" class="dialog adaptive-dialog" aria-labelledby="adaptive-dialog-title">
+    <div class="dialog-inner" id="adaptive-dialog-content"></div>
   </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
 </body>

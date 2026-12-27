@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_panel_title">Seu cinema, no ritmo da sua conexão</string>
+    <string name="adaptive_panel_network">Conexão</string>
+    <string name="adaptive_panel_device">Aparelho</string>
+    <string name="adaptive_panel_recommendation">Resolução recomendada</string>
+    <string name="adaptive_panel_until">Até %1$s</string>
+    <string name="adaptive_panel_fixed">Padrão fixo · %1$s</string>
+    <string name="adaptive_panel_info">Como funciona a resolução automática</string>
+    <string name="adaptive_panel_change">Alterar</string>
+    <string name="adaptive_panel_auto">Automático</string>
+    <string name="adaptive_preparing">Preparando reprodução</string>
+    <string name="adaptive_panel_unknown">Desconhecido</string>
+    <string name="adaptive_panel_above">Acima da recomendação</string>
+    <string name="adaptive_panel_accelerated">Decodificação por hardware disponível</string>
+    <string name="adaptive_panel_explanation">Seu aparelho e sua conexão permitem uma resolução estimada de até %1$s. Para cada título, a reprodução automática também considera o idioma de áudio preferido e o número de seeders. Você pode escolher uma resolução fixa aqui.</string>
+</resources>

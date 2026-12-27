@@ -73,7 +73,7 @@ if (dialog && typeof dialog.showModal !== 'function') {
 }
 const dialogContent = $('#dialog-content');
 const searchInput = $('#search-input');
-const views = { explorar: 'Explorar', filmes: 'Filmes', series: 'Séries', lista: 'Minha lista', abrir: 'Abrir mídia', buscar: 'Busca' };
+const views = { explorar: 'Explorar', filmes: 'Filmes', series: 'Séries', lista: 'Minha lista', abrir: 'Abrir mídia', buscar: 'Busca', configuracoes: 'Configurações' };
 const typeName = { movie: 'Filme', series: 'Série' };
 const searchTypes = [
   { value: 'all', label: 'Todos' },
@@ -103,6 +103,253 @@ let playerClose = null;
 let toastTimer = null;
 let previousSearchView = 'explorar';
 let connectionState = null;
+let adaptiveMonitor = null;
+let adaptiveHomeDecision = null;
+let adaptiveHomeKey = '';
+let adaptiveHomeGeneration = 0;
+let adaptiveDetailRefresh = null;
+let adaptiveDialogReturn = null;
+let adaptiveExplanationUpdate = null;
+const adaptiveHeights = [360, 480, 720, 1080, 1440, 2160, 4320];
+
+function heightLabel(height) {
+  return ({ 1440: '2K', 2160: '4K', 4320: '8K' })[height] || (height ? height + 'p' : 'desconhecida');
+}
+function validHeight(value) {
+  const n = Number(value);
+  return adaptiveHeights.includes(n) ? n : null;
+}
+function defaultHeight() { return validHeight(preferences.defaultHeight); }
+function adaptiveProfile(originalLanguage = '', overrideHeight = null) {
+  return adaptiveMonitor ? adaptiveMonitor.profile(preferredAudioValue(), originalLanguage, overrideHeight) : {
+    screenHeight: null, bandwidthKbps: null, ramMb: null, freeBytes: null, supportedCodecs: null,
+    preferredAudio: preferredAudioValue(), originalLanguage, overrideHeight
+  };
+}
+async function adaptiveDecision(streams, originalLanguage, overrideHeight, signal) {
+  const control = createAbortController();
+  const cancel = () => control.abort();
+  if (signal && signal.aborted) cancel();
+  else if (signal) signal.addEventListener('abort', cancel);
+  const timer = setTimeout(cancel, 5000);
+  try {
+    const data = await request('/api/adaptive', {
+      method: 'POST', signal: control.signal,
+      body: JSON.stringify({ profile: adaptiveProfile(originalLanguage, overrideHeight),
+        sourceIds: streams.map(stream => stream.id).slice(0, 1024) })
+    });
+    if (!data || !Array.isArray(data.orderedIds)) throw new Error('Decisão indisponível.');
+    return data;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', cancel);
+  }
+}
+function decisionStreams(streams, decision) {
+  if (!decision || !decision.sourceId) return [];
+  const byId = new Map(streams.map(stream => [stream.id, stream]));
+  const ids = [decision.sourceId, ...decision.orderedIds];
+  return [...new Set(ids)].map(id => byId.get(id)).filter(Boolean);
+}
+function audioAvailability(stream) {
+  if (!stream) return 'Áudio desconhecido · seeders desconhecidos';
+  const announced = stream.audioEvidence === 'unknown' ? [] : streamLanguages(stream.audioLanguages);
+  const hints = announced.length ? [] : streamLanguages(stream.languageHints);
+  const preferred = preferredAudioValue();
+  const language = announced.find(tag => languageMatch([tag], preferred) === 0) ||
+    announced.find(tag => languageMatch([tag], preferred) === 1) || announced[0];
+  const audio = language ? languageLabel(language) : hints.length ? 'Idioma sugerido · ' + languageLabel(hints[0]) : 'Áudio desconhecido';
+  const seeds = Number.isSafeInteger(stream.seeds) && stream.seeds >= 0 ? stream.seeds + ' seeders' : 'Seeders desconhecidos';
+  return audio + ' · ' + seeds;
+}
+function decisionExplanation(decision, streams) {
+  if (!decision) return 'As fontes ainda estão sendo avaliadas.';
+  const ceiling = validHeight(decision.ceiling);
+  const chosen = streams.find(stream => stream.id === decision.sourceId);
+  const parts = [ceiling ? 'O limite estimado para este aparelho é ' + heightLabel(ceiling) + '.' : 'O limite do aparelho ainda é incerto.'];
+  if (chosen) {
+    const height = streamQuality(chosen);
+    parts.push('A recomendação é ' + (height ? heightLabel(height) : 'uma versão disponível') + ' · ' + audioAvailability(chosen) + '.');
+    const higher = streams.filter(stream => Number(streamQuality(stream)) > Number(height) &&
+      Number(streamQuality(stream)) <= (ceiling || 0) && Number.isSafeInteger(stream.seeds) && stream.seeds >= 0 &&
+      streamLanguages(stream.audioLanguages).some(tag => streamLanguages(chosen.audioLanguages).some(other => languageBase(tag) === languageBase(other))))
+      .sort((a, b) => Number(streamQuality(b)) - Number(streamQuality(a)))[0];
+    if (higher && Number.isSafeInteger(chosen.seeds) && higher.seeds < 20 && chosen.seeds >= 20) {
+      parts.push(heightLabel(streamQuality(higher)) + ' tem ' + higher.seeds + ' seeders no mesmo idioma. A versão recomendada reduz o risco de pausas.');
+    }
+  } else parts.push('Nenhuma fonte compatível foi identificada.');
+  if (decision.reason) parts.push(String(decision.reason));
+  return parts.join(' ');
+}
+function openAdaptiveDialog(title, build, opener) {
+  const modal = $('#adaptive-dialog');
+  const body = $('#adaptive-dialog-content');
+  if (modal.open) return;
+  adaptiveDialogReturn = opener || document.activeElement;
+  body.replaceChildren();
+  const close = button('Fechar', null, 'dialog-close', 'close-adaptive', () => closeAdaptiveDialog());
+  close.replaceChildren(icon('close'));
+  close.setAttribute('aria-label', 'Fechar');
+  const h = el('h2', 'dialog-heading', title);
+  h.id = 'adaptive-dialog-title';
+  h.tabIndex = -1;
+  body.append(close, h);
+  build(body);
+  if (typeof modal.showModal === 'function') modal.showModal();
+  else {
+    modal.setAttribute('open', '');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.classList.add('adaptive-fallback');
+  }
+  h.focus();
+}
+function closeAdaptiveDialog() {
+  const modal = $('#adaptive-dialog');
+  if (typeof modal.close === 'function') modal.close();
+  else {
+    modal.removeAttribute('open');
+    finishAdaptiveDialog();
+  }
+}
+function finishAdaptiveDialog() {
+  const focus = adaptiveDialogReturn;
+  adaptiveDialogReturn = null;
+  adaptiveExplanationUpdate = null;
+  if (focus && focus.isConnected && focus.focus) focus.focus();
+}
+function openExplanation(getState, opener) {
+  openAdaptiveDialog('Como a resolução é escolhida', body => {
+    const copy = el('p', 'adaptive-dialog-copy');
+    copy.setAttribute('role', 'status');
+    adaptiveExplanationUpdate = () => {
+      const [decision, streams, failed] = getState();
+      copy.textContent = failed ? 'Não foi possível avaliar as fontes. Tente novamente ao assistir.' :
+        decisionExplanation(decision, streams);
+    };
+    adaptiveExplanationUpdate();
+    body.append(copy);
+    body.append(button('Fechar', null, 'btn btn-secondary', 'close-explanation', closeAdaptiveDialog));
+  }, opener);
+}
+function saveDefaultHeight(height) {
+  preferences = { ...preferences, defaultHeight: height || null };
+  writeStore('preferences', preferences);
+  if (adaptiveMonitor) paintAdaptive(adaptiveMonitor.snapshot());
+  const label = $('#settings-default-height');
+  if (label) label.textContent = defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : 'Resolução automática';
+}
+function openProfileSelector(opener) {
+  const ceiling = adaptiveHomeDecision && validHeight(adaptiveHomeDecision.ceiling);
+  openAdaptiveDialog('Resolução padrão neste aparelho', body => {
+    body.append(el('p', 'adaptive-dialog-copy', ceiling ?
+      'O limite automático estimado é ' + heightLabel(ceiling) + '.' : 'O limite automático está sendo estimado.'));
+    const list = el('div', 'adaptive-choices');
+    const options = [null, ...adaptiveHeights];
+    for (const height of options) {
+      const label = height ? heightLabel(height) : 'Automático';
+      const option = button(label, null, 'option adaptive-choice', 'profile-height', () => {
+        saveDefaultHeight(height);
+        closeAdaptiveDialog();
+        notify(height ? 'Resolução padrão alterada.' : 'Resolução automática ativada.');
+      });
+      option.setAttribute('aria-pressed', String(defaultHeight() === height));
+      if (height && ceiling && height > ceiling) option.append(el('small', 'adaptive-warning', 'Acima da recomendação'));
+      list.append(option);
+    }
+    body.append(list);
+  }, opener);
+}
+function paintAdaptive(state) {
+  const local = $('#adaptive-local');
+  local.textContent = state.localKbps ? (state.localKbps / 1000).toFixed(1).replace('.', ',') + ' Mb/s' :
+    state.restricted ? 'Teste evitado' : state.testing ? 'Medindo…' : 'Indisponível';
+  const chart = $('#adaptive-chart');
+  const samples = state.samples || [];
+  const max = Math.max(...samples, 1);
+  const points = samples.map((value, i) => (samples.length < 2 ? 60 : 4 + i * 112 / (samples.length - 1)) + ',' + (27 - value / max * 23)).join(' ');
+  chart.querySelector('polyline').setAttribute('points', points);
+  chart.setAttribute('aria-label', samples.length ? 'Amostras locais em megabits por segundo: ' +
+    samples.map(n => (n / 1000).toFixed(1)).join(', ') : 'Ainda sem amostras de velocidade');
+  const device = [state.screenHeight ? 'Tela ' + state.screenHeight + ' px' : 'Tela desconhecida',
+    state.ramMb ? (state.ramMb / 1024).toLocaleString('pt-BR') + ' GB RAM' : 'RAM desconhecida',
+    state.cpuCores ? state.cpuCores + ' núcleos lógicos' : 'CPU desconhecida'].join(' · ');
+  $('#adaptive-device').textContent = device;
+  const network = state.serverKbps ? 'Internet do servidor ~' + (state.serverKbps / 1000).toFixed(1).replace('.', ',') + ' Mb/s' : 'Internet do servidor desconhecida';
+  $('#adaptive-network').textContent = network + (state.testing ? ' · atualizando' : '');
+  $('#adaptive-decoding').textContent = Object.keys(state.decodeLimits || {}).length
+    ? 'Decodificação estimada · GPU e aceleração desconhecidas' : 'GPU e aceleração desconhecidas';
+  const fixed = $('#adaptive-default');
+  fixed.hidden = !defaultHeight();
+  fixed.textContent = defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : '';
+  const settingStatus = $('#adaptive-settings-status');
+  if (settingStatus) settingStatus.textContent = network + (state.restricted ? ' · economia de dados detectada' : '');
+  const retry = $('#adaptive-retest');
+  if (retry) retry.disabled = !state.enabled || state.restricted || state.testing;
+  const key = JSON.stringify(adaptiveProfile());
+  if (key !== adaptiveHomeKey) {
+    adaptiveHomeKey = key;
+    const generation = ++adaptiveHomeGeneration;
+    adaptiveDecision([], '', null).then(decision => {
+      if (generation !== adaptiveHomeGeneration) return;
+      adaptiveHomeDecision = decision;
+      const ceiling = validHeight(decision.ceiling);
+      $('#adaptive-ceiling').textContent = ceiling ? 'Até ' + heightLabel(ceiling) : 'Estimativa indisponível';
+    }).catch(() => {
+      if (generation !== adaptiveHomeGeneration) return;
+      adaptiveHomeDecision = null;
+      $('#adaptive-ceiling').textContent = 'Até 720p · provisório';
+      // Permit a later measurement or explicit retry to refresh the decision.
+      adaptiveHomeKey = '';
+    });
+  }
+  if (adaptiveDetailRefresh) adaptiveDetailRefresh();
+}
+function renderPlaybackSettings() {
+  showHeading('Configurações', 'Preferências de reprodução neste aparelho.');
+  const section = el('section', 'playback-settings');
+  section.append(el('h2', '', 'Reprodução'));
+  const profile = button('Alterar resolução padrão', 'settings', 'btn btn-secondary', 'change-profile', () => openProfileSelector(profile));
+  const defaultLabel = el('p', 'help-text', defaultHeight() ? 'Padrão fixo · ' + heightLabel(defaultHeight()) : 'Resolução automática');
+  defaultLabel.id = 'settings-default-height';
+  section.append(defaultLabel, profile);
+  const audioLabel = el('label', 'settings-audio');
+  audioLabel.append(el('span', '', 'Áudio preferido'));
+  const audio = el('select');
+  const savedAudio = normalizeLanguage(preferences.preferredAudio);
+  audio.add(new Option('Seguir navegador', ''));
+  for (const tag of new Set(['pt-BR', 'pt-PT', 'en', ...(savedAudio ? [savedAudio] : [])])) {
+    audio.add(new Option(languageLabel(tag), tag));
+  }
+  audio.value = savedAudio;
+  audio.addEventListener('change', () => {
+    preferences = { ...preferences, preferredAudio: normalizeLanguage(audio.value) };
+    writeStore('preferences', preferences);
+    if (adaptiveMonitor) paintAdaptive(adaptiveMonitor.snapshot());
+  });
+  audioLabel.append(audio);
+  section.append(audioLabel);
+  const label = el('label', 'measurement-toggle');
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.checked = preferences.measurementEnabled !== false;
+  label.append(toggle, el('span', '', 'Permitir testes de conexão'));
+  toggle.addEventListener('change', () => {
+    preferences = { ...preferences, measurementEnabled: toggle.checked };
+    writeStore('preferences', preferences);
+    if (adaptiveMonitor) adaptiveMonitor.configure(toggle.checked);
+  });
+  section.append(label, el('p', 'help-text', 'O navegador mede a conexão local. O servidor pode consultar o serviço de teste de velocidade configurado, incluindo a Cloudflare. A medição pode consumir dados e a velocidade real dos torrents varia.'));
+  const statusText = el('p', 'help-text');
+  statusText.id = 'adaptive-settings-status';
+  const retest = button('Testar novamente', 'refresh', 'btn btn-secondary', 'retest', () => {
+    if (adaptiveMonitor) adaptiveMonitor.start(true);
+  });
+  retest.id = 'adaptive-retest';
+  section.append(statusText, retest);
+  content.append(section);
+  if (adaptiveMonitor) paintAdaptive(adaptiveMonitor.snapshot());
+}
 
 function readStore(key, fallback) {
   try {
@@ -640,6 +887,7 @@ function route({ preserveSearchInput = false } = {}) {
     if (searchInput.value !== value) searchInput.value = value;
   }
   feature.hidden = view !== 'explorar';
+  $('#adaptive-card').hidden = view !== 'explorar';
   if (reuseSearch) {
     showSearchType(searchResults, type);
     return;
@@ -652,6 +900,7 @@ function route({ preserveSearchInput = false } = {}) {
   else if (view === 'buscar' && query) renderSearch(query, type, signal);
   else if (view === 'lista') renderList();
   else if (view === 'abrir') renderOpen();
+  else if (view === 'configuracoes') renderPlaybackSettings();
   else renderExplore(signal);
 }
 function runSearch() {
@@ -738,6 +987,7 @@ function cleanupPlayback(keepalive = false) {
 function beginModal(kind) {
   dialog.classList.remove('is-preparing');
   modalGeneration++;
+  adaptiveDetailRefresh = null;
   if (optionsController) optionsController.abort();
   if (detailsController) { detailsController.abort(); detailsController = null; }
   dialog.classList.toggle('title-page', ['details', 'player'].includes(kind));
@@ -888,13 +1138,21 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   quality.setAttribute('aria-label', 'Resolução do vídeo');
   const qualityControl = el('label', 'quality-control');
   qualityControl.append(el('span', '', 'Resolução'), quality, icon('chevron'));
+  const qualityGroup = el('div', 'quality-group');
+  const infoButton = button('Como a resolução é escolhida', 'info', 'quality-info', 'resolution-info',
+    () => openExplanation(() => [automaticDecision, loaded || [], decisionFailed], infoButton));
+  infoButton.setAttribute('aria-label', 'Como a resolução é escolhida');
+  infoButton.replaceChildren(icon('info'));
+  qualityGroup.append(qualityControl, infoButton);
   const audio = el('select');
   audio.id = 'preferred-audio';
   audio.setAttribute('aria-label', 'Áudio preferido');
   const audioControl = el('label', 'quality-control');
   audioControl.append(el('span', '', 'Áudio preferido'), audio, icon('chevron'));
   const settings = el('div', 'watch-settings');
-  settings.append(qualityControl, audioControl);
+  settings.append(qualityGroup, audioControl);
+  const resolutionSummary = el('p', 'resolution-summary', 'Áudio e disponibilidade em avaliação');
+  resolutionSummary.setAttribute('role', 'status');
   actions.append(play, settings);
   const feedback = el('div', 'watch-feedback');
   feedback.setAttribute('role', 'status');
@@ -905,12 +1163,17 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   alternatives.append(toggle, list);
   alternatives.hidden = true;
   alternatives.open = showAlternatives;
-  info.append(meta, name, genres, episodes, actions, feedback, synopsis, alternatives);
+  info.append(meta, name, genres, episodes, actions, resolutionSummary, feedback, synopsis, alternatives);
   dialogContent.append(art, nav, info);
   let selectedEpisode = preferredEpisode;
   let loaded = null;
   let rankedOptions = [];
-  let selectedQuality = preferredQuality || '';
+  let selectedQuality = '';
+  let initialQuality = preferredQuality || '';
+  let automaticDecision = null;
+  let decisionFailed = false;
+  let decisionGeneration = 0;
+  let decisionKey = '';
   let detailsSettled = false;
   let detailsPromise;
   const detailRequest = createAbortController();
@@ -936,13 +1199,13 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     for (const tag of tags) audio.add(new Option(languageLabel(tag), tag));
     audio.value = saved;
   }
-  function rankOptions(streams, preferred, original) {
-    return rankedStreams(streams, { preferredAudio: preferred, originalLanguage: original, canPlay: browserCanPlay });
-  }
   function renderVersionList() {
     list.replaceChildren();
     if (!alternatives.open) return;
-    rankedOptions.forEach((stream, index) => {
+    // Include alternatives outside the automatic ceiling. Each explicit choice
+    // is checked by the shared policy for codec and storage before playback.
+    const versions = [...rankedOptions, ...(loaded || []).filter(stream => !rankedOptions.some(item => item.id === stream.id))];
+    versions.forEach((stream, index) => {
       const option = button('', null, 'option source-option', 'version', () => watch(stream));
       option.dataset.sourceId = stream.id;
       const copy = el('span', 'source-copy');
@@ -953,16 +1216,55 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     });
   }
   alternatives.addEventListener('toggle', renderVersionList);
+  function refreshRecommendation() {
+    if (!loaded || !current()) return;
+    const streams = loaded.slice();
+    const selected = validHeight(selectedQuality);
+    const key = JSON.stringify([streams.map(stream => stream.id), adaptiveProfile(title.originalLanguage, selected)]);
+    if (key === decisionKey) return;
+    decisionKey = key;
+    const generation = ++decisionGeneration;
+    const signal = optionsController && optionsController.signal;
+    automaticDecision = null;
+    decisionFailed = false;
+    resolutionSummary.textContent = 'Áudio e disponibilidade em avaliação';
+    const automatic = adaptiveDecision(streams, title.originalLanguage, null, signal);
+    const actual = selected ? adaptiveDecision(streams, title.originalLanguage, selected, signal) : automatic;
+    Promise.all([automatic, actual]).then(([auto, choice]) => {
+      if (!current() || generation !== decisionGeneration || (signal && signal.aborted)) return;
+      automaticDecision = auto;
+      if (adaptiveExplanationUpdate) adaptiveExplanationUpdate();
+      rankedOptions = decisionStreams(streams, choice);
+      const autoHeight = validHeight(auto.height);
+      const automaticOption = quality.querySelector('option');
+      if (automaticOption) automaticOption.textContent = autoHeight ? 'Automática · ' + heightLabel(autoHeight) : 'Automática';
+      const chosen = streams.find(stream => stream.id === choice.sourceId);
+      resolutionSummary.textContent = chosen
+        ? audioAvailability(chosen) + (choice.confidence === 'low' ? ' · Disponibilidade baixa' : '')
+        : 'Nenhuma fonte compatível para esta seleção.';
+      if (selected && validHeight(auto.ceiling) && selected > auto.ceiling) {
+        feedback.replaceChildren(el('p', 'adaptive-warning', 'A resolução escolhida excede o limite recomendado.'));
+      }
+      alternatives.hidden = !streams.length;
+      renderVersionList();
+    }).catch(() => {
+      if (!current() || generation !== decisionGeneration || (signal && signal.aborted)) return;
+      decisionKey = '';
+      decisionFailed = true;
+      if (adaptiveExplanationUpdate) adaptiveExplanationUpdate();
+      resolutionSummary.textContent = 'Não foi possível avaliar a resolução. Tente novamente ao assistir.';
+      alternatives.hidden = !streams.length;
+      renderVersionList();
+    });
+  }
+  adaptiveDetailRefresh = refreshRecommendation;
   function renderOptions() {
     paintAudioChoices();
     if (!loaded) return;
-    const ranked = rankOptions(loaded, preferredAudioValue(), title.originalLanguage);
-    rankedOptions = ranked;
-    quality.replaceChildren(new Option('Automática', ''));
-    const resolutions = [...new Set(ranked.map(streamQuality).filter(Boolean))].sort((a, b) => b - a);
+    quality.replaceChildren(new Option('Automática · avaliando', ''));
+    const resolutions = [...new Set(loaded.map(streamQuality).filter(Boolean))].sort((a, b) => b - a);
     for (const resolution of resolutions) {
-      const text = ({ '4320': '8K', '2160': '4K', '1440': '2K' })[resolution] || resolution + 'p';
-      quality.add(new Option(text, resolution));
+      quality.add(new Option(heightLabel(Number(resolution)), resolution));
     }
     if (selectedQuality && resolutions.includes(selectedQuality)) quality.value = selectedQuality;
     else if (selectedQuality) {
@@ -971,12 +1273,13 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
       quality.add(unavailable);
       quality.value = selectedQuality;
       feedback.replaceChildren(messageBox('error', 'Resolução indisponível',
-        selectedQuality + 'p não está disponível. Escolha uma opção em Outras versões.'));
+        heightLabel(Number(selectedQuality)) + ' não está disponível. Escolha outra opção ou volte ao automático.'));
       alternatives.open = true;
     }
     quality.disabled = !resolutions.length && !selectedQuality;
-    alternatives.hidden = !ranked.length;
+    alternatives.hidden = !loaded.length;
     renderVersionList();
+    refreshRecommendation();
     if (showAlternatives && !alternatives.hidden) toggle.scrollIntoView({ block: 'nearest' });
   }
   audio.addEventListener('change', () => {
@@ -986,8 +1289,12 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   });
   quality.addEventListener('change', () => {
     selectedQuality = quality.value;
+    preferences = { ...preferences, titleHeights: { ...(preferences.titleHeights || {}),
+      [episodeKey(title, selectedEpisode)]: validHeight(selectedQuality) || 0 } };
+    writeStore('preferences', preferences);
     feedback.replaceChildren();
     rememberDetails();
+    refreshRecommendation();
   });
   function paintTitle() {
     const src = safeImage(title.background) || safeImage(title.poster);
@@ -1012,7 +1319,6 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     if (!current() || play.disabled) return;
     const episode = selectedEpisode;
     const resolution = selectedQuality;
-    const preferred = preferredAudioValue();
     const available = loaded && loaded.slice();
     if (!stream && available && resolution && !available.some(item => streamQuality(item) === resolution)) {
       alternatives.open = true;
@@ -1020,11 +1326,6 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
       return;
     }
     const waitForLanguage = !title.originalLanguage && !detailsSettled;
-    const choose = (streams, original) => {
-      const choices = playbackChoices(rankOptions(streams, preferred, original), resolution);
-      if (!choices.length) throw playbackFailure('unavailable');
-      return choices;
-    };
     async function originalForPlayback(signal) {
       if (!waitForLanguage) return title.originalLanguage;
       let timer;
@@ -1044,22 +1345,21 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
         if (!detailsSettled) detailRequest.abort();
       }
     }
-    let options;
-    if (stream) options = { choices: [stream], quality: streamQuality(stream) };
-    else if (available && !waitForLanguage) options = { choices: choose(available, title.originalLanguage), quality: resolution };
-    else {
-      // The detail request belongs to this playback attempt until it settles
-      // or the short deadline expires. Other dialogs may still cancel it.
-      if (waitForLanguage && detailsController === detailRequest) detailsController = null;
-      options = { quality: resolution, resolveSource: async signal => {
-        const streamsRequest = available ? Promise.resolve(available) : request(apiPath('/api/streams', {
-          type: title.type, id: (episode && episode.id) || title.id
-        }), { signal, playback: true }).then(data =>
+    // Keep the original-language request alive during preparation when needed.
+    if (waitForLanguage && detailsController === detailRequest) detailsController = null;
+    const options = { quality: stream ? streamQuality(stream) : resolution, resolveSource: async signal => {
+      const streamsRequest = stream ? Promise.resolve([stream]) : available ? Promise.resolve(available) :
+        request(apiPath('/api/streams', { type: title.type, id: (episode && episode.id) || title.id }),
+          { signal, playback: true }).then(data =>
           (Array.isArray(data.streams) ? data.streams : []).filter(item => item && item.id));
-        const [streams, original] = await Promise.all([streamsRequest, originalForPlayback(signal)]);
-        return choose(streams, original);
-      } };
-    }
+      const [streams, original] = await Promise.all([streamsRequest, originalForPlayback(signal)]);
+      const override = stream ? validHeight(streamQuality(stream)) : validHeight(resolution);
+      const decision = await adaptiveDecision(streams, original, override, signal);
+      const choices = decisionStreams(streams, decision);
+      const eligible = stream ? choices.filter(item => item.id === stream.id).slice(0, 1) : playbackChoices(choices, resolution);
+      if (!eligible.length) throw playbackFailure('unavailable');
+      return eligible;
+    } };
     rememberDetails(!!stream);
     startPlayback(title, episode, options);
   }
@@ -1068,14 +1368,23 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
     optionsController = createAbortController();
     const { signal } = optionsController;
     selectedEpisode = episode;
+    const saved = (preferences.titleHeights || {})[episodeKey(title, episode)];
+    selectedQuality = initialQuality || (saved === 0 ? '' : validHeight(saved) || defaultHeight() || '');
+    selectedQuality = selectedQuality ? String(selectedQuality) : '';
+    initialQuality = '';
     loaded = null;
     rankedOptions = [];
+    automaticDecision = null;
+    decisionFailed = false;
+    decisionGeneration++;
+    decisionKey = '';
+    resolutionSummary.textContent = 'Áudio e disponibilidade em avaliação';
     rememberDetails();
     play.disabled = false;
     const resume = (progress[episodeKey(title, episode)] || {}).position > 5;
     const label = resume ? 'Continuar' : 'Assistir';
     play.querySelector('span').textContent = label;
-    quality.replaceChildren(new Option('Automática', ''));
+    quality.replaceChildren(new Option('Automática · avaliando', ''));
     quality.disabled = true;
     qualityControl.hidden = false;
     alternatives.hidden = true;
@@ -1195,51 +1504,6 @@ function streamRank(stream, canPlay = browserCanPlay) {
   if (!supported || tenBit) return container === 'mp4' ? 10 : 0;
   return ({ mp4: 100, webm: 85, mkv: 60, mov: 55 }[container] || 0)
     + (video ? 8 : 0) + (audio === 'aac' || audio === 'opus' ? 5 : 0);
-}
-function rankedStreams(streams, { preferredAudio = '', originalLanguage = '', canPlay = () => null } = {}) {
-  const preferred = normalizeLanguage(preferredAudio);
-  const original = normalizeLanguage(originalLanguage);
-  const targets = [preferred, 'en', original].filter(Boolean).filter((tag, index, all) =>
-    all.findIndex(other => languageBase(other) === languageBase(tag)) === index);
-  const seeds = stream => typeof stream.seeds === 'number' && Number.isSafeInteger(stream.seeds) && stream.seeds >= 0
-    ? stream.seeds : -1;
-  const ordinal = stream => Number.isSafeInteger(stream.selectionOrder) && stream.selectionOrder >= 0
-    ? stream.selectionOrder : null;
-  function languageRank(stream, hd) {
-    const announced = streamLanguages(stream.audioLanguages);
-    const reliable = stream.audioEvidence === 'unknown' ? [] : announced;
-    const hints = reliable.length ? [] : streamLanguages(stream.languageHints);
-    const languages = reliable.length ? reliable : hints;
-    for (let i = 0; i < targets.length; i++) {
-      const match = languageMatch(languages, targets[i]);
-      if (match < 2) {
-        // All HD groups precede the remaining resolutions. Ambiguous hints
-        // follow every announced match and precede the unknown/other groups.
-        const group = (reliable.length ? 0 : 6) + (hd ? 0 : 3) + i;
-        return [group, match];
-      }
-    }
-    return [languages.length ? 13 : 12, 0];
-  }
-  const entries = streams.map((stream, index) => {
-    const rank = streamRank(stream, canPlay);
-    const height = Number(streamQuality(stream)) || 0;
-    const seed = seeds(stream);
-    const language = languageRank(stream, height >= 720);
-    const order = ordinal(stream);
-    return { stream, index, keys: [rank <= 10 ? 1 : 0, seed === 0 ? 1 : 0,
-      ...language, rank >= 55 ? 0 : 1, -height, -rank, -seed,
-      order === null ? 1 : 0, order === null ? 0 : order,
-      String(stream.filename || ''), String(stream.label || ''),
-      Number.isSafeInteger(stream.fileIndex) ? stream.fileIndex : Number.MAX_SAFE_INTEGER] };
-  });
-  return entries.sort((a, b) => {
-    for (let i = 0; i < a.keys.length; i++) {
-      if (a.keys[i] < b.keys[i]) return -1;
-      if (a.keys[i] > b.keys[i]) return 1;
-    }
-    return a.index - b.index;
-  }).map(entry => entry.stream);
 }
 function playbackChoices(streams, resolution = '') {
   const first = streams.find(stream => !resolution || streamQuality(stream) === resolution);
@@ -1719,14 +1983,55 @@ dialog.addEventListener('click', (event) => {
 window.addEventListener('pagehide', () => {
   modalGeneration++;
   if (optionsController) optionsController.abort();
+  if (adaptiveMonitor) adaptiveMonitor.stop();
   cleanupPlayback(true);
 });
 window.addEventListener('pageshow', event => {
+  if (event.persisted && adaptiveMonitor) adaptiveMonitor.start();
   const state = history.state;
   if ((state && state.popcornTitle) && (event.persisted || !dialog.open)) {
     openDetails(state.popcornTitle, state.preferredEpisode, state.showAlternatives, state.preferredQuality);
   }
 });
+const adaptiveDialog = $('#adaptive-dialog');
+if (adaptiveDialog) {
+  adaptiveDialog.addEventListener('close', finishAdaptiveDialog);
+  adaptiveDialog.addEventListener('click', event => {
+    if (event.target !== adaptiveDialog) return;
+    const rect = adaptiveDialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeAdaptiveDialog();
+  });
+  adaptiveDialog.addEventListener('keydown', event => {
+    if (['Escape', 'Esc', 'BrowserBack', 'Backspace'].includes(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAdaptiveDialog();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(event.key)) return;
+    const items = [...adaptiveDialog.querySelectorAll('button:not(:disabled), select:not(:disabled), [href]')];
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    if (event.key === 'Tab' && !adaptiveDialog.classList.contains('adaptive-fallback')) return;
+    event.preventDefault();
+    const backward = event.key === 'ArrowUp' || event.key === 'ArrowLeft' || (event.key === 'Tab' && event.shiftKey);
+    items[(index + (backward ? -1 : 1) + items.length) % items.length].focus();
+  });
+}
+const changeProfile = $('#adaptive-change');
+if (changeProfile) changeProfile.addEventListener('click', () => openProfileSelector(changeProfile));
+if (typeof window.PopcornAdaptive === 'object') {
+  adaptiveMonitor = window.PopcornAdaptive.createMonitor(window, paintAdaptive);
+  adaptiveMonitor.configure(preferences.measurementEnabled !== false);
+  const net = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (net && net.addEventListener) net.addEventListener('change', () => adaptiveMonitor.invalidate());
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => adaptiveMonitor.screenChanged(), 400);
+  });
+  window.addEventListener('orientationchange', () => adaptiveMonitor.screenChanged());
+}
 window.addEventListener('hashchange', () => {
   route();
   $('#content').focus();

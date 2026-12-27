@@ -401,6 +401,7 @@ class TVPlaybackOverlayFragment : PlaybackSupportFragment(), OnActionClickedList
                 isAdded && activity === host && show === currentShow &&
                     TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)
             },
+            originalLanguage = currentShow.originalLanguage,
             onPlay = { choice ->
                 val torrent = choice.torrent
                 onTorrentSelected(currentShow, episode, torrent,

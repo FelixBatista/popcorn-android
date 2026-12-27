@@ -27,9 +27,11 @@ internal class HttpApp(
     private val sessions: Sessions,
     private val webRoot: Path?,
     extraHosts: String,
+    private val adaptive: AdaptiveWeb = AdaptiveWeb(null),
 ) {
     // Keep pending media requests from occupying the entire HTTP executor.
     private val pendingVideoRequests = Semaphore(8)
+    private val pendingProbes = Semaphore(4)
     private val allowedHosts: Set<String> = buildSet {
         add("localhost")
         add("127.0.0.1")
@@ -99,6 +101,31 @@ internal class HttpApp(
                 "/api/health" -> {
                     method(exchange, "GET")
                     sendJson(exchange, 200, buildJsonObject { put("status", "ok") })
+                }
+                "/api/probe" -> {
+                    method(exchange, "GET")
+                    val bytes = query(exchange)["bytes"]?.toIntOrNull()?.takeIf { it in 1..262144 }
+                        ?: throw ApiException(400, "Tamanho de teste inválido.")
+                    if (!pendingProbes.tryAcquire()) throw ApiException(503, "Teste de conexão ocupado.")
+                    try {
+                        val payload = ByteArray(bytes)
+                        java.util.concurrent.ThreadLocalRandom.current().nextBytes(payload)
+                        exchange.responseHeaders.set("Content-Type", "application/octet-stream")
+                        exchange.responseHeaders.set("Cache-Control", "no-store")
+                        exchange.sendResponseHeaders(200, bytes.toLong())
+                        exchange.responseBody.use { it.write(payload) }
+                    } finally {
+                        pendingProbes.release()
+                    }
+                }
+                "/api/adaptive/status" -> {
+                    method(exchange, "GET")
+                    val params = query(exchange)
+                    sendJson(exchange, 200, adaptive.status(params["probe"] != "off", params["refresh"] == "1"))
+                }
+                "/api/adaptive" -> {
+                    method(exchange, "POST")
+                    sendJson(exchange, 200, adaptiveResponse(body(exchange, 65_536), sources))
                 }
                 "/api/catalog" -> {
                     method(exchange, "GET")
@@ -295,11 +322,11 @@ internal class HttpApp(
         return value
     }
 
-    private fun body(exchange: HttpExchange): JsonObject {
+    private fun body(exchange: HttpExchange, limit: Int = 16_384): JsonObject {
         val contentType = exchange.requestHeaders.getFirst("Content-Type").orEmpty().substringBefore(';').trim()
         if (!contentType.equals("application/json", true)) throw ApiException(415, "Envie JSON.")
-        val bytes = exchange.requestBody.readNBytes(16_385)
-        if (bytes.size > 16_384) throw ApiException(413, "Corpo muito grande.")
+        val bytes = exchange.requestBody.readNBytes(limit + 1)
+        if (bytes.size > limit) throw ApiException(413, "Corpo muito grande.")
         return try { json.parseToJsonElement(bytes.toString(StandardCharsets.UTF_8)).jsonObject }
         catch (_: Exception) { throw ApiException(400, "JSON inválido.") }
     }
@@ -434,7 +461,7 @@ internal class HttpApp(
         if (exchange.requestMethod !in setOf("GET", "HEAD")) throw ApiException(405, "Método não permitido.")
         val path = if (rawPath == "/") "index.html" else rawPath.removePrefix("/")
         if (!path.matches(Regex("[a-zA-Z0-9_./-]+")) || path.contains("..") || path.contains("//") ||
-            !(path in setOf("index.html", "styles.css", "app.js") || path.startsWith("assets/"))) {
+            !(path in setOf("index.html", "styles.css", "app.js", "adaptive.js") || path.startsWith("assets/"))) {
             throw ApiException(404, "Arquivo inexistente.")
         }
         val type = when (path.substringAfterLast('.', "").lowercase(Locale.ROOT)) {

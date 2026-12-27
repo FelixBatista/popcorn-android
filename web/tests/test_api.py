@@ -231,6 +231,42 @@ class WebIntegrationTest(unittest.TestCase):
                 self.assertIn(status, (400, 403, 404))
                 self.assertNotIn(b"rootProject.name", body)
 
+    def test_adaptive_playback_and_probe(self):
+        status, headers, payload = self.request("/api/probe?bytes=4096")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(len(payload), 4096)
+        self.assertEqual(self.api("/api/probe?bytes=262145")[0], 400)
+        status, state = self.api("/api/adaptive/status?probe=off")
+        self.assertEqual(status, 200)
+        self.assertFalse(state["testing"])
+        self.assertIn(state["origin"], ("probe", "unknown"))
+        status, streams = self.api("/api/streams?type=movie&id=tt90000001")
+        self.assertEqual(status, 200)
+        ids = [stream["id"] for stream in streams["streams"]]
+        profile = {"screenHeight": 1440, "bandwidthKbps": 48000, "ramMb": 8192,
+                   "freeBytes": 10 * 1024**3, "supportedCodecs": ["avc"]}
+        status, ceiling = self.api("/api/adaptive", "POST", {"profile": profile, "sourceIds": []})
+        self.assertEqual(status, 200)
+        self.assertEqual(ceiling["ceiling"], 1440)
+        status, decision = self.api("/api/adaptive", "POST", {"profile": profile, "sourceIds": ids + ids})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(decision["orderedIds"]), len(set(decision["orderedIds"])))
+        self.assertIn(decision["sourceId"], ids)
+        status, manual = self.api("/api/adaptive", "POST", {
+            "profile": {**profile, "overrideHeight": 720}, "sourceIds": ids})
+        self.assertEqual(status, 200)
+        self.assertEqual(manual["height"], 720)
+        self.assertEqual(manual["confidence"], "manual")
+        self.assertEqual(self.api("/api/adaptive", "POST", {
+            "profile": {**profile, "overrideHeight": 999}, "sourceIds": ids})[0], 400)
+        self.assertEqual(self.api("/api/adaptive", "POST", {
+            "profile": profile, "sourceIds": ["invalid"]})[0], 400)
+        status, blocked = self.api("/api/adaptive", "POST", {
+            "profile": {**profile, "freeBytes": 0}, "sourceIds": ids})
+        self.assertEqual(status, 200)
+        self.assertIsNone(blocked["sourceId"])
+
     def test_attempt_cancellation_and_idempotent_play(self):
         status, result = self.api("/api/streams?type=movie&id=tt90000001")
         self.assertEqual(status, 200)

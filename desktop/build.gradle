@@ -28,7 +28,7 @@ compose.desktop {
     application {
         mainClass = 'org.popcorntime.desktop.MainKt'
         nativeDistributions {
-            modules('jdk.httpserver', 'jdk.crypto.ec', 'jdk.unsupported', 'java.desktop', 'java.sql')
+            modules('jdk.httpserver', 'jdk.crypto.ec', 'jdk.unsupported', 'java.desktop', 'java.sql', 'jdk.management')
             if (project.hasProperty('vlcResources')) {
                 appResourcesRootDir.set(project.layout.projectDirectory.dir(project.property('vlcResources').toString()))
             }

@@ -25,7 +25,8 @@ fun main() {
         env("WEB_STREAMS_URL") ?: "https://torrentio.strem.fun",
     )
     val sessions = Sessions(dataDirectory.toAbsolutePath().normalize())
-    val app = HttpApp(provider, SourceRegistry(), sessions, env("WEB_ROOT")?.let(Path::of), env("WEB_ALLOWED_HOSTS").orEmpty())
+    val adaptive = AdaptiveWeb(dataDirectory)
+    val app = HttpApp(provider, SourceRegistry(), sessions, env("WEB_ROOT")?.let(Path::of), env("WEB_ALLOWED_HOSTS").orEmpty(), adaptive)
     val server = try {
         HttpServer.create(InetSocketAddress(host, port), 32)
     } catch (e: Exception) {
@@ -37,6 +38,7 @@ fun main() {
     server.createContext("/") { exchange -> app.handle(exchange) }
     Runtime.getRuntime().addShutdownHook(Thread {
         server.stop(0)
+        adaptive.close()
         sessions.close()
         executor.shutdownNow()
     })

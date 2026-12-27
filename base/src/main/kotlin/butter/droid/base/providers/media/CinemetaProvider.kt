@@ -148,6 +148,7 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
             item.videoId = item.imdbId
             if (item.videoId.isNullOrEmpty()) return null
             item.title = first(node, "name", "title")
+            item.originalLanguage = org.popcorntime.shared.LanguageCodes.normalize(first(node, "originalLanguage", "original_language"))
             item.year = first(node, "year", "releaseInfo")
             item.genre = genresText(node)
             item.rating = text(node, "imdbRating").ifEmpty { "-1" }
@@ -179,6 +180,7 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
                     if (season <= 0 || episodeNumber <= 0) continue
                     val episode = Episode()
                     episode.ageRating = item.ageRating
+                    episode.originalLanguage = item.originalLanguage
                     episode.showName = item.title
                     episode.imdbId = item.imdbId
                     episode.videoId = text(video, "id")

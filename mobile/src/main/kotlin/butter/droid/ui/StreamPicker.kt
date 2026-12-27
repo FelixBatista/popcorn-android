@@ -3,6 +3,7 @@
 package butter.droid.ui
 
 import android.content.Context
+import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,8 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
+import android.widget.ProgressBar
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import butter.droid.R
@@ -37,6 +40,7 @@ class StreamPicker(
     private val onSelection: (Choice?) -> Unit,
     private val onPlay: (Choice) -> Unit,
     private val canUseStream: () -> Boolean = { true },
+    private val originalLanguage: String? = null,
     private val onDownload: (Choice) -> Unit,
 ) {
     data class Choice(val key: String, val torrent: Media.Torrent)
@@ -59,6 +63,9 @@ class StreamPicker(
     private var selected: Choice? = null
     private var visible: List<StreamOptions.Choice> = emptyList()
     private var recommended: StreamOptions.Choice? = null
+    private var automaticQuality: String? = null
+    private var pendingPlay = false
+    private var preparation: AlertDialog? = null
     private var shown = 0
     private var loaded = false
     private var requested = false
@@ -92,7 +99,12 @@ class StreamPicker(
         })
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) = Unit
-            override fun onViewDetachedFromWindow(view: View) { closeDropdown(refreshButtons = false) }
+            override fun onViewDetachedFromWindow(view: View) {
+                closeDropdown(refreshButtons = false)
+                pendingPlay = false
+                preparation?.dismiss()
+                preparation = null
+            }
         })
         updateSizeLabel()
         syncButtons()
@@ -106,6 +118,7 @@ class StreamPicker(
             loadError = false
         }
         size.isEnabled = !value
+        updateSelection(selected)
         renderDropdown()
     }
 
@@ -115,6 +128,12 @@ class StreamPicker(
         loaded = false
         loadError = true
         size.isEnabled = true
+        val wasPlaying = pendingPlay
+        pendingPlay = false
+        preparation?.dismiss()
+        preparation = null
+        updateSelection(null)
+        if (wasPlaying) Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
         renderDropdown()
     }
 
@@ -130,11 +149,43 @@ class StreamPicker(
         loading = false
         loadError = false
         size.isEnabled = true
+        val candidates = groups.flatMap { it.choices }
+        val best = StreamRecommendations.recommended(context, candidates, { it.torrent }, { it.key }, originalLanguage)
+        automaticQuality = best?.let { StreamOptions.resolution(it.key) ?: it.torrent.quality }
         syncButtons()
+        if (selected == null) updateSelection(best?.let { Choice(it.key, it.torrent) })
+        if (pendingPlay) {
+            pendingPlay = false
+            preparation?.dismiss()
+            preparation = null
+            val choice = best?.let { Choice(it.key, it.torrent) }
+            if (choice != null && canUseStream()) onPlay(choice)
+            else Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+            return
+        }
         renderDropdown()
     }
 
     fun current(): Choice? = selected.takeIf { canUseStream() }
+
+    /** Start the recommended source after discovery, without requiring a second tap. */
+    fun playOrLoad() {
+        if (!canUseStream()) return
+        current()?.let { onPlay(it); return }
+        if (loaded) {
+            Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (pendingPlay) return
+        pendingPlay = true
+        preparation = AlertDialog.Builder(context)
+            .setTitle(R.string.adaptive_preparing)
+            .setView(ProgressBar(context))
+            .setNegativeButton(android.R.string.cancel) { _, _ -> pendingPlay = false }
+            .setOnCancelListener { pendingPlay = false }
+            .show()
+        requestStreams()
+    }
 
     private fun requestStreams() {
         if (!canUseStream()) return
@@ -291,8 +342,8 @@ class StreamPicker(
     /** Keep existing header views attached while a popup is anchored to one of them. */
     private fun syncButtons() {
         val qualities = if (loaded && groups.isNotEmpty()) groups.map { it.quality } else DEFAULT_QUALITIES
-        val visibleQualities = (qualities + listOfNotNull(expanded)).distinct()
-        val ordered = DefaultQuality.prioritize(context, visibleQualities) { it }
+        val visibleQualities = (listOf(AUTO) + qualities + listOfNotNull(expanded)).distinct()
+        val ordered = listOf(AUTO) + DefaultQuality.prioritize(context, visibleQualities.filterNot { it == AUTO }) { it }
         val existing = (0 until buttons.childCount).map { buttons.getChildAt(it).tag as String }.toSet()
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index)
@@ -302,7 +353,8 @@ class StreamPicker(
         ordered.filterNot { it in existing }.forEach { quality ->
             val button = TextView(context).apply {
                 tag = quality
-                text = displayQuality(quality)
+                text = if (quality == AUTO) context.getString(R.string.adaptive_quality,
+                    automaticQuality?.let(::displayQuality) ?: "…") else displayQuality(quality)
                 textSize = 14f
                 setTextColor(color(R.color.text_color))
                 gravity = Gravity.CENTER
@@ -324,6 +376,8 @@ class StreamPicker(
         for (index in 0 until buttons.childCount) {
             val button = buttons.getChildAt(index) as? TextView ?: continue
             val isExpanded = button.tag == expanded
+            if (button.tag == AUTO) button.text = context.getString(R.string.adaptive_quality,
+                automaticQuality?.let(::displayQuality) ?: "…")
             button.background = roundedBackground(
                 if (isExpanded) color(R.color.accent) else color(R.color.div_white),
                 if (isExpanded) color(R.color.accent) else color(R.color.div_white), 22
@@ -365,14 +419,22 @@ class StreamPicker(
         }
         if (!loaded) return
         val maxBytes = if (size.progress == 0) Long.MAX_VALUE else size.progress * 1024L * 1024 * 1024
-        val candidates = groups.firstOrNull { it.quality == quality }?.choices.orEmpty().filter {
+        val candidates = (if (quality == AUTO) groups.flatMap { it.choices }
+            else groups.firstOrNull { it.quality == quality }?.choices.orEmpty()).filter {
             it.torrent.sizeBytes <= 0L || it.torrent.sizeBytes <= maxBytes
         }
         val label: (StreamOptions.Choice) -> String = {
             it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key
         }
-        recommended = StreamRecommendations.recommended(context, candidates, { it.torrent }, label)
-        visible = StreamRecommendations.order(context, candidates, { it.torrent }, label)
+        if (quality == AUTO) {
+            val decision = StreamRecommendations.decision(context, candidates, { it.torrent }, label, originalLanguage)
+            list.addView(action(R.id.stream_retry, R.string.adaptive_explanation) {
+                android.app.AlertDialog.Builder(context).setMessage(decision.reason)
+                    .setPositiveButton(android.R.string.ok, null).show()
+            })
+        }
+        recommended = StreamRecommendations.recommended(context, candidates, { it.torrent }, label, originalLanguage)
+        visible = StreamRecommendations.order(context, candidates, { it.torrent }, label, originalLanguage)
         if (visible.isEmpty()) {
             updateSelection(null)
             list.addView(message(if (groups.none { it.quality == quality })
@@ -505,8 +567,8 @@ class StreamPicker(
 
     private fun updateSelection(choice: Choice?) {
         selected = choice
-        play.isEnabled = choice != null
-        play.alpha = if (choice == null) 0.45f else 1f
+        play.isEnabled = choice != null || (!loaded && !loading)
+        play.alpha = if (play.isEnabled) 1f else 0.45f
         onSelection(choice)
     }
 
@@ -514,6 +576,7 @@ class StreamPicker(
         "4320p" -> "8K"
         "2160p" -> "4K"
         "1440p" -> "2K"
+        AUTO -> context.getString(R.string.adaptive_automatic)
         "Other" -> context.getString(R.string.stream_other_quality)
         else -> quality
     }
@@ -571,6 +634,7 @@ class StreamPicker(
     private fun color(resource: Int) = ContextCompat.getColor(context, resource)
 
     private companion object {
+        const val AUTO = "__auto__"
         val DEFAULT_QUALITIES = listOf("2160p", "1440p", "1080p", "720p", "480p", "Other")
     }
 }

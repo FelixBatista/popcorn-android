@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercita a interface em Firefox com catálogo e vídeo sintéticos locais."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,16 @@ def main():
         # A second local episode exercises selection and playback after returning from the player.
         catalog_path = temp / "fixtures/catalog.json"
         catalog = json.loads(catalog_path.read_text())
+        # Keep the automatic choices within a 720p display on headless Firefox.
+        # Additional 360p files exercise a fixed-resolution fallback.
+        movie_streams = catalog["streams"]["movie:tt90000001"]["streams"]
+        for source in movie_streams:
+            title = source["title"]
+            source["title"] = title.replace("1080p", "720p") if "1080p" in title else title.replace("720p", "360p")
+        for index in (1, 2):
+            filename = f"video-360-{index}.mp4"
+            shutil.copyfile(temp / "fixtures/video.mp4", temp / "fixtures" / filename)
+            movie_streams.append({"title": f"Teste 360p {index} MP4 H.264", "fixtureFile": filename})
         series = catalog["details"]["series:tt90000002"]["meta"]
         if not any(video["id"] == "tt90000002:1:2" for video in series["videos"]):
             series["videos"].append({"id": "tt90000002:1:2", "season": 1, "episode": 2, "title": "Segundo episódio"})
@@ -96,6 +107,7 @@ def main():
             WEB_DATA_DIR=str(temp / "data"),
             WEB_FIXTURES=str(temp / "fixtures/catalog.json"),
             WEB_ROOT=str(ROOT / "web/client"),
+            PLAYBACK_SPEED_TEST="off",
         )
         server = browser = None
         session = None
@@ -135,6 +147,15 @@ def main():
                 def click(selector):
                     node = element(selector)
                     request(webdriver, "POST", base + f"/element/{node}/click", {})
+
+                def screenshot(name):
+                    target = os.environ.get("WEB_SMOKE_SCREENSHOTS")
+                    if not target:
+                        return
+                    directory = Path(target)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    image = request(webdriver, "GET", base + "/screenshot")["value"]
+                    (directory / (name + ".png")).write_bytes(base64.b64decode(image))
 
                 def exists(selector):
                     return execute("return !!document.querySelector(arguments[0])", selector)
@@ -461,7 +482,7 @@ def main():
                     wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno após autoplay mudo")
 
                 def check_360_fallback():
-                    # Supply two distinct 360p choices while retaining the real IDs.
+                    # Restrict the list to the two real 360p fixture sources.
                     # Only the first session is synthetic, and no media is requested for it.
                     wait_until(lambda: not exists('#detail-dialog[open]'), "fechamento dos detalhes")
                     execute("""
@@ -472,8 +493,7 @@ def main():
                             if (url.pathname === '/api/streams') {
                                 const response = await original(...args);
                                 const body = await response.json();
-                                const streams = body.streams.filter(s => /1080p/i.test(s.label));
-                                streams.forEach(s => { s.label = s.label.replace(/1080p/ig, '360p'); });
+                                const streams = body.streams.filter(s => /Teste 360p/i.test(s.label));
                                 return new Response(JSON.stringify({ streams }), {
                                     status: 200, headers: { 'Content-Type': 'application/json' }
                                 });
@@ -516,7 +536,55 @@ def main():
                 request(webdriver, "POST", base + "/window/rect", {"width": 390, "height": 900})
                 request(webdriver, "POST", base + "/url", {"url": web})
                 wait_until(lambda: exists('[data-title-id="tt90000001"]'), "cartão do filme")
+                wait_until(lambda: execute("return !document.querySelector('#adaptive-local').textContent.includes('Medindo')"),
+                           "medição local")
+                if not execute("return document.documentElement.scrollWidth <= innerWidth"):
+                    raise AssertionError("A página inicial tem rolagem horizontal.")
+                # Firefox's outer window has a minimum width. An iframe exercises
+                # the actual CSS viewport at 320, 390 and 500 pixels.
+                for width in (320, 390, 500):
+                    execute("""
+                        const frame = document.createElement('iframe');
+                        frame.id = 'adaptive-layout-test';
+                        frame.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;width:' +
+                            arguments[0] + 'px;height:800px';
+                        frame.srcdoc = '<!doctype html><link rel="stylesheet" href="/styles.css"><main class="content">' +
+                            document.querySelector('#adaptive-card').outerHTML + '</main>';
+                        document.body.append(frame);
+                    """, width)
+                    wait_until(lambda: execute("""
+                        const frame = document.querySelector('#adaptive-layout-test');
+                        return frame.contentDocument?.readyState === 'complete' &&
+                            !!frame.contentDocument.querySelector('.adaptive-metrics');
+                    """), f"layout de {width}px")
+                    layout = execute("""
+                        const frame = document.querySelector('#adaptive-layout-test');
+                        const doc = frame.contentDocument;
+                        const grid = doc.querySelector('.adaptive-metrics');
+                        return {width: doc.documentElement.clientWidth, scroll: doc.documentElement.scrollWidth,
+                            columns: frame.contentWindow.getComputedStyle(grid).gridTemplateColumns.split(' ').length};
+                    """)
+                    if layout["width"] != width or layout["scroll"] > width or layout["columns"] != (1 if width == 320 else 2):
+                        raise AssertionError(f"Cartão adaptativo em {width}px incorreto: {layout}")
+                    execute("document.querySelector('#adaptive-layout-test').remove()")
+                screenshot("inicio")
+                click("#adaptive-change")
+                wait_until(lambda: exists("#adaptive-dialog[open]"), "seletor de resolução")
+                screenshot("alterar")
+                click('#adaptive-dialog [data-action="profile-height"]')
+                wait_until(lambda: execute("return document.activeElement.id === 'adaptive-change'"), "foco no seletor")
                 click('[data-title-id="tt90000001"]')
+                wait_until(lambda: exists("#detail-dialog .quality-info"), "explicação de resolução")
+                click("#detail-dialog .quality-info")
+                wait_until(lambda: exists("#adaptive-dialog[open]"), "janela de explicação")
+                wait_until(lambda: execute("""
+                    const copy = document.querySelector('#adaptive-dialog .adaptive-dialog-copy');
+                    return !!copy && !copy.textContent.includes('ainda estão sendo avaliadas');
+                """), "justificativa da resolução")
+                screenshot("explicacao")
+                click('#adaptive-dialog [data-action="close-explanation"]')
+                wait_until(lambda: execute("return document.activeElement.classList.contains('quality-info')"), "foco nos detalhes")
+                screenshot("filme")
                 play_from_details("Filme de Teste", check_pending_player=True)
                 click('#detail-dialog [data-action="close"]')
                 wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "volta aos detalhes")
@@ -543,9 +611,10 @@ def main():
                     }
                     return [select.value, ...Array.from(select.options, opt => opt.text)];
                 """)
-                if qualities != ["", "Automática", "1080p", "720p"]:
+                if not (len(qualities) == 4 and qualities[0] == "" and qualities[1].startswith("Automática")
+                        and qualities[2:] == ["720p", "360p"]):
                     raise AssertionError(f"Resolução padrão ou opções incorretas: {qualities}")
-                select_value('#quality-select', '1080')
+                select_value('#quality-select', '720')
                 play_from_details("Filme de Teste")
                 click('#detail-dialog [data-action="close"]')
                 wait_until(lambda: exists('#detail-dialog [data-action="favorite"]'), "volta aos detalhes")
@@ -573,6 +642,16 @@ def main():
                     return video.getAttribute('aria-label').includes('T1 E2');
                 """):
                     raise AssertionError("O episódio selecionado não foi reproduzido.")
+                click('#detail-dialog [data-action="close"]')
+                wait_until(lambda: exists('#detail-dialog[open][data-kind="details"]'), "retorno aos detalhes")
+                click('#detail-dialog [data-action="close"]')
+                wait_until(lambda: not exists('#detail-dialog[open]'), "fechamento dos detalhes")
+                click('[data-view="configuracoes"]')
+                wait_until(lambda: exists('#adaptive-retest'), "configurações de reprodução")
+                screenshot("configuracoes")
+                click('.measurement-toggle input')
+                wait_until(lambda: exists('#adaptive-retest:disabled'), "teste de conexão desativado")
+                click('.measurement-toggle input')
                 print("OK: Firefox validou autoplay, áudio persistido, gesto nativo, pausa, fallback e troca de episódio.")
             except Exception:
                 server_log.flush()

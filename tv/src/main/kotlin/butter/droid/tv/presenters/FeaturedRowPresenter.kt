@@ -44,10 +44,9 @@ class FeaturedRowPresenter(
         holder as Holder
         val featured = item as FeaturedRow
         val media = featured.media
-        val density = holder.view.resources.displayMetrics.density
         val params = holder.view.layoutParams
         if (params != null) {
-            val height = ((if (media == null) 158 else 264) * density).toInt()
+            val height = ViewGroup.LayoutParams.WRAP_CONTENT
             if (params.height != height) {
                 params.height = height
                 holder.view.layoutParams = params

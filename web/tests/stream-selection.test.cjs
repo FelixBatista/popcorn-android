@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../client/app.js'), 'utf8');
 const quality = app.slice(app.indexOf('function streamQuality('), app.indexOf('function episodeControls('));
 const selection = app.slice(app.indexOf('function streamFormat('), app.indexOf('function playbackName('));
 const api = vm.runInNewContext(quality + selection + `
-  ({ streamQuality, streamFormat, streamRank, rankedStreams, playbackChoices, normalizeLanguage,
+  ({ streamQuality, streamFormat, streamRank, playbackChoices, normalizeLanguage,
     preferredAudioValue, streamDescription })
 `, { preferences: {}, navigator: { languages: ['invalid-tag!', 'pt_BR'], language: 'en' } });
 
@@ -20,8 +20,6 @@ const stream = (id, height, languages = [], extra = {}) => ({
   ...extra
 });
 const ids = streams => Array.from(streams, s => s.id).join(',');
-const rank = (streams, preferredAudio = 'pt-BR', originalLanguage = 'fr', canPlay = supported) =>
-  api.rankedStreams(streams, { preferredAudio, originalLanguage, canPlay });
 
 test('filename supplies resolution and container when the display label omits them', () => {
   const item = { filename: 'Film.1080p.x264.AAC.mp4', label: 'HD MKV' };
@@ -51,92 +49,6 @@ test('formats distinguish supported, incompatible, and uncertain probes', () => 
   assert.ok(api.streamRank(good, () => { throw Error('unavailable'); }) > 10);
 });
 
-test('HD language groups follow preferred, English, original, then lower resolutions', () => {
-  const items = [
-    stream('pt480', 480, ['pt-BR']), stream('fr480', 480, ['fr']),
-    stream('en1080', 1080, ['en']), stream('fr720', 720, ['fr']),
-    stream('pt720', 720, ['pt-BR']), stream('en480', 480, ['en']),
-    stream('unknown', 1080), stream('other', 2160, ['de'])
-  ];
-  assert.equal(ids(rank(items)), 'pt720,en1080,fr720,pt480,en480,fr480,unknown,other');
-  assert.equal(ids(rank([stream('pt480', 480, ['pt-BR']), stream('en1080', 1080, ['en'])])), 'en1080,pt480');
-});
-
-test('regional exact matches precede the same language base and multiple audio is considered', () => {
-  const items = [
-    stream('pt-pt', 2160, ['pt-PT']), stream('pt-br', 720, ['pt_BR']),
-    stream('multi', 1080, ['en', 'pt-BR']), stream('en', 2160, ['en'])
-  ];
-  assert.equal(ids(rank(items)), 'multi,pt-br,pt-pt,en');
-  assert.equal(api.normalizeLanguage('pt_BR'), 'pt-BR');
-  assert.equal(api.normalizeLanguage('und'), '');
-  assert.equal(api.normalizeLanguage('English subtitles'), '');
-  assert.equal(api.preferredAudioValue(), 'pt-BR');
-});
-
-test('announced matches precede ambiguous hints, and subtitles never count as audio', () => {
-  const items = [
-    stream('hint-pt', 2160, [], { languageHints: ['pt-BR'] }),
-    stream('announced-en', 720, ['en']),
-    stream('sub-pt', 1080, [], { subtitleLanguages: ['pt-BR'] }),
-    stream('announced-pt', 720, ['pt-BR'], { languageHints: ['en'] }),
-    stream('hint-en', 720, [], { languageHints: ['en'] }),
-    stream('other', 1080, ['de'])
-  ];
-  assert.equal(ids(rank(items)), 'announced-pt,announced-en,hint-pt,hint-en,sub-pt,other');
-  assert.match(api.streamDescription(items[0]), /Possível idioma/);
-  assert.match(api.streamDescription(items[2]), /Áudio desconhecido/);
-});
-
-test('incompatible and zero-seed sources remain available as last resorts', () => {
-  const items = [
-    stream('bad', 2160, ['pt-BR'], { filename: 'Film.2160p.HEVC.AAC.mp4', seeds: 500 }),
-    stream('zero', 2160, ['pt-BR'], { seeds: 0 }),
-    stream('unknown-seeds', 720, ['en'], { seeds: -1 }),
-    stream('positive', 480, [], { seeds: 2 })
-  ];
-  assert.equal(ids(rank(items, 'pt-BR', '', browser)), 'unknown-seeds,positive,zero,bad');
-  const allZero = [stream('low', 360, [], { seeds: 0 }), stream('high', 720, [], { seeds: 0 })];
-  assert.equal(ids(rank(allZero)), 'high,low');
-});
-
-test('unknown original is omitted and no language signals still favor height', () => {
-  const items = [stream('360', 360, [], { seeds: 1000 }), stream('720', 720, [], { seeds: 1 }),
-    stream('unknown', '', [], { seeds: 10000 })];
-  assert.equal(ids(rank(items, 'pt-BR', '')), '720,360,unknown');
-  assert.equal(ids(rank([stream('single', 360)])), 'single');
-});
-
-test('browser support precedes height within a language group, then format score and seeds', () => {
-  const items = [
-    stream('unsupported', 2160, ['pt-BR'], { filename: 'Film.2160p.HEVC.AAC.mp4' }),
-    stream('uncertain', 2160, ['pt-BR'], { filename: 'Film.2160p' }),
-    stream('mkv', 1080, ['pt-BR'], { filename: 'Film.1080p.x264.AAC.mkv', seeds: 100 }),
-    stream('mp4', 1080, ['pt-BR'], { seeds: 1 })
-  ];
-  assert.equal(ids(rank(items, 'pt-BR', '', browser)), 'mp4,mkv,uncertain,unsupported');
-});
-
-test('server ordinals and legacy metadata give stable ties across permutations without mutation', () => {
-  const items = [
-    stream('a', 720, [], { selectionOrder: 2, seeds: 8 }),
-    stream('b', 720, [], { selectionOrder: 1, seeds: 8 }),
-    stream('c', 720, [], { selectionOrder: 0, seeds: 9 })
-  ];
-  const before = JSON.stringify(items);
-  assert.equal(ids(rank(items)), 'c,b,a');
-  assert.equal(ids(rank(items.slice().reverse())), 'c,b,a');
-  assert.equal(JSON.stringify(items), before);
-  const legacy = [
-    stream('z', 720, [], { filename: 'Z.720p.mp4', label: 'z' }),
-    stream('a', 720, [], { filename: 'A.720p.mp4', label: 'a' })
-  ];
-  assert.equal(ids(rank(legacy)), 'a,z');
-  assert.equal(ids(rank(legacy.reverse())), 'a,z');
-  const identical = [stream('first', 720), stream('second', 720)];
-  assert.equal(ids(rank(identical)), 'first,second');
-});
-
 test('automatic fallbacks follow the ranking while manual resolution stays fixed', () => {
   const streams = [
     { id: 'a', filename: 'Film.1080p.mp4' }, { id: 'b', label: '720p' },
@@ -152,8 +64,8 @@ test('automatic fallbacks follow the ranking while manual resolution stays fixed
     { id: 'b', label: '720p' }])), 'a,b');
 });
 
-function detailsHarness(preferredQuality = '') {
-  const calls = [], writes = [], plays = [];
+function detailsHarness(preferredQuality = '', decide = null) {
+  const calls = [], writes = [], plays = [], decisions = [];
   function deferred() {
     let resolve;
     const promise = new Promise(done => { resolve = done; });
@@ -202,10 +114,27 @@ function detailsHarness(preferredQuality = '') {
       calls.push({ url, options });
       return url.startsWith('/api/details') ? details.promise : streams.promise;
     },
+    adaptiveDecision: async (streams, original, height, signal) => {
+      decisions.push({ streams, original, height, signal });
+      if (decide) return decide(streams, original, height, signal);
+      const matching = streams.filter(s => !height || Number(api.streamQuality(s)) === height);
+      const ordered = matching.slice().sort((a, b) => {
+        const lang = s => s.audioLanguages?.includes(context.testPreferred || original) ? 0 : 1;
+        return lang(a) - lang(b) || Number(api.streamQuality(b)) - Number(api.streamQuality(a));
+      });
+      return { ceiling: 1080, height: Number(api.streamQuality(ordered[0] || {})) || null,
+        sourceId: ordered[0]?.id || null, orderedIds: ordered.map(s => s.id), confidence: 'high' };
+    },
+    adaptiveProfile: (original, height) => ({ original, height, preferred: context.testPreferred }),
+    openExplanation() {},
     playbackFailure: code => Object.assign(Error(code), { code }),
     capture: (title, episode, options) => plays.push({ title, episode, options })
   };
+  const helpers = app.slice(app.indexOf('function heightLabel('), app.indexOf('function adaptiveProfile(')) +
+    app.slice(app.indexOf('function decisionStreams('), app.indexOf('function openAdaptiveDialog('));
   const shared = `
+    const adaptiveHeights = [360, 480, 720, 1080, 1440, 2160, 4320];
+    let adaptiveDetailRefresh = null, adaptiveExplanationUpdate = null;
     let preferences = {}, progress = {}, detailsController = null, optionsController = null, modalGeneration = 0;
     function beginModal() {
       modalGeneration++;
@@ -213,7 +142,7 @@ function detailsHarness(preferredQuality = '') {
       if (detailsController) { detailsController.abort(); detailsController = null; }
     }
     function startPlayback(title, episode, options) { beginModal(); capture(title, episode, options); }
-  ` + app.slice(app.indexOf('function titleKey('), app.indexOf('function safeImage(')) + quality +
+  ` + helpers + app.slice(app.indexOf('function titleKey('), app.indexOf('function safeImage(')) + quality +
     app.slice(app.indexOf('function openDetails('), app.indexOf('function streamFormat(')) + selection + '\nopenDetails';
   const open = vm.runInNewContext(shared, context);
   function find(node, id) {
@@ -224,7 +153,7 @@ function detailsHarness(preferredQuality = '') {
     }
   }
   open({ id: 'm', type: 'movie', title: 'Movie' }, null, false, preferredQuality);
-  return { details, streams, calls, writes, plays, buttons, root, find: id => find(root, id) };
+  return { details, streams, calls, writes, plays, buttons, decisions, root, context, find: id => find(root, id) };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const sample = [stream('de', 1080, ['de']), stream('fr', 720, ['fr'])];
@@ -244,7 +173,7 @@ test('early and late playback share the same ranking and original-language reque
   late.details.resolve({ title: fullTitle });
   await flush();
   late.buttons.find(b => b.dataset.action === 'play').emit('click');
-  assert.equal(ids(late.plays[0].options.choices), 'fr,de');
+  assert.equal(ids(await late.plays[0].options.resolveSource(new AbortController().signal)), 'fr,de');
 });
 
 test('audio preference reranks options while preserving a manual resolution and manual source', async () => {
@@ -256,14 +185,15 @@ test('audio preference reranks options while preserving a manual resolution and 
   quality.value = '720'; quality.emit('change');
   audio.value = 'en'; audio.emit('change');
   assert.equal(quality.value, '720');
-  assert.equal(h.writes[0].key, 'preferences');
-  assert.equal(h.writes[0].value.preferredAudio, 'en');
+  assert.equal(h.writes.at(-1).key, 'preferences');
+  assert.equal(h.writes.at(-1).value.preferredAudio, 'en');
+  assert.equal(h.writes[0].value.titleHeights['movie:m'], 720);
   assert.equal(h.buttons.filter(b => b.dataset.action === 'version').length, 0);
   const versions = h.find('details');
   versions.open = true; versions.emit('toggle');
   const manual = h.buttons.find(b => b.dataset.sourceId === 'en');
   manual.emit('click');
-  assert.equal(ids(h.plays[0].options.choices), 'en');
+  assert.equal(ids(await h.plays[0].options.resolveSource(new AbortController().signal)), 'en');
 });
 
 test('an unavailable explicit resolution stays selected until the user chooses again', async () => {
@@ -278,7 +208,7 @@ test('an unavailable explicit resolution stays selected until the user chooses a
   quality.value = '';
   quality.emit('change');
   h.buttons.find(b => b.dataset.action === 'play').emit('click');
-  assert.equal(ids(h.plays[0].options.choices), '720');
+  assert.equal(ids(await h.plays[0].options.resolveSource(new AbortController().signal)), '720');
 });
 
 test('version buttons are created only while the list is open', async () => {

@@ -452,4 +452,10 @@ By using \'Popcorn Time\' or accessing this site you affirm that you are either 
     <string name="stream_size_gb">Max size: %1$d GB</string>
     <string name="stream_no_matches">No streams match this size limit</string>
     <string name="no_streams_available">No playable streams are available for this item.</string>
+    <string name="adaptive_automatic">Automatic</string>
+    <string name="adaptive_quality">Automatic · %1$s</string>
+    <string name="adaptive_testing">Automatic · evaluating</string>
+    <string name="adaptive_test_enabled">Test connection automatically</string>
+    <string name="adaptive_retest">Test connection again</string>
+    <string name="adaptive_explanation">Resolution details</string>
 </resources>

@@ -6,6 +6,8 @@ import javax.swing.*
 
 /** Native dialogs keep text and password entry usable with the desktop keyboard. */
 object DesktopDialogs {
+    fun info(message: String) { JOptionPane.showMessageDialog(null, message, "Resolução", JOptionPane.INFORMATION_MESSAGE) }
+
     fun pin(label: String = "PIN do responsável"): CharArray? {
         val field = JPasswordField(16)
         if (JOptionPane.showConfirmDialog(null, field, label, JOptionPane.OK_CANCEL_OPTION,

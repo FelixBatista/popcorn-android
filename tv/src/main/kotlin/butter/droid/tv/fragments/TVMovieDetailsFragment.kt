@@ -53,13 +53,14 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
         addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
         val host = activity ?: return
         val qualities = DefaultQuality.prioritize(host, TVStreamPicker.DEFAULT_QUALITIES) { it }
+        addAction(WatchAction(100L, getString(butter.droid.base.R.string.adaptive_automatic), "__auto__"))
         qualities.forEachIndexed { index, quality ->
             val label = TVStreamPicker.qualityLabel(host, quality)
             addAction(WatchAction(index.toLong(), getString(R.string.tv_stream_watch_quality, label), quality))
         }
-        addAction(WatchAction(qualities.size.toLong(), getString(R.string.tv_stream_all_sources), null))
+        addAction(WatchAction(qualities.size.toLong() + 1, getString(R.string.tv_stream_all_sources), null))
         if (!movie.trailer.isNullOrBlank()) {
-            addAction(TrailerAction(qualities.size.toLong() + 1, getString(R.string.watch), getString(R.string.trailer)))
+            addAction(TrailerAction(qualities.size.toLong() + 2, getString(R.string.watch), getString(R.string.trailer)))
         }
     }
 
@@ -106,6 +107,7 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
                 isAdded && activity === host && LibraryStore.activeProfileId(host) == profileId &&
                     LibraryStore.allows(host, current)
             },
+            originalLanguage = current.originalLanguage,
             onPlay = { choice ->
                 if (!isAdded || activity !== host || !LibraryStore.allows(host, current)) {
                     Unit
@@ -121,7 +123,9 @@ class TVMovieDetailsFragment : TVBaseDetailsFragment() {
             },
         )
         streamPicker = picker
-        if (quality == null) {
+        if (quality == "__auto__") {
+            picker.playAutomatic()
+        } else if (quality == null) {
             picker.showAll()
         } else {
             val anchor = view?.findFocus()?.takeIf { it.isAttachedToWindow }

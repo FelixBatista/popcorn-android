@@ -3,6 +3,7 @@ package butter.droid.base.ui
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -58,6 +59,7 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
         val metrics = row()
         metrics.gravity = Gravity.TOP
         val network = column()
+        network.setPadding(0, 0, dp(12), 0)
         network.addView(label(11f, R.color.cinema_secondary, context.getString(R.string.adaptive_panel_network)))
         network.addView(speed)
         network.addView(graph, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
@@ -69,6 +71,7 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
             context.getString(R.string.adaptive_panel_change)) { showChoices() },
             LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)))
         val hardware = column()
+        hardware.setPadding(0, 0, dp(12), 0)
         hardware.addView(label(11f, R.color.cinema_secondary, context.getString(R.string.adaptive_panel_device)))
         hardware.addView(device)
         if (resources.configuration.screenWidthDp >= 600) {
@@ -97,6 +100,11 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
             states.addState(intArrayOf(android.R.attr.state_focused), context.getDrawable(R.drawable.cinema_primary_button))
             states.addState(intArrayOf(), context.getDrawable(R.drawable.cinema_glass_button))
             background = states
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(ContextCompat.getColor(context, R.color.cinema_primary_text),
+                    ContextCompat.getColor(context, R.color.cinema_accent))
+            ))
             setPadding(dp(8), 0, dp(8), 0)
         }
 
@@ -131,7 +139,8 @@ class AdaptivePlaybackPanel @JvmOverloads constructor(
         val screen = profile.screenHeight?.let { it.toString() + " px" }
         val acceleration = if (profile.decodeLimits?.values?.any { it.hardwareAccelerated == true } == true)
             context.getString(R.string.adaptive_panel_accelerated) else null
-        device.text = listOfNotNull(screen, "$cores CPU", memory, acceleration).joinToString(" · ")
+        device.text = listOfNotNull(screen, context.getString(R.string.adaptive_panel_cores, cores), memory, acceleration)
+            .joinToString(" · ")
         val fixed = PrefUtils.get(context, Prefs.QUALITY_DEFAULT, "auto").removeSuffix("p").toIntOrNull()
         recommendation.text = if (ceiling > 0) context.getString(R.string.adaptive_panel_until, heightLabel(ceiling))
             else context.getString(R.string.adaptive_panel_unknown)

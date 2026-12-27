@@ -3,6 +3,7 @@
     <string name="adaptive_panel_title">Your cinema, at the pace of your connection</string>
     <string name="adaptive_panel_network">Connection</string>
     <string name="adaptive_panel_device">Device</string>
+    <string name="adaptive_panel_cores">%1$d logical cores</string>
     <string name="adaptive_panel_recommendation">Recommended resolution</string>
     <string name="adaptive_panel_until">Up to %1$s</string>
     <string name="adaptive_panel_fixed">Fixed default · %1$s</string>

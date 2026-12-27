@@ -1,210 +1,130 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-  ~ This file is part of Butter.
-  ~
-  ~ Butter is free software: you can redistribute it and/or modify
-  ~ it under the terms of the GNU General Public License as published by
-  ~ the Free Software Foundation, either version 3 of the License, or
-  ~ (at your option) any later version.
-  ~
-  ~ Butter is distributed in the hope that it will be useful,
-  ~ but WITHOUT ANY WARRANTY; without even the implied warranty of
-  ~ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-  ~ GNU General Public License for more details.
-  ~
-  ~ You should have received a copy of the GNU General Public License
-  ~ along with Butter. If not, see <http://www.gnu.org/licenses/>.
-  -->
-
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<butter.droid.widget.BottomSheetScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/scrollview"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/streaming_background"
+    android:fillViewport="true">
 
-    <butter.droid.widget.BottomSheetScrollView
-        android:id="@+id/scrollview"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_alignParentBottom="true"
-        android:scrollbars="none">
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="260dp"
+            android:background="@color/streaming_surface">
+
+            <ImageView
+                android:id="@+id/header_image"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/streaming_hero_scrim" />
+
+            <TextView
+                android:id="@+id/stream_detail_close"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_gravity="start|top"
+                android:layout_margin="16dp"
+                android:background="@drawable/streaming_panel"
+                android:contentDescription="@string/mobile_stream_back"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="‹"
+                android:textColor="@color/streaming_text"
+                android:textSize="32sp" />
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="16dp">
 
-            <View
-                android:id="@+id/placeholder"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
+            <TextView
+                android:id="@+id/info"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/streaming_accent"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
-            <View
-                android:id="@+id/top"
-                android:layout_width="match_parent"
-                android:layout_height="16dp"
-                android:background="@drawable/base_gradient" />
-
-            <LinearLayout
+            <TextView
+                android:id="@+id/title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/bg"
-                android:clipChildren="true"
-                android:orientation="vertical">
+                android:layout_marginTop="6dp"
+                android:textColor="@color/streaming_text"
+                android:textSize="30sp"
+                android:textStyle="bold" />
 
-                <RelativeLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="@dimen/detail_vertical_offset">
+            <TextView
+                android:id="@+id/aired"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textColor="@color/streaming_secondary"
+                android:textSize="14sp" />
 
-                    <RelativeLayout
-                        android:id="@+id/header"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:background="@color/overlay"
-                        android:clipChildren="true">
+            <Button
+                android:id="@+id/play_button"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/streaming_primary"
+                android:text="@string/mobile_stream_watch"
+                android:textAllCaps="false"
+                android:textColor="@color/streaming_primary_text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
 
-                        <ImageView
-                            android:id="@+id/header_image"
-                            android:layout_width="match_parent"
-                            android:layout_height="180dp"
-                            android:contentDescription="@string/app_name"
-                            android:scaleType="centerCrop" />
+            <TextView
+                android:id="@+id/synopsis"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:ellipsize="end"
+                android:maxLines="6"
+                android:textColor="@color/streaming_secondary"
+                android:textSize="16sp" />
 
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="180dp"
-                            android:alpha="0.7"
-                            android:background="@drawable/base_gradient" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_alignParentBottom="true"
-                            android:layout_marginLeft="@dimen/detail_horizontal_offset"
-                            android:layout_marginStart="@dimen/detail_horizontal_offset"
-                            android:layout_marginEnd="75dp"
-                            android:layout_marginRight="75dp"
-                            android:orientation="vertical"
-                            android:paddingBottom="@dimen/detail_vertical_offset">
-
-                            <TextView
-                                android:id="@+id/info"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:textAllCaps="true"
-                                android:textColor="@color/text_color"
-                                android:textSize="@dimen/detail_meta_text_size"
-                                tools:text="S01E02" />
-
-                            <TextView
-                                android:id="@+id/title"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:textColor="@color/text_color"
-                                android:textSize="@dimen/detail_title_text_size"
-                                tools:text="Show Title" />
-                        </LinearLayout>
-                    </RelativeLayout>
-
-                    <RelativeLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_below="@id/header"
-                        android:gravity="center_vertical"
-                        android:orientation="vertical"
-                        android:paddingTop="@dimen/detail_vertical_offset">
-
-                        <TextView
-                            android:id="@+id/aired"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="12dp"
-                            android:layout_marginTop="@dimen/detail_meta_margin_top"
-                            android:gravity="center_vertical"
-                            android:paddingLeft="@dimen/detail_horizontal_offset"
-                            android:paddingStart="@dimen/detail_horizontal_offset"
-                            android:textColor="@color/secondary_text_color"
-                            android:textSize="@dimen/detail_meta_text_size"
-                            tools:text="Aired: 12 dec 2014" />
-
-                        <ImageButton
-                            android:layout_width="15dp"
-                            android:layout_height="wrap_content"
-                            android:layout_alignTop="@id/aired"
-                            android:layout_alignBottom="@id/aired"
-                            android:layout_toEndOf="@id/aired"
-                            android:layout_toRightOf="@id/aired"
-                            android:layout_marginLeft="6dp"
-                            android:layout_marginStart="6dp"
-                            android:id="@+id/magnet"
-                            android:src="@drawable/ic_action_magnet"
-                            android:background="@drawable/selectable_background"
-                            android:visibility="visible"
-                            tools:visibility="visible"
-                            android:scaleType="fitCenter"
-                            android:contentDescription="@string/magnet" />
-
-                        <TextView
-                            android:id="@+id/synopsis"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_below="@id/aired"
-                            android:background="@drawable/selectable_background_list"
-                            android:ellipsize="end"
-                            android:maxLines="5"
-                            android:paddingEnd="@dimen/detail_horizontal_offset"
-                            android:paddingLeft="@dimen/detail_horizontal_offset"
-                            android:paddingRight="@dimen/detail_horizontal_offset"
-                            android:paddingStart="@dimen/detail_horizontal_offset"
-                            android:textColor="@color/text_color"
-                            android:textDirection="locale"
-                            android:textSize="@dimen/detail_desc_text_size"
-                            tools:text="Lorem ipsum dolor sit amet." />
-                    </RelativeLayout>
-
-                    <ImageButton
-                        android:id="@+id/play_button"
-                        android:layout_width="56dp"
-                        android:layout_height="56dp"
-                        android:layout_alignParentEnd="true"
-                        android:layout_alignParentRight="true"
-                        android:layout_marginEnd="16dp"
-                        android:layout_marginRight="16dp"
-                        android:layout_marginTop="152dp"
-                        android:background="@drawable/play_button_circle"
-                        android:elevation="5dp"
-                        android:src="@drawable/ic_av_play_button" />
-                </RelativeLayout>
-
-                <View
-                    android:id="@+id/main_div"
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:background="@color/div_white" />
-
-                <butter.droid.widget.OptionSelector
-                    android:id="@+id/subtitles"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    app:optionIcon="@drawable/ic_av_subs"
-                    app:optionText="@string/subtitles" />
-
-                <View
-                    android:id="@+id/option_div_1"
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginLeft="@dimen/optionselector_text_margin_start"
-                    android:layout_marginStart="@dimen/optionselector_text_margin_start"
-                    android:background="@color/div_white" />
-
-                <LinearLayout
-                    android:id="@+id/stream_picker"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical">
-                    <include layout="@layout/stream_picker_controls" />
-                </LinearLayout>
-            </LinearLayout>
+            <ImageButton
+                android:id="@+id/magnet"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/streaming_panel"
+                android:contentDescription="@string/magnet"
+                android:src="@drawable/ic_action_magnet"
+                android:visibility="gone" />
         </LinearLayout>
-    </butter.droid.widget.BottomSheetScrollView>
-</RelativeLayout>
+
+        <butter.droid.widget.OptionSelector
+            android:id="@+id/subtitles"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            app:optionIcon="@drawable/ic_av_subs"
+            app:optionText="@string/subtitles" />
+
+        <LinearLayout
+            android:id="@+id/stream_picker"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <include layout="@layout/stream_picker_controls" />
+        </LinearLayout>
+    </LinearLayout>
+</butter.droid.widget.BottomSheetScrollView>

@@ -17,8 +17,6 @@ import butter.droid.activities.MediaDetailActivity
 import butter.droid.adapters.MediaGridAdapter
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.AndroidCatalogDiscovery
-import butter.droid.base.providers.media.MediaProvider
-import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Media
 import butter.droid.base.utils.LibraryStore
 import org.popcorntime.shared.DiscoveryFilter
@@ -33,7 +31,6 @@ class SearchResultsFragment : Fragment() {
     private var query = ""
     private var filter = DiscoveryFilter()
     private var similar: Media? = null
-    private var detailRequest = 0
     private var profileId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,7 +69,6 @@ class SearchResultsFragment : Fragment() {
         val profile = LibraryStore.activeProfileId(context)
         if (profileId != profile) {
             profileId = profile
-            detailRequest++
             adapter?.clearItems()
             view?.findViewById<View>(R.id.emptyView)?.visibility = View.VISIBLE
         }
@@ -110,33 +106,13 @@ class SearchResultsFragment : Fragment() {
     private fun open(media: Media) {
         val context = context ?: return
         val profile = LibraryStore.activeProfileId(context)
-        if (!LibraryStore.allows(context, media, profile)) return
-        val providers = MobileButterApplication.getAppContext().component.providerManager()
-        val provider = providers.getMediaProvider(media.getProviderType()) ?: return
-        val token = ++detailRequest
-        val callback = object : MediaProvider.Callback {
-            override fun onSuccess(filters: MediaProvider.Filters?, items: ArrayList<Media>?) {
-                handler.post {
-                    val item = items?.firstOrNull() ?: return@post
-                    if (token != detailRequest || !isAdded || view == null || profile != LibraryStore.activeProfileId(context)) return@post
-                    if (LibraryStore.allows(context, item, profile)) MediaDetailActivity.startActivity(context, item)
-                }
-            }
-            override fun onFailure(e: Exception?) {
-                handler.post {
-                    if (isAdded && token == detailRequest && profile == LibraryStore.activeProfileId(context)) {
-                        Toast.makeText(context, R.string.unknown_error, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-        if (provider is TVProvider) provider.getDetailMetadata(arrayListOf(media), 0, callback)
-        else provider.getDetail(arrayListOf(media), 0, callback)
+        if (!isAdded || parentFragmentManager.isStateSaved || profileId != profile ||
+            !LibraryStore.allows(context, media, profile)) return
+        MediaDetailActivity.openCatalogItem(context, media, profile)
     }
 
     override fun onDestroyView() {
         generation++
-        detailRequest++
         pending?.let(handler::removeCallbacks)
         pending = null
         adapter = null

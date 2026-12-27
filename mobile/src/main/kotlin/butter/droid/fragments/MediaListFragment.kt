@@ -2,7 +2,6 @@
 
 package butter.droid.fragments
 
-import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -11,9 +10,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
-import androidx.palette.graphics.Palette
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import butter.droid.MobileButterApplication
@@ -29,12 +26,11 @@ import butter.droid.base.utils.NetworkUtils
 import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PlaybackResumeStore
 import butter.droid.base.utils.ThreadUtils
-import butter.droid.fragments.dialog.LoadingDetailDialogFragment
 import com.google.android.material.snackbar.Snackbar
 import org.popcorntime.ui.SharedMessageView
 
 /** Catalog, search, and Continue Watching grid. */
-class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
+class MediaListFragment : Fragment() {
     enum class Mode { NORMAL, SEARCH, RECENT }
     private enum class State { UNINITIALISED, LOADING, SEARCHING, LOADING_PAGE, LOADED, LOADING_DETAIL }
 
@@ -136,7 +132,7 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         }
     }
 
-    private val itemClick = MediaGridAdapter.OnItemClickListener { view, item, position ->
+    private val itemClick = MediaGridAdapter.OnItemClickListener { _, item, position ->
         val host = context ?: return@OnItemClickListener
         val profile = profileId ?: return@OnItemClickListener
         if (profile != LibraryStore.activeProfileId(host) || !LibraryStore.allows(host, item, profile)) {
@@ -148,17 +144,8 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
                     VideoPlayerActivity.startActivity(requireActivity(), info)
                 } else StreamLoadingActivity.startActivity(requireActivity(), info)
             }
-        } else {
-            val holder = views?.recycler?.getChildViewHolder(view) as? MediaGridAdapter.ViewHolder
-            val bitmap = (holder?.coverImage?.drawable as? BitmapDrawable)?.bitmap
-            if (bitmap == null) showLoadingDialog(position, item, profile)
-            else Palette.Builder(bitmap).generate { palette ->
-                if (!isAdded || views == null) return@generate
-                val fallback = ContextCompat.getColor(requireContext(), R.color.primary)
-                item.color = palette?.getVibrantColor(-1)?.takeUnless { it == -1 }
-                    ?: palette?.getMutedColor(fallback) ?: fallback
-                showLoadingDialog(position, item, profile)
-            }
+        } else if (items.getOrNull(position) === item && isAdded && !parentFragmentManager.isStateSaved) {
+            MediaDetailActivity.openCatalogItem(host, item, profile)
         }
     }
 
@@ -199,7 +186,10 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         }
         val recycler = views?.recycler ?: return
         recycler.addOnScrollListener(scrollListener)
-        adapter = MediaGridAdapter(requireContext(), items, columns).also {
+        layoutManager?.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int = if (adapter?.isFeaturePosition(position) == true) columns else 1
+        }
+        adapter = MediaGridAdapter(requireContext(), items, columns, featured = mode == Mode.NORMAL).also {
             it.setOnItemClickListener(itemClick)
             recycler.adapter = it
         }
@@ -354,42 +344,11 @@ class MediaListFragment : Fragment(), LoadingDetailDialogFragment.Callback {
         current.progressText.setText(loadingMessage)
     }
 
-    @Suppress("DEPRECATION")
-    private fun showLoadingDialog(position: Int, item: Media, profile: String) {
-        if (!isAdded || parentFragmentManager.isStateSaved) return
-        val host = context ?: return
-        if (profile != profileId || profile != LibraryStore.activeProfileId(host) ||
-            items.getOrNull(position) !== item || !LibraryStore.allows(host, item, profile)) return
-        LoadingDetailDialogFragment.newInstance(position, profile).apply {
-            setTargetFragment(this@MediaListFragment, LOADING_DIALOG_FRAGMENT)
-            show(parentFragmentManager, DIALOG_LOADING_DETAIL)
-        }
-    }
-
-    override fun onDetailLoadFailure() {
-        ThreadUtils.runOnUiThread {
-            views?.let { Snackbar.make(it.root, R.string.unknown_error, Snackbar.LENGTH_SHORT).show() }
-        }
-    }
-
-    override fun onDetailLoadSuccess(item: Media?) {
-        ThreadUtils.runOnUiThread {
-            val host = context ?: return@runOnUiThread
-            val profile = profileId ?: return@runOnUiThread
-            if (isAdded && item != null && profile == LibraryStore.activeProfileId(host) &&
-                LibraryStore.allows(host, item, profile)) MediaDetailActivity.startActivity(host, item)
-        }
-    }
-
-    override fun getCurrentList(): ArrayList<Media> = items
-
     companion object {
         const val EXTRA_SORT = "extra_sort"
         const val EXTRA_ORDER = "extra_order"
         const val EXTRA_GENRE = "extra_genre"
         const val EXTRA_MODE = "extra_mode"
-        const val DIALOG_LOADING_DETAIL = "DIALOG_LOADING_DETAIL"
-        const val LOADING_DIALOG_FRAGMENT = 1
 
         @JvmStatic fun newInstance(mode: Mode, sort: MediaProvider.Filters.Sort, order: MediaProvider.Filters.Order) =
             newInstance(mode, sort, order, null)

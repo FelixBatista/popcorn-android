@@ -38,13 +38,13 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
     fun getMovie(imdbId: String?, callback: Callback) = getMeta("movie", imdbId, callback)
     fun getShow(imdbId: String?, callback: Callback) = getMeta("series", imdbId, callback)
 
-    private fun getMeta(type: String, id: String?, callback: Callback) {
+    private fun getMeta(type: String, id: String?, callback: Callback): Call? {
         if (id.isNullOrBlank()) {
             callback.onFailure(IOException("Missing Cinemeta id"))
-            return
+            return null
         }
         val encoded = URLEncoder.encode(id.trim(), "UTF-8").replace("+", "%20")
-        request("meta/$type/$encoded.json", callback) { root ->
+        return request("meta/$type/$encoded.json", callback) { root ->
             val meta = root?.get("meta")
             val item = mediaFromNode(meta, text(meta, "type").equals("movie", true), true)
                 ?: throw IOException("Cinemeta returned no metadata")
@@ -52,14 +52,14 @@ class CinemetaProvider(context: Context, client: OkHttpClient, mapper: ObjectMap
         }
     }
 
-    private fun request(path: String, callback: Callback, parse: (JsonNode?) -> ArrayList<Media>) {
+    private fun request(path: String, callback: Callback, parse: (JsonNode?) -> ArrayList<Media>): Call? {
         val base = ServiceEndpoints.catalog(context).toHttpUrlOrNull()
         val url = base?.let { (it.toString() + path).toHttpUrlOrNull() }
         if (url == null) {
             callback.onFailure(IOException("Invalid Cinemeta URL"))
-            return
+            return null
         }
-        enqueue(Request.Builder().url(url).build(), object : okhttp3.Callback {
+        return enqueue(Request.Builder().url(url).build(), object : okhttp3.Callback {
             override fun onFailure(call: Call, e: IOException) = callback.onFailure(e)
             override fun onResponse(call: Call, response: Response) {
                 response.use {

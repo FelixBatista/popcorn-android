@@ -39,20 +39,26 @@ class TVProvider(
         })
     }
 
-    override fun getDetail(currentList: ArrayList<Media>?, index: Int?, callback: Callback) =
+    override fun getDetail(currentList: ArrayList<Media>?, index: Int?, callback: Callback) {
         loadDetail(currentList, index, callback, true)
+    }
 
     /** Loads metadata without resolving every episode. */
-    fun getDetailMetadata(currentList: ArrayList<Media>?, index: Int?, callback: Callback) =
+    fun getDetailMetadata(currentList: ArrayList<Media>?, index: Int?, callback: Callback) {
         loadDetail(currentList, index, callback, false)
+    }
 
-    private fun loadDetail(currentList: ArrayList<Media>?, index: Int?, callback: Callback, enrichAll: Boolean) {
+    /** Loads metadata through an independently cancelable request. */
+    fun loadDetailMetadata(media: Media, callback: Callback): Call? =
+        loadDetail(arrayListOf(media), 0, callback, false)
+
+    private fun loadDetail(currentList: ArrayList<Media>?, index: Int?, callback: Callback, enrichAll: Boolean): Call? {
         val item = index?.let { currentList?.getOrNull(it) }
         if (item == null) {
             callback.onFailure(IOException("Invalid show detail selection"))
-            return
+            return null
         }
-        catalog.getShow(item.videoId, object : CinemetaProvider.Callback {
+        return catalog.getShow(item.videoId, object : CinemetaProvider.Callback {
             override fun onSuccess(items: ArrayList<Media>) {
                 if (enrichAll) enrichDetails(items, callback) else callback.onSuccess(null, items)
             }

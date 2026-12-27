@@ -31,7 +31,7 @@
 
         <item name="android:colorPrimary">@color/primary</item>
         <item name="android:colorPrimaryDark">@color/primary_dark</item>
-        <item name="android:colorAccent">@color/primary_dark</item>
+        <item name="android:colorAccent">@color/streaming_accent</item>
     </style>
 
 
@@ -57,7 +57,7 @@
     <style name="Theme.Butter.TV" parent="@style/Theme.Leanback">
         <item name="android:colorPrimary">@color/primary</item>
         <item name="android:colorPrimaryDark">@color/primary_dark</item>
-        <item name="android:colorAccent">@color/primary_dark</item>
+        <item name="android:colorAccent">@color/streaming_accent</item>
 
         <item name="android:colorControlNormal">@color/accent</item>
         <item name="android:colorControlActivated">@color/accent</item>

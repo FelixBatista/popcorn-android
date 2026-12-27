@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-
 package butter.droid.tv.fragments
 
 import android.os.Bundle
 import androidx.fragment.app.Fragment
-import androidx.leanback.widget.AbstractDetailsDescriptionPresenter
 import androidx.leanback.widget.Action
-import androidx.leanback.widget.ArrayObjectAdapter
-import androidx.leanback.widget.HeaderItem
-import androidx.leanback.widget.ListRow
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.manager.provider.ProviderManager
 import butter.droid.base.providers.media.MediaProvider
-import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.TVProvider
 import butter.droid.base.providers.media.models.Episode
 import butter.droid.base.providers.media.models.Media
@@ -22,20 +16,15 @@ import butter.droid.base.torrent.StreamInfo
 import butter.droid.base.utils.LibraryStore
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.ThreadUtils
-import butter.droid.tv.R
 import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVStreamLoadingActivity
-import butter.droid.tv.presenters.ShowDetailsDescriptionPresenter
-import butter.droid.tv.presenters.showdetail.EpisodeCardPresenter
-import butter.droid.tv.ui.TVStreamPicker
 import butter.droid.tv.utils.TVStreamAccess
 import javax.inject.Inject
 
-class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.Listener {
+class TVShowDetailsFragment : TVBaseDetailsFragment() {
     @Inject lateinit var providers: ProviderManager
     private val show get() = mediaItem as Show
-    private var streamPicker: TVStreamPicker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,76 +38,43 @@ class TVShowDetailsFragment : TVBaseDetailsFragment(), EpisodeCardPresenter.List
         else callback.onFailure(IllegalStateException("Show provider unavailable"))
     }
 
-    override fun detailPresenter(): AbstractDetailsDescriptionPresenter = ShowDetailsDescriptionPresenter()
-
     override fun onDetailLoaded() {
         addLibraryActions()
         addAction(Action(SIMILAR_ACTION, getString(butter.droid.base.R.string.plan3_similar)))
-        if (show.episodes.isNotEmpty()) addAction(Action(1, getString(R.string.tv_browse_episodes)))
-        show.episodes.groupBy { it.season }.toSortedMap(reverseOrder()).forEach { (season, episodes) ->
-            val presenter = EpisodeCardPresenter(requireActivity()).apply { setOnClickListener(this@TVShowDetailsFragment) }
-            val cards = ArrayObjectAdapter(presenter)
-            episodes.sortedBy { it.episode }.forEach(cards::add)
-            rows.add(ListRow(HeaderItem(season.toLong(), "Season $season"), cards))
-        }
+        episodes(show.episodes) { episode -> selectEpisode(episode) }
+    }
+
+    private fun selectEpisode(episode: Episode) {
+        val host = activity ?: return
+        val current = show
+        val profile = LibraryStore.activeProfileId(host)
+        fun allowed() = isAdded && activity === host && show === current &&
+            TVStreamAccess.allowsEpisode(host, current, episode, profile)
+        watch(episode.title.orEmpty(), canPlay = ::allowed, request = { success, failure ->
+            val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
+            if (provider == null) { failure(); null }
+            else {
+                val cached = episode.torrents?.takeIf { it.isNotEmpty() }
+                if (cached != null) { success(cached); null }
+                else provider.getEpisodeStreams(current, episode, object : TVProvider.EpisodeStreamsCallback {
+                    override fun onSuccess(streams: Map<String, Media.Torrent>) = ThreadUtils.runOnUiThread { success(streams) }
+                    override fun onFailure(e: Exception) = ThreadUtils.runOnUiThread { failure() }
+                })
+            }
+        }, onPlay = { choice ->
+            if (allowed()) {
+                val torrent = choice.torrent
+                val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
+                val quality = torrent.quality?.takeIf(String::isNotBlank) ?: choice.key
+                TVStreamLoadingActivity.startActivity(host, StreamInfo(episode, current, torrent.url, torrent.file, subtitle, quality), current)
+            }
+        })
     }
 
     override fun onActionClicked(action: Action) {
         val host = activity ?: return
-        if (!LibraryStore.allows(host, show)) return
-        if (handleLibraryAction(action)) return
-        if (action.id == SIMILAR_ACTION) {
-            TVSearchActivity.startSimilar(host, mediaItem)
-            return
-        }
-        if (action.id == 1L) setSelectedPosition(1, true)
-    }
-
-    override fun onEpisodeClicked(episode: Episode) {
-        val host = activity ?: return
-        val currentShow = show
-        val profileId = LibraryStore.activeProfileId(host)
-        if (!TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)) return
-        streamPicker?.dismiss()
-        val picker = TVStreamPicker(
-            host, episode.title.orEmpty(), episode.torrents,
-            onRequest = { target ->
-                val provider = providers.getMediaProvider(ProviderManager.PROVIDER_TYPE_SHOW) as? TVProvider
-                if (provider == null) {
-                    target.setError()
-                    null
-                }
-                else provider.getEpisodeStreams(currentShow, episode, object : TVProvider.EpisodeStreamsCallback {
-                    override fun onSuccess(streams: Map<String, Media.Torrent>) = ThreadUtils.runOnUiThread {
-                        target.setStreams(streams)
-                    }
-                    override fun onFailure(e: Exception) = ThreadUtils.runOnUiThread { target.setError() }
-                })
-            },
-            canPlay = {
-                isAdded && activity === host && show === currentShow &&
-                    TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)
-            },
-            onPlay = { choice -> select(currentShow, episode, choice, profileId) },
-        )
-        streamPicker = picker
-        picker.show()
-    }
-
-    private fun select(currentShow: Show, episode: Episode, choice: StreamOptions.Choice, profileId: String) {
-        val host = activity ?: return
-        if (show !== currentShow || !TVStreamAccess.allowsEpisode(host, currentShow, episode, profileId)) return
-        val subtitle = PrefUtils.get(host, Prefs.SUBTITLE_DEFAULT, SubsProvider.SUBTITLE_LANGUAGE_NONE)
-        val torrent = choice.torrent
-        val quality = torrent.quality?.takeIf(String::isNotBlank) ?: choice.key
-        val info = StreamInfo(episode, currentShow, torrent.url, torrent.file, subtitle, quality)
-        TVStreamLoadingActivity.startActivity(host, info, currentShow)
-    }
-
-    override fun onDestroyView() {
-        streamPicker?.dismiss()
-        streamPicker = null
-        super.onDestroyView()
+        if (!LibraryStore.allows(host, show) || handleLibraryAction(action)) return
+        if (action.id == SIMILAR_ACTION) TVSearchActivity.startSimilar(host, mediaItem)
     }
 
     companion object {

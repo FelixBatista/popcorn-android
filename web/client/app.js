@@ -511,10 +511,7 @@ function modalError(title, message, backFn = null) {
   dialogContent.querySelector('#dialog-title')?.focus();
 }
 function streamQuality(stream) {
-  const match = String(stream.label || '').match(/(?:^|[^a-z0-9])(4320p?|2160p?|1440p?|1080p?|720p?|480p?|360p?|8k|4k|2k)(?![a-z0-9])/i);
-  if (!match) return '';
-  const key = match[1].toLowerCase().replace(/p$/, '');
-  return ({ '8k': '4320', '4k': '2160', '2k': '1440' })[key] || key;
+  return stream.resolutionHeight ? String(stream.resolutionHeight) : '';
 }
 
 function episodeControls(title, preferred, container, selectEpisode) {
@@ -657,7 +654,7 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
       if (pendingPlay) { watch(); return; }
       const resolutions = [...new Set(loaded.map(streamQuality).filter(Boolean))].sort((a, b) => b - a);
       for (const resolution of resolutions) {
-        const text = ({ '4320': '8K', '2160': '4K', '1440': '2K' })[resolution] || resolution + 'p';
+        const text = loaded.find(stream => streamQuality(stream) === resolution)?.resolution || resolution + 'p';
         quality.add(new Option(text, resolution));
       }
       quality.disabled = !resolutions.length;
@@ -717,16 +714,7 @@ function openDetails(rawTitle, preferredEpisode = null, showAlternatives = false
   });
 }
 function streamRank(stream) {
-  const label = String(stream.label || '');
-  const mp4 = /\b(mp4|m4v)\b/i.test(label);
-  const h264 = /\b(h[ .-]?264|x[ .-]?264|avc)\b/i.test(label);
-  const hevc = /\b(h[ .-]?265|x[ .-]?265|hevc|av1)\b/i.test(label);
-  const mkv = /\b(mkv|matroska)\b/i.test(label);
-  if (mp4 && h264) return 4;
-  if (mp4 && !hevc) return 3;
-  if (h264) return 2;
-  if (hevc || mkv) return 0;
-  return 1;
+  return Number.isInteger(stream.compatibilityRank) ? stream.compatibilityRank : 1;
 }
 function compatibilityNote(stream) {
   const rank = streamRank(stream);

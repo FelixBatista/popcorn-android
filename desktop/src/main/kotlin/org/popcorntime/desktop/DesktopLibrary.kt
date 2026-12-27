@@ -75,6 +75,8 @@ class DesktopLibrary(private val store: AppStore) {
     private fun encodeTitle(title: CatalogTitle) = buildJsonObject {
         put("id", title.id); put("type", title.type.name); put("name", title.title)
         put("description", title.description); put("poster", title.poster); put("year", title.year)
+        if (title.background.isNotBlank()) put("background", title.background)
+        if (title.runtime.isNotBlank()) put("runtime", title.runtime)
         put("certification", title.certification)
         put("genres", JsonArray(title.genres.map(::JsonPrimitive)))
         put("cast", JsonArray(title.cast.map(::JsonPrimitive)))
@@ -88,7 +90,8 @@ class DesktopLibrary(private val store: AppStore) {
         val type = TitleType.entries.firstOrNull { it.name == text("type") } ?: return null
         return CatalogTitle(text("id"), type, text("name"), text("description"), text("poster"), text("year"),
             genres = list("genres"), cast = list("cast"), directors = list("directors"),
-            certification = text("certification"), durationMs = value["duration"]?.jsonPrimitive?.longOrNull)
+            certification = text("certification"), durationMs = value["duration"]?.jsonPrimitive?.longOrNull,
+            background = text("background"), runtime = text("runtime"))
     }
 
     private fun persist() {

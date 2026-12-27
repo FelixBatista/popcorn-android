@@ -40,11 +40,15 @@ class MoviesProvider(
     override fun getDetail(currentList: ArrayList<Media>?, index: Int?, callback: Callback) {
         val item = index?.let { currentList?.getOrNull(it) }
         if (item == null) return super.getDetail(currentList, index, callback)
-        catalog.getMovie(item.videoId, object : CinemetaProvider.Callback {
-            override fun onSuccess(items: ArrayList<Media>) = enrichDetails(items, callback)
+        loadDetailMetadata(item, callback)
+    }
+
+    /** Loads title metadata through an independently cancelable request. */
+    fun loadDetailMetadata(media: Media, callback: Callback): Call? =
+        catalog.getMovie(media.videoId, object : CinemetaProvider.Callback {
+            override fun onSuccess(items: ArrayList<Media>) = callback.onSuccess(null, items)
             override fun onFailure(e: Exception) = callback.onFailure(e)
         })
-    }
 
     override fun cancel() {
         super.cancel()

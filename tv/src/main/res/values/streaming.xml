@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="streaming_details">View details</string>
+    <string name="streaming_watch">Watch</string>
+    <string name="streaming_resolution">Resolution</string>
+    <string name="streaming_automatic">Automatic</string>
+    <string name="streaming_synopsis">Synopsis</string>
+    <string name="streaming_versions">Other versions</string>
+    <string name="streaming_season">Season %1$d</string>
+    <string name="streaming_episode">E%1$02d · %2$s</string>
+    <string name="streaming_no_episodes">No episodes available.</string>
+    <string name="streaming_load_failed">Could not load video options.</string>
+    <string name="streaming_retry">Try again</string>
+    <string name="streaming_back">Back</string>
+    <string name="streaming_in_list">In my list</string>
+    <string name="streaming_season_title">Season</string>
+    <string name="streaming_episode_title">Episode</string>
+    <string name="streaming_movie">Movie</string>
+    <string name="streaming_series">Series</string>
+</resources>

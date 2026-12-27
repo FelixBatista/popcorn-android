@@ -3,6 +3,7 @@
 package butter.droid.base.providers.media
 
 import butter.droid.base.providers.media.models.Media
+import org.popcorntime.shared.StreamingResolution
 
 /** Quality groups and health ordering shared by the mobile and TV stream pickers. */
 object StreamOptions {
@@ -10,10 +11,6 @@ object StreamOptions {
 
     data class Choice(val key: String, val torrent: Media.Torrent)
     data class Group(val quality: String, val choices: List<Choice>)
-
-    private val resolutionPattern = Regex(
-        """(?i)(?<![a-z0-9])(\d{3,4}p|8k|4k|2k)(?![a-z0-9])"""
-    )
 
     /** Groups resolutions and orders healthy streams first, then by seeders and fewer peers. */
     fun groups(streams: Map<String, Media.Torrent>): List<Group> =
@@ -38,15 +35,7 @@ object StreamOptions {
         return seeds >= 5 && seeds >= peers
     }
 
-    internal fun resolution(label: String): String? {
-        val match = resolutionPattern.find(label)?.value?.lowercase() ?: return null
-        return when (match) {
-            "8k" -> "4320p"
-            "4k" -> "2160p"
-            "2k" -> "1440p"
-            else -> match
-        }
-    }
+    internal fun resolution(label: String): String? = StreamingResolution.height(label)?.let { "${it}p" }
 
     private fun quality(key: String, torrent: Media.Torrent): String {
         val label = torrent.quality?.takeIf(String::isNotBlank)?.trim()

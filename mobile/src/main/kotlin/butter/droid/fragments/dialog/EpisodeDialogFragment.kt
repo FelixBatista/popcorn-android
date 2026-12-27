@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
@@ -48,9 +49,6 @@ class EpisodeDialogFragment : DialogFragment() {
     private var subtitle: String? = null
     private var magnet: Magnet? = null
     private var magnetUrl: String? = null
-    private var opened = false
-    private var closing = false
-    private var touching = false
     private var streamRequest = false
     private var streamCall: Call? = null
     private var streamRequestId = 0
@@ -59,7 +57,7 @@ class EpisodeDialogFragment : DialogFragment() {
         super.onCreate(savedInstanceState)
         providers = MobileButterApplication.getAppContext().component.providerManager()
         setStyle(STYLE_NO_FRAME, R.style.Theme_Dialog_Episode)
-        isCancelable = false
+        isCancelable = true
         @Suppress("DEPRECATION")
         show = arguments?.getParcelable(EXTRA_SHOW)
         @Suppress("DEPRECATION")
@@ -88,15 +86,12 @@ class EpisodeDialogFragment : DialogFragment() {
         val profile = LibraryStore.activeProfileId(context)
         fun canUseCurrent() = profile == LibraryStore.activeProfileId(context) &&
             LibraryStore.allows(context, currentShow, profile) && LibraryStore.allows(context, current, profile)
-        val scroll = view.findViewById<BottomSheetScrollView>(R.id.scrollview)
-        val placeholder = view.findViewById<View>(R.id.placeholder)
-        placeholder.layoutParams = placeholder.layoutParams.apply { height = PixelUtils.getScreenHeight(requireActivity()) }
-        placeholder.setOnClickListener { smoothDismiss() }
+        view.findViewById<View>(R.id.stream_detail_close).setOnClickListener { smoothDismiss() }
         val header = view.findViewById<ImageView>(R.id.header_image)
         val title = current.title?.takeIf(String::isNotEmpty) ?: getString(R.string.no_title_available)
         view.findViewById<TextView>(R.id.title).text = title
         header.contentDescription = title
-        Picasso.get().load(current.headerImage).into(header)
+        Picasso.get().load(current.headerImage ?: currentShow.headerImage).fit().centerCrop().into(header)
         val aired = view.findViewById<TextView>(R.id.aired)
         aired.visibility = if (current.aired > 0) View.VISIBLE else View.GONE
         if (current.aired > 0) {
@@ -112,8 +107,7 @@ class EpisodeDialogFragment : DialogFragment() {
                     .show(parentFragmentManager, "overlay_fragment")
             }
         }
-        val play = view.findViewById<ImageButton>(R.id.play_button)
-        play.background = PixelUtils.changeDrawableColor(context, R.drawable.play_button_circle, currentShow.color)
+        val play = view.findViewById<Button>(R.id.play_button)
         val openMagnet = view.findViewById<ImageButton>(R.id.magnet)
         fun select(choice: StreamPicker.Choice?) {
             val torrent = choice?.torrent
@@ -144,31 +138,25 @@ class EpisodeDialogFragment : DialogFragment() {
         streams.onRequestStreams = {
             if (!streamRequest) loadStreams(view, currentShow, current, streams)
         }
-        play.setOnClickListener {
-            streams.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
-        }
+        streams.enableStreamingMode()
+        streams.restoreResolution(savedInstanceState?.getString(STATE_RESOLUTION))
+        play.setOnClickListener { streams.playOrRequest() }
         openMagnet.setOnClickListener { if (canUseCurrent()) activity?.let { magnet?.open(it) } }
         SubtitleSelector(this, view, providers) { subtitle = it }.load(current)
         if (!current.torrents.isNullOrEmpty()) streams.setChoices(current.torrents)
+        else streams.loadAutomatically()
+        if (arguments?.getBoolean(EXTRA_AUTOPLAY) == true && savedInstanceState == null) streams.playOrRequest()
 
-        val threshold = PixelUtils.getPixelsFromDp(requireActivity(), 220)
-        scroll.setListener(object : BottomSheetScrollView.Listener {
-            override fun onScroll(scrollY: Int, direction: BottomSheetScrollView.Direction) = Unit
-            override fun onTouch(touching: Boolean) {
-                this@EpisodeDialogFragment.touching = touching
-                if (!touching && opened && scroll.scrollY <= threshold) smoothDismiss()
-            }
-            override fun onScrollStart() = Unit
-            override fun onScrollEnd() {
-                if (!touching && opened && scroll.scrollY <= threshold) smoothDismiss()
-            }
-        })
-        scroll.postDelayed({
-            if (this.view === view && !closing) {
-                scroll.animateScrollTo((PixelUtils.getScreenHeight(requireActivity()) / 3) * 2, ANIM_SPEED)
-                scroll.postDelayed({ if (this.view === view && !closing) opened = true }, ANIM_SPEED.toLong())
-            }
-        }, 250)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        dialog?.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
+                androidx.core.content.ContextCompat.getColor(requireContext(), R.color.streaming_background)
+            ))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
     }
 
     private fun loadStreams(view: View, show: Show, episode: Episode, streamPicker: StreamPicker) {
@@ -198,17 +186,7 @@ class EpisodeDialogFragment : DialogFragment() {
     }
 
     fun smoothDismiss() {
-        if (closing) return
-        closing = true
-        opened = false
-        val scroll = view?.findViewById<BottomSheetScrollView>(R.id.scrollview)
-        val bottom = context?.let { PixelUtils.getPixelsFromDp(it, 33) } ?: 0
-        if (scroll == null || scroll.scrollY <= bottom) {
-            dismissAllowingStateLoss()
-            return
-        }
-        scroll.animateScrollTo(0, ANIM_SPEED)
-        scroll.postDelayed({ if (isAdded) dismissAllowingStateLoss() }, ANIM_SPEED.toLong())
+        dismissAllowingStateLoss()
     }
 
     override fun onDismiss(dialog: DialogInterface) {
@@ -225,26 +203,30 @@ class EpisodeDialogFragment : DialogFragment() {
 
     override fun onDestroyView() {
         cancelStreamRequest()
-        view?.findViewById<BottomSheetScrollView>(R.id.scrollview)?.setListener(null)
         view?.findViewById<ImageView>(R.id.header_image)?.let { Picasso.get().cancelRequest(it) }
         picker = null
         magnet = null
         magnetUrl = null
         subtitle = null
-        opened = false
-        touching = false
         super.onDestroyView()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_RESOLUTION, picker?.preferredResolution())
+        super.onSaveInstanceState(outState)
     }
 
     companion object {
         const val EXTRA_EPISODE = "episode"
         const val EXTRA_SHOW = "show"
-        private const val ANIM_SPEED = 200
+        private const val EXTRA_AUTOPLAY = "autoplay"
+        private const val STATE_RESOLUTION = "selected_resolution"
 
-        @JvmStatic fun newInstance(show: Show, episode: Episode) = EpisodeDialogFragment().apply {
+        @JvmStatic @JvmOverloads fun newInstance(show: Show, episode: Episode, autoPlay: Boolean = false) = EpisodeDialogFragment().apply {
             arguments = Bundle().apply {
                 putParcelable(EXTRA_SHOW, show.forPlayback())
                 putParcelable(EXTRA_EPISODE, episode)
+                putBoolean(EXTRA_AUTOPLAY, autoPlay)
             }
         }
     }

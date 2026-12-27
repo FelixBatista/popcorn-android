@@ -25,18 +25,19 @@ import com.squareup.picasso.Target
 class MediaCardPresenter(context: Context) : Presenter() {
     private val width = context.resources.getDimensionPixelSize(R.dimen.card_width)
     private val height = context.resources.getDimensionPixelSize(R.dimen.card_height)
-    private val background = ContextCompat.getColor(context, R.color.default_background)
-    private val selectedBackground = ContextCompat.getColor(context, R.color.primary_dark)
+    private val background = ContextCompat.getColor(context, R.color.streaming_surface)
+    private val selectedBackground = ContextCompat.getColor(context, R.color.streaming_raised)
 
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val card = object : CustomImageCardView(parent.context) {
             override fun setSelected(selected: Boolean) {
-                setInfoAreaBackgroundColor(if (selected) customSelectedSwatch?.rgb ?: selectedBackground else this@MediaCardPresenter.background)
+                setInfoAreaBackgroundColor(if (selected) selectedBackground else this@MediaCardPresenter.background)
                 super.setSelected(selected)
                 if (selected) (mainImageView.drawable as? BitmapDrawable)?.bitmap?.let { requestPalette(this, it) }
             }
         }
         card.setInfoAreaBackgroundColor(background)
+        card.setBackgroundResource(R.drawable.streaming_focus)
         card.isFocusable = true
         card.isFocusableInTouchMode = true
         return ViewHolder(card)
@@ -98,7 +99,7 @@ class MediaCardPresenter(context: Context) : Presenter() {
         Palette.from(bitmap).maximumColorCount(16).generate { palette ->
             if (card.target === target) {
                 card.customSelectedSwatch = palette?.darkMutedSwatch
-                if (card.isSelected) card.setInfoAreaBackgroundColor(card.customSelectedSwatch?.rgb ?: selectedBackground)
+                if (card.isSelected) card.setInfoAreaBackgroundColor(selectedBackground)
             }
         }
     }

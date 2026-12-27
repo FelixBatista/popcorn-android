@@ -2,7 +2,10 @@
 
 package butter.droid.ui
 
+import android.app.Activity
+import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -27,9 +30,11 @@ import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.content.preferences.Prefs
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
+import butter.droid.base.ui.StreamingChoiceDialog
 import butter.droid.base.utils.PrefUtils
 import butter.droid.base.utils.StreamRecommendations
 import java.util.Locale
+import org.popcorntime.shared.StreamingResolution
 
 /** Shared movie and episode stream picker. All methods run on the UI thread. */
 class StreamPicker(
@@ -53,7 +58,14 @@ class StreamPicker(
     private val space = root.findViewById<View>(R.id.stream_dropdown_space)
     private val size = root.findViewById<SeekBar>(R.id.stream_size_filter)
     private val sizeLabel = root.findViewById<TextView>(R.id.stream_size_label)
-    private val play = root.findViewById<ImageButton>(R.id.play_button)
+    private val play = root.findViewById<View>(R.id.play_button)
+    private val resolutionToggle = root.findViewById<TextView?>(R.id.stream_resolution_toggle)
+    private val resolutionOptions = root.findViewById<View?>(R.id.stream_resolution_options)
+    private val versionsToggle = root.findViewById<TextView?>(R.id.stream_versions_toggle)
+    private var streamingMode = false
+    private var selectedResolution: String? = null
+    private var resolutionDialog: Dialog? = null
+    private var playWhenReady = false
     private var groups: List<StreamOptions.Group> = emptyList()
     private var expanded: String? = null
     private var selected: Choice? = null
@@ -92,11 +104,108 @@ class StreamPicker(
         })
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) = Unit
-            override fun onViewDetachedFromWindow(view: View) { closeDropdown(refreshButtons = false) }
+            override fun onViewDetachedFromWindow(view: View) {
+                resolutionDialog?.dismiss()
+                resolutionDialog = null
+                closeDropdown(refreshButtons = false)
+            }
         })
         updateSizeLabel()
         syncButtons()
         updateSelection(null)
+    }
+
+    /** Present the recommended version immediately and keep manual selection optional. */
+    fun enableStreamingMode() {
+        streamingMode = true
+        resolutionToggle?.apply {
+            visibility = View.VISIBLE
+            isFocusable = true
+            setOnClickListener { showResolutionDialog() }
+        }
+        resolutionOptions?.visibility = View.GONE
+        versionsToggle?.apply {
+            visibility = View.GONE
+            isFocusable = true
+            setOnClickListener {
+                val options = resolutionOptions ?: return@setOnClickListener
+                val visible = options.visibility == View.VISIBLE
+                if (visible) {
+                    closeDropdown()
+                    if (loaded) selectRecommended()
+                }
+                options.visibility = if (visible) View.GONE else View.VISIBLE
+                isSelected = !visible
+                ViewCompat.setStateDescription(this, context.getString(
+                    if (visible) R.string.stream_collapsed else R.string.stream_expanded))
+            }
+        }
+        updateSelection(selected)
+    }
+
+    /** Restore a choice after title metadata or the activity has been recreated. */
+    fun restoreResolution(quality: String?) {
+        selectedResolution = quality
+        if (loaded) {
+            selectedResolution = quality?.takeIf { value -> groups.any { it.quality == value } }
+            selectRecommended()
+        } else updateSelection(selected)
+    }
+
+    fun preferredResolution(): String? = selectedResolution
+
+    private fun showResolutionDialog() {
+        if (!loaded || !canUseStream()) return
+        val qualities = groups.map { it.quality }.filter { StreamingResolution.height(it) != null }
+        if (qualities.isEmpty()) return
+        val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull() ?: return
+        closeDropdown()
+        resolutionDialog?.dismiss()
+        val labels = listOf(context.getString(R.string.mobile_stream_automatic)) +
+            qualities.map { StreamingResolution.fromLabel(it) ?: it }
+        val checked = selectedResolution?.let { qualities.indexOf(it) + 1 } ?: 0
+        val dialog = StreamingChoiceDialog.show(activity, context.getString(R.string.mobile_stream_resolution_title),
+            labels, checked) { index ->
+            if (canUseStream()) {
+                selectedResolution = qualities.getOrNull(index - 1)
+                selectRecommended()
+            }
+        }
+        resolutionDialog = dialog
+        dialog.setOnDismissListener { if (resolutionDialog === dialog) resolutionDialog = null }
+    }
+
+    /** Fetch in the background without starting playback. */
+    fun loadAutomatically() = requestStreams()
+
+    /** A tap while options are loading starts playback as soon as they are available. */
+    fun playOrRequest() {
+        if (!canUseStream()) return
+        val choice = current()
+        if (choice != null) {
+            playWhenReady = false
+            onPlay(choice)
+        } else {
+            playWhenReady = true
+            if (loadError) requested = false
+            requestStreams()
+        }
+    }
+
+    fun isWaitingForPlay(): Boolean = playWhenReady
+
+    private fun selectRecommended() {
+        if (!canUseStream()) {
+            updateSelection(null)
+            return
+        }
+        val candidates = groups.filter { selectedResolution == null || it.quality == selectedResolution }
+            .flatMap { it.choices }
+        val recommended = StreamRecommendations.recommended(context, candidates, { it.torrent }) {
+            it.torrent.quality?.takeIf(String::isNotEmpty) ?: it.key
+        }
+        updateSelection(recommended?.let { Choice(it.key, it.torrent) })
     }
 
     fun setLoading(value: Boolean) {
@@ -115,6 +224,11 @@ class StreamPicker(
         loaded = false
         loadError = true
         size.isEnabled = true
+        if (playWhenReady) {
+            playWhenReady = false
+            android.widget.Toast.makeText(context, R.string.no_streams_available, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        updateSelection(null)
         renderDropdown()
     }
 
@@ -131,7 +245,19 @@ class StreamPicker(
         loadError = false
         size.isEnabled = true
         syncButtons()
+        if (groups.isEmpty() && streamingMode) {
+            setLoadError()
+            return
+        }
+        if (streamingMode) {
+            selectedResolution = selectedResolution?.takeIf { value -> groups.any { it.quality == value } }
+            if (expanded == null) selectRecommended()
+        }
         renderDropdown()
+        if (playWhenReady) {
+            playWhenReady = false
+            current()?.let(onPlay)
+        }
     }
 
     fun current(): Choice? = selected.takeIf { canUseStream() }
@@ -271,7 +397,10 @@ class StreamPicker(
         if (popup.isShowing) popup.dismiss()
         space.visibility = View.GONE
         updateButtonStates()
-        if (refreshButtons) syncButtons()
+        if (refreshButtons) {
+            syncButtons()
+            if (streamingMode && loaded) selectRecommended()
+        }
     }
 
     private fun parentScroll(): ScrollView? {
@@ -505,18 +634,26 @@ class StreamPicker(
 
     private fun updateSelection(choice: Choice?) {
         selected = choice
-        play.isEnabled = choice != null
-        play.alpha = if (choice == null) 0.45f else 1f
+        val canRequest = streamingMode && canUseStream() && (!loaded || loading || loadError)
+        play.isEnabled = choice != null || canRequest
+        play.alpha = if (choice == null && !canRequest) 0.45f else 1f
+        if (streamingMode) {
+            val quality = selectedResolution?.let(StreamingResolution::fromLabel)
+            resolutionToggle?.apply {
+                text = if (quality == null) context.getString(R.string.mobile_stream_resolution_auto)
+                    else context.getString(R.string.mobile_stream_resolution, quality)
+                val known = groups.any { StreamingResolution.height(it.quality) != null }
+                visibility = if (loaded && !known) View.GONE else View.VISIBLE
+                isEnabled = loaded && known && canUseStream()
+                alpha = if (isEnabled) 1f else .55f
+            }
+            versionsToggle?.visibility = if (loaded && groups.isNotEmpty() && canUseStream()) View.VISIBLE else View.GONE
+        }
         onSelection(choice)
     }
 
-    private fun displayQuality(quality: String): String = when (quality) {
-        "4320p" -> "8K"
-        "2160p" -> "4K"
-        "1440p" -> "2K"
-        "Other" -> context.getString(R.string.stream_other_quality)
-        else -> quality
-    }
+    private fun displayQuality(quality: String): String = StreamingResolution.fromLabel(quality)
+        ?: if (quality == "Other") context.getString(R.string.stream_other_quality) else quality
 
     private fun updateSizeLabel() {
         sizeLabel.text = if (size.progress == 0) context.getString(R.string.stream_size_any)

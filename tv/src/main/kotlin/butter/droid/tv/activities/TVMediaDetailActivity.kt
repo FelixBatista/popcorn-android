@@ -14,10 +14,8 @@ import butter.droid.tv.TVButterApplication
 import butter.droid.tv.activities.base.TVBaseActivity
 import butter.droid.tv.fragments.TVMovieDetailsFragment
 import butter.droid.tv.fragments.TVShowDetailsFragment
-import butter.droid.tv.utils.BackgroundUpdater
 
 class TVMediaDetailActivity : TVBaseActivity() {
-    private val background = BackgroundUpdater()
     private var currentMedia: Media? = null
 
     @Suppress("DEPRECATION")
@@ -28,8 +26,6 @@ class TVMediaDetailActivity : TVBaseActivity() {
         val media = intent.getParcelableExtra<Media>(EXTRA_ITEM) ?: return finish()
         if (!LibraryStore.allows(this, media)) return finish()
         currentMedia = media
-        background.initialise(this, R.color.black)
-        updateBackground(media.headerImage)
         postponeEnterTransition()
         if (savedInstanceState == null) {
             val fragment = if (media is Movie) TVMovieDetailsFragment.newInstance(media)
@@ -44,13 +40,6 @@ class TVMediaDetailActivity : TVBaseActivity() {
         super.onResume()
         if (!LibraryStore.allows(this, currentMedia)) finish()
     }
-
-    override fun onDestroy() {
-        background.destroy()
-        super.onDestroy()
-    }
-
-    protected fun updateBackground(image: String?) { background.updateBackground(image) }
 
     companion object {
         const val EXTRA_ITEM = "item"

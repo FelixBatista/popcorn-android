@@ -65,6 +65,7 @@ class MovieDetailFragment : BaseDetailFragment() {
         super.onViewCreated(view, savedInstanceState)
         val current = movie ?: return
         val context = view.context
+        butter.droid.ui.StreamingLibraryButton.bind(this, view, current)
         val profile = LibraryStore.activeProfileId(context)
         fun canUseCurrent() = profile == LibraryStore.activeProfileId(context) && LibraryStore.allows(context, current, profile)
         view.findViewById<TextView>(R.id.title).text = current.title
@@ -107,8 +108,8 @@ class MovieDetailFragment : BaseDetailFragment() {
             if (youtube.isYouTubeUrl(url)) youtube.openVideo(context, url)
             else VideoPlayerActivity.startActivity(requireContext(), StreamInfo(current, null, null, "", null, "", url))
         }
-        val play = view.findViewById<ImageButton>(R.id.play_button)
-        play.background = PixelUtils.changeDrawableColor(context, R.drawable.play_button_circle, current.color)
+        val play = view.findViewById<Button>(R.id.play_button)
+        play.visibility = View.VISIBLE
         val health = view.findViewById<ImageView>(R.id.health)
         val openMagnet = view.findViewById<ImageButton>(R.id.magnet)
         fun streamHealth(torrent: Media.Torrent) =
@@ -179,16 +180,29 @@ class MovieDetailFragment : BaseDetailFragment() {
                 }
             }
         }
-        play.setOnClickListener {
-            streamPicker.current()?.let(::playChoice) ?: Toast.makeText(context, R.string.no_streams_available, Toast.LENGTH_SHORT).show()
-        }
+        streamPicker.enableStreamingMode()
+        streamPicker.restoreResolution(if (savedInstanceState != null) savedInstanceState.getString(STATE_RESOLUTION)
+            else arguments?.getString(ARG_RESOLUTION))
+        play.setOnClickListener { streamPicker.playOrRequest() }
         val language = PrefUtils.get(context, Prefs.LOCALE, ButterApplication.getSystemLanguage())
         val contentLanguage = LocaleUtils.toLocale(PrefUtils.get(context, Prefs.CONTENT_LOCALE, language)).language
         val choices = current.torrents?.get(contentLanguage)
             ?: current.torrents?.get("en") ?: current.torrents?.values?.firstOrNull()
         choices?.takeIf { it.isNotEmpty() }?.let(streamPicker::setChoices)
+            ?: streamPicker.loadAutomatically()
         SubtitleSelector(this, view, MobileButterApplication.getAppContext().component.providerManager()) { subtitle = it }.load(current)
         view.findViewById<ImageView?>(R.id.cover_image)?.let { Picasso.get().load(current.image).fit().centerCrop().into(it) }
+        if (arguments?.getBoolean(ARG_PLAY_WHEN_READY) == true && savedInstanceState == null) {
+            streamPicker.playOrRequest()
+        }
+    }
+
+    fun isWaitingForPlay(): Boolean = picker?.isWaitingForPlay() == true
+    fun preferredResolution(): String? = picker?.preferredResolution()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_RESOLUTION, preferredResolution())
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroyView() {
@@ -203,8 +217,15 @@ class MovieDetailFragment : BaseDetailFragment() {
 
     companion object {
         private const val ARG_MOVIE = "movie"
-        @JvmStatic fun newInstance(movie: Movie) = MovieDetailFragment().apply {
-            arguments = Bundle().apply { putParcelable(ARG_MOVIE, movie) }
+        private const val ARG_PLAY_WHEN_READY = "play_when_ready"
+        private const val ARG_RESOLUTION = "resolution"
+        private const val STATE_RESOLUTION = "selected_resolution"
+        @JvmStatic fun newInstance(movie: Movie, playWhenReady: Boolean = false, resolution: String? = null) = MovieDetailFragment().apply {
+            arguments = Bundle().apply {
+                putParcelable(ARG_MOVIE, movie)
+                putBoolean(ARG_PLAY_WHEN_READY, playWhenReady)
+                putString(ARG_RESOLUTION, resolution)
+            }
         }
     }
 }

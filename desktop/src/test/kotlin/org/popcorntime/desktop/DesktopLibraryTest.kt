@@ -11,6 +11,19 @@ class DesktopLibraryTest {
     private val series = CatalogTitle("tt3", TitleType.SERIES, "Série", certification = "10",
         episodes = listOf(Episode("tt3:1:1", 1, 1, "Piloto")))
 
+    @Test fun artworkAndRuntimeSurviveLibraryRestart() {
+        val root = Files.createTempDirectory("popcorn-desktop-artwork")
+        try {
+            val store = AppStore(root)
+            val title = movie.copy(background = "https://example.com/background.jpg", runtime = "112 min")
+            DesktopLibrary(store).mark(title, later = true)
+            store.flush()
+            val restored = DesktopLibrary(AppStore(root)).entries().single().title
+            assertEquals(title.background, restored.background)
+            assertEquals(title.runtime, restored.runtime)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun profilesAndCollectionsSurviveRestartAndRestrictUnknownRatings() {
         val root = Files.createTempDirectory("popcorn-desktop-library")
         try {

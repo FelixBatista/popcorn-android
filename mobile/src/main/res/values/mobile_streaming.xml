@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="mobile_stream_eyebrow">HOME CINEMA</string>
+    <string name="mobile_stream_retry_details">Retry</string>
+    <string name="mobile_stream_watch">Watch</string>
+    <string name="mobile_stream_resolution_auto">Resolution · Automatic</string>
+    <string name="mobile_stream_resolution_title">Resolution</string>
+    <string name="mobile_stream_resolution">Resolution · %1$s</string>
+    <string name="mobile_stream_automatic">Automatic</string>
+    <string name="mobile_stream_versions">Versions and downloads</string>
+    <string name="mobile_stream_back">Back</string>
+    <string name="mobile_stream_details">View details</string>
+    <string name="mobile_stream_list">My list</string>
+    <string name="mobile_stream_in_list">In my list</string>
+</resources>

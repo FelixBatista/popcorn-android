@@ -1,0 +1,19 @@
+{
+  "background": "FF10131D",
+  "sidebar": "FF151927",
+  "surface": "FF1B2030",
+  "raised": "FF22283A",
+  "border": "FF2A3042",
+  "accent": "FF9AAFFF",
+  "accentStrong": "FF839BFF",
+  "accentBg": "FF303C67",
+  "text": "FFF1F3FB",
+  "muted": "FFA3ACC2",
+  "secondary": "FFD3DBF3",
+  "subtle": "FF79849C",
+  "scrim": "8010131D",
+  "panelGlass": "CC1B2030",
+  "glassBorder": "38D5E0FF",
+  "primaryText": "FF101729",
+  "focusRing": "FFD3DDFF"
+}

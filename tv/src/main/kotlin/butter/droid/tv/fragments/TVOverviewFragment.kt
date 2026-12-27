@@ -5,8 +5,12 @@ package butter.droid.tv.fragments
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
@@ -41,7 +45,7 @@ import butter.droid.tv.activities.TVSearchActivity
 import butter.droid.tv.activities.TVVideoPlayerActivity
 import butter.droid.tv.presenters.MediaCardPresenter
 import butter.droid.tv.presenters.MorePresenter
-import butter.droid.tv.utils.BackgroundUpdater
+import butter.droid.tv.ui.TVFeaturedHeader
 
 /** Leanback home screen for the movie and series catalogs. */
 @Suppress("DEPRECATION")
@@ -50,12 +54,47 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
     private lateinit var rows: ArrayObjectAdapter
     private lateinit var movies: ArrayObjectAdapter
     private lateinit var shows: ArrayObjectAdapter
-    private var background: BackgroundUpdater? = null
     private var selectedRow = 0
     private var profileId: String? = null
     private var continueRow: ListRow? = null
     private var continueEntries = emptyList<LibraryStore.Entry>()
     private var continueGeneration = 0
+    private var featured: TVFeaturedHeader? = null
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val browse = checkNotNull(super.onCreateView(inflater, container, savedInstanceState))
+        val header = TVFeaturedHeader(host()) { media ->
+            if (isAdded && LibraryStore.allows(host(), media)) {
+                TVMediaDetailActivity.startActivity(host(), media)
+            }
+        }
+        featured = header
+        val height = minOf(
+            (resources.displayMetrics.heightPixels * .32f).toInt(),
+            (250 * resources.displayMetrics.density + .5f).toInt(),
+        )
+        return object : LinearLayout(host()) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val focus = findFocus()
+                    val searchFocused = focus != null && focus.id != View.NO_ID &&
+                        runCatching { resources.getResourceEntryName(focus.id) }.getOrNull() == "title_orb"
+                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && searchFocused && header.focusAction()) return true
+                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && header.hasActionFocus()) {
+                        val search = browse.findViewById<View>(resources.getIdentifier("title_orb", "id", host().packageName))
+                        if (search?.requestFocus() == true || browse.requestFocus(View.FOCUS_DOWN)) return true
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(host(), R.color.streaming_background))
+            addView(header, LinearLayout.LayoutParams(-1, height))
+            browse.setBackgroundColor(ContextCompat.getColor(host(), R.color.streaming_background))
+            addView(browse, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,15 +105,14 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
         super.onActivityCreated(savedInstanceState)
         val activity = host()
         profileId = LibraryStore.activeProfileId(activity)
-        background = BackgroundUpdater().also { it.initialise(activity, R.color.black) }
         rows = ArrayObjectAdapter(ListRowPresenter().apply { setShadowEnabled(false) })
         adapter = rows
         badgeDrawable = ContextCompat.getDrawable(activity, R.drawable.header_logo)
         title = getString(R.string.app_name)
         headersState = HEADERS_ENABLED
         isHeadersTransitionOnBackEnabled = true
-        brandColor = ContextCompat.getColor(activity, R.color.primary)
-        searchAffordanceColor = ContextCompat.getColor(activity, R.color.primary_dark)
+        brandColor = ContextCompat.getColor(activity, R.color.streaming_background)
+        searchAffordanceColor = ContextCompat.getColor(activity, R.color.streaming_accent)
         setOnSearchClickedListener { TVSearchActivity.startActivity(host()) }
         onItemViewClickedListener = this
         onItemViewSelectedListener = this
@@ -124,7 +162,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
                     if (view !== root || !isAdded || profile.id != LibraryStore.activeProfileId(context)) return@runOnUiThread
                     target.clear()
                     target.addAll(0, list)
-                    if (selectedRow == row) background?.updateBackgroundAsync(allowed.firstOrNull()?.headerImage)
+                    if (row == 0 || featured?.visibility == View.GONE) featured?.bind(allowed.firstOrNull())
                 }
             }
             override fun onFailure(e: Exception?) = ThreadUtils.runOnUiThread {
@@ -167,7 +205,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             1, 3 -> providers.setCurrentProviderType(ProviderManager.PROVIDER_TYPE_SHOW)
         }
         if (item is MediaCardPresenter.MediaCardItem && !item.isLoading) {
-            background?.updateBackgroundAsync(item.media?.headerImage)
+            featured?.bind(item.media)
         }
     }
 
@@ -216,10 +254,10 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             }.show()
     }
 
-    override fun onDestroy() {
-        background?.destroy()
-        background = null
-        super.onDestroy()
+    override fun onDestroyView() {
+        featured?.release()
+        featured = null
+        super.onDestroyView()
     }
 
     override fun onResume() {
@@ -234,7 +272,7 @@ class TVOverviewFragment : BrowseFragment(), OnItemViewClickedListener, OnItemVi
             continueEntries = emptyList()
             movies.clear()
             shows.clear()
-            background?.updateBackgroundAsync(null)
+            featured?.clear()
             load(ProviderManager.PROVIDER_TYPE_SHOW, MediaProvider.Filters.Sort.YEAR, shows, 1, R.string.encountered_error)
             load(ProviderManager.PROVIDER_TYPE_MOVIE, MediaProvider.Filters.Sort.TRENDING, movies, 0, R.string.movies_error)
         }

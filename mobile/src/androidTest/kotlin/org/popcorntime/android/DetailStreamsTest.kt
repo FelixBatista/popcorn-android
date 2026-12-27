@@ -4,7 +4,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +13,7 @@ import android.widget.ImageButton
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -77,52 +77,81 @@ class DetailStreamsTest {
         assertTrue("Dropdown must be below its own header", contentLocation[1] >= anchorLocation[1] + anchor.height - 2)
     }
 
-    // The real detail screens own their pickers. Inspect the popup window to verify the integration.
-    private fun openScreenDropdown(root: View) {
-        assertTrue(WindowInspector.getGlobalWindowViews().none { it.findViewById<View>(R.id.stream_torrent_row) != null })
-        val anchor = quality(root, "480p")
-        anchor.requestRectangleOnScreen(Rect(0, 0, anchor.width, anchor.height), true)
-        anchor.performClick()
+    /** The shared dialog is a separate window with the automatic and resolution choices. */
+    private fun resolutionWindow(automatic: String): View? = WindowInspector.getGlobalWindowViews().firstOrNull { window ->
+        val labels = descendants(window).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
+        window.hasWindowFocus() && automatic in labels && "1080p" in labels
     }
 
-    private fun screenPopupRow() = WindowInspector.getGlobalWindowViews()
-            .firstNotNullOfOrNull { it.findViewById<View>(R.id.stream_torrent_row) }
+    private fun resolutionChoice(window: View, label: String): TextView =
+        descendants(window).filterIsInstance<TextView>().single { it.isShown && it.text.toString() == label }
 
-    private fun assertScreenDropdown() {
-        val popupRow = screenPopupRow()
-        assertNotNull(popupRow)
-        assertNotNull(popupRow!!.findViewById<View>(R.id.stream_health_indicator))
-        assertNotNull(popupRow.findViewById<View>(R.id.stream_seed_count_label))
-    }
+    private fun assertResolutionFlow(scenario: ActivityScenario<MediaDetailActivity>, root: View) {
+        val automatic = root.context.getString(R.string.mobile_stream_automatic)
+        val automaticLabel = root.context.getString(R.string.mobile_stream_resolution_auto)
+        val selectedLabel = root.context.getString(R.string.mobile_stream_resolution, "1080p")
+        val toggle = root.findViewById<TextView>(R.id.stream_resolution_toggle)
 
-    @Test
-    @SdkSuppress(minSdkVersion = 29)
-    fun showsMovieStreamsInDropdown() {
-        val movie = Movie().apply {
-            title = "Synthetic movie"
-            torrents = hashMapOf("en" to hashMapOf("480p" to torrent()))
-        }
-        ActivityScenario.launch<MediaDetailActivity>(intent(movie)).use { scenario ->
-            scenario.onActivity { activity ->
-                activity.supportFragmentManager.executePendingTransactions()
-                openScreenDropdown(activity.supportFragmentManager.findFragmentById(R.id.content)!!.requireView())
+        fun openChoices(expectedLabel: String) {
+            scenario.onActivity {
+                assertEquals(expectedLabel, toggle.text.toString())
+                assertTrue(toggle.performClick())
             }
             awaitUi {
                 var ready = false
-                scenario.onActivity { ready = screenPopupRow()?.isAttachedToWindow == true }
+                scenario.onActivity { ready = resolutionWindow(automatic) != null }
                 ready
             }
-            scenario.onActivity { assertScreenDropdown() }
+        }
+
+        fun choose(label: String, previouslySelected: String) {
+            scenario.onActivity {
+                val window = requireNotNull(resolutionWindow(automatic))
+                assertTrue(resolutionChoice(window, previouslySelected).isSelected)
+                assertFalse(resolutionChoice(window, label).isSelected)
+                assertTrue(resolutionChoice(window, label).performClick())
+            }
+            awaitUi {
+                var closed = false
+                scenario.onActivity { closed = resolutionWindow(automatic) == null }
+                closed
+            }
+            // Changing the resolution keeps the detail activity in the foreground.
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+
+        openChoices(automaticLabel)
+        choose("1080p", automatic)
+        openChoices(selectedLabel)
+        choose(automatic, "1080p")
+        scenario.onActivity { assertEquals(automaticLabel, toggle.text.toString()) }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun selectsMovieResolutionWithoutStartingPlayback() {
+        val movie = Movie().apply {
+            title = "Synthetic movie"
+            torrents = hashMapOf("en" to hashMapOf("480p" to torrent(), "1080p" to torrent(20, "1080p")))
+        }
+        ActivityScenario.launch<MediaDetailActivity>(intent(movie)).use { scenario ->
+            lateinit var root: View
+            scenario.onActivity { activity ->
+                activity.supportFragmentManager.executePendingTransactions()
+                root = activity.supportFragmentManager.findFragmentById(R.id.content)!!.requireView()
+            }
+            assertResolutionFlow(scenario, root)
         }
     }
 
     @Test
     @SdkSuppress(minSdkVersion = 29)
-    fun showsEpisodeStreamsInDropdown() {
+    fun selectsEpisodeResolutionWithoutStartingPlayback() {
         val show = Show().apply { title = "Synthetic series"; imdbId = "synthetic" }
         val episode = Episode().apply {
             title = "Synthetic episode"; season = 1; this.episode = 1
             torrents!!["480p"] = torrent()
+            torrents!!["1080p"] = torrent(20, "1080p")
         }
         show.episodes.add(episode)
         lateinit var dialog: EpisodeDialogFragment
@@ -132,18 +161,10 @@ class DetailStreamsTest {
                 dialog.showNow(activity.supportFragmentManager, "episode_test")
             }
             idle()
-            scenario.onActivity {
-                openScreenDropdown(dialog.requireView())
-            }
-            awaitUi {
-                var ready = false
-                scenario.onActivity { ready = screenPopupRow()?.isAttachedToWindow == true }
-                ready
-            }
-            scenario.onActivity {
-                assertScreenDropdown()
-                dialog.dismissNow()
-            }
+            lateinit var root: View
+            scenario.onActivity { root = dialog.requireView() }
+            assertResolutionFlow(scenario, root)
+            scenario.onActivity { dialog.dismissNow() }
         }
     }
 

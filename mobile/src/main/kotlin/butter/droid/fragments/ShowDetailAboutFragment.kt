@@ -52,6 +52,17 @@ class ShowDetailAboutFragment : BaseDetailFragment() {
             }
         }
         root.findViewById<View>(R.id.magnet).visibility = View.GONE
+        val watch = root.findViewById<android.widget.Button>(R.id.play_button)
+        val firstEpisode = show.episodes.filter { it.season > 0 && it.episode > 0 }
+            .minWithOrNull(compareBy({ it.season }, { it.episode })) ?: show.episodes.firstOrNull()
+        watch.visibility = if (firstEpisode == null) View.GONE else View.VISIBLE
+        watch.setOnClickListener {
+            if (firstEpisode != null && !parentFragmentManager.isStateSaved &&
+                parentFragmentManager.findFragmentByTag("episode_dialog") == null) {
+                butter.droid.fragments.dialog.EpisodeDialogFragment.newInstance(show, firstEpisode, autoPlay = true)
+                    .show(parentFragmentManager, "episode_dialog")
+            }
+        }
         root.findViewById<View>(R.id.read_more).setOnClickListener {
             if (parentFragmentManager.findFragmentByTag("overlay_fragment") == null) {
                 SynopsisDialogFragment().apply {
@@ -60,6 +71,13 @@ class ShowDetailAboutFragment : BaseDetailFragment() {
             }
         }
         return root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        (parentFragment as? ShowDetailFragment)?.show?.let {
+            butter.droid.ui.StreamingLibraryButton.bind(this, view, it)
+        }
     }
 
     companion object {

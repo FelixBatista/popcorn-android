@@ -35,6 +35,9 @@ class AppController(private val store: AppStore) {
     var searchFilter by mutableStateOf(DiscoveryFilter()); private set
     private val catalogIndex = linkedMapOf<String, CatalogTitle>()
     val recommendations = mutableStateListOf<CatalogTitle>()
+    val homeSeries = mutableStateListOf<CatalogTitle>()
+    var exploring by mutableStateOf(true); private set
+    private var homeSeriesJob: Job? = null
     val visibleDownloads: List<Download> get() = downloads.filter { it.profileId == library.activeId }
     private var target: PlaybackTarget? = null
     private var sleepJob: Job? = null
@@ -58,6 +61,12 @@ class AppController(private val store: AppStore) {
     var query by mutableStateOf(""); private set
     val titles = mutableStateListOf<CatalogTitle>()
     val streams = mutableStateListOf<StreamSource>()
+    /** Versions for the title currently shown in the full-window details screen. */
+    val detailStreams = mutableStateListOf<StreamSource>()
+    var detailVideoId by mutableStateOf(""); private set
+    var detailStreamsLoading by mutableStateOf(false); private set
+    var detailStreamsError by mutableStateOf<String?>(null); private set
+    private var detailStreamsJob: Job? = null
     val downloads = mutableStateListOf<Download>().apply { addAll(store.downloads()) }
     var selected by mutableStateOf<CatalogTitle?>(null); private set
     var streamVideoId by mutableStateOf(""); private set
@@ -107,16 +116,53 @@ class AppController(private val store: AppStore) {
         rememberCatalog(library.entries().map { it.title })
         updateRecommendations()
         loadCatalog()
+        loadHomeSeries()
         scheduleDownload()
     }
 
+    private fun loadHomeSeries() {
+        homeSeriesJob?.cancel()
+        homeSeries.clear()
+        homeSeriesJob = scope.launch {
+            try {
+                val found = repository().catalog(TitleType.SERIES, "", 1)
+                rememberCatalog(found)
+                homeSeries.addAll(found.filter(library::allows))
+                updateRecommendations()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* The movie catalog remains available independently. */ }
+        }
+    }
+
+    fun explore() {
+        exploring = true
+        query = ""
+        searchFilter = DiscoveryFilter()
+        type = TitleType.MOVIE
+        navigate(Screen.CATALOG)
+        loadCatalog()
+        loadHomeSeries()
+    }
+
+    fun browse(type: TitleType) {
+        exploring = false
+        query = ""
+        searchFilter = DiscoveryFilter()
+        this.type = type
+        navigate(Screen.CATALOG)
+        loadCatalog()
+    }
+
     fun changeType(value: TitleType) {
-        if (type == value) return
+        val wasExploring = exploring
+        exploring = false
+        if (type == value && !wasExploring) return
         type = value
         loadCatalog()
     }
 
     fun search(value: String) {
+        if (value.isNotBlank()) exploring = false
         query = value
         loadCatalog(debounce = true)
     }
@@ -201,6 +247,7 @@ class AppController(private val store: AppStore) {
         streams.clear()
         selected = null
         navigate(Screen.LIBRARY)
+        loadHomeSeries()
     }
 
     fun createProfile(name: String, child: Boolean, rating: Int?, pin: CharArray): Boolean {
@@ -269,24 +316,79 @@ class AppController(private val store: AppStore) {
     fun details(title: CatalogTitle) {
         if (screen != Screen.DETAILS) detailsOrigin = screen
         request?.cancel()
+        detailStreamsJob?.cancel()
+        detailStreams.clear()
+        detailVideoId = ""
+        detailStreamsError = null
+        detailStreamsLoading = false
         selected = title
         screen = Screen.DETAILS
         clearMessage()
         busy = true
+        if (title.type == TitleType.MOVIE) loadDetailStreams(title.id)
         request = scope.launch {
             try {
                 val detail = repository().details(title)
                 rememberCatalog(listOf(detail))
-                if (library.allows(detail)) selected = detail else {
+                if (library.allows(detail)) {
+                    selected = detail
+                    val video = if (detail.type == TitleType.MOVIE) detail.id else
+                        detail.episodes.firstOrNull { it.season > 0 && it.number > 0 }?.id
+                            ?: detail.episodes.firstOrNull()?.id
+                    if (video != null && video != detailVideoId) loadDetailStreams(video)
+                } else {
+                    detailStreamsJob?.cancel()
+                    detailStreams.clear()
+                    detailStreamsLoading = false
                     selected = null
                     error = "Título restrito neste perfil."
                     screen = Screen.CATALOG
                 }
             }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = message(e) }
+            catch (e: Exception) {
+                error = message(e)
+                val fallback = if (title.type == TitleType.MOVIE) title.id else
+                    title.episodes.firstOrNull { it.season > 0 && it.number > 0 }?.id
+                        ?: title.episodes.firstOrNull()?.id
+                if (detailVideoId.isBlank() && fallback != null) loadDetailStreams(fallback)
+            }
             finally { if (isActive) busy = false }
         }
+    }
+
+    /** Load versions in place so playback can start directly from the details screen. */
+    fun loadDetailStreams(videoId: String) {
+        val title = selected ?: return
+        if (screen != Screen.DETAILS || !library.allows(title)) return
+        detailStreamsJob?.cancel()
+        detailVideoId = videoId
+        detailStreams.clear()
+        detailStreamsError = null
+        detailStreamsLoading = true
+        detailStreamsJob = scope.launch {
+            try {
+                val found = repository().streams(title.type, videoId)
+                if (screen == Screen.DETAILS && selected?.id == title.id && detailVideoId == videoId) {
+                    detailStreams.addAll(orderStreams(found, title))
+                    if (found.isEmpty()) detailStreamsError = "Nenhuma versão disponível agora."
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (selected?.id == title.id && detailVideoId == videoId) detailStreamsError = message(e)
+            } finally {
+                if (isActive && selected?.id == title.id && detailVideoId == videoId) detailStreamsLoading = false
+            }
+        }
+    }
+
+    /** A null resolution selects the recommendation, with the existing profile policy. */
+    fun playDetail(resolution: String? = null, chosen: StreamSource? = null) {
+        val title = selected ?: return
+        val video = detailVideoId.takeIf(String::isNotBlank) ?: return
+        val source = chosen ?: if (resolution == null) recommendedStream(detailStreams)
+            else detailStreams.firstOrNull { StreamingResolution.fromLabel(it.label) == resolution }
+        if (source != null) play(source.location, title.title, video, source.fileIndex, title, stream = source)
     }
 
     fun findStreams(videoId: String) {
@@ -312,6 +414,10 @@ class AppController(private val store: AppStore) {
 
     fun navigate(target: Screen) {
         request?.cancel()
+        if (target != Screen.DETAILS) {
+            detailStreamsJob?.cancel()
+            detailStreamsLoading = false
+        }
         busy = false
         clearMessage()
         if (screen == Screen.PLAYER && target != Screen.PLAYER) stopPlayback()

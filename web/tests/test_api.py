@@ -176,6 +176,11 @@ class WebIntegrationTest(unittest.TestCase):
             with self.subTest(media_type=media_type):
                 status, result = self.api("/api/streams?" + urlencode({"type": media_type, "id": media_id}))
                 self.assertEqual(status, 200)
+                if media_type == "movie":
+                    movie, torrent = result["streams"]
+                    self.assertEqual((movie["resolution"], movie["resolutionHeight"], movie["compatibilityRank"]),
+                                     ("1080p", 1080, 4))
+                    self.assertEqual((torrent["resolution"], torrent["resolutionHeight"]), ("720p", 720))
                 source_id = result["streams"][0]["id"]
                 status, result = self.api("/api/play", "POST", {"sourceId": source_id})
                 self.assertEqual(status, 200)

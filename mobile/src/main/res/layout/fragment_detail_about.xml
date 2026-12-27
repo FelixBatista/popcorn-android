@@ -20,6 +20,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/content"
+    android:background="@color/streaming_background"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="center_horizontal">
@@ -43,8 +44,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             tools:text="Show Title"
-            android:textColor="@color/text_color"
-            android:textSize="@dimen/detail_title_text_size" />
+            android:textColor="@color/streaming_text"
+            android:textSize="32sp"
+            android:textStyle="bold" />
 
         <LinearLayout
             android:id="@+id/extras"
@@ -101,20 +103,52 @@
             android:gravity="center_vertical"
             tools:text="2013 ● 94 min ● Animation"
             android:textSize="@dimen/detail_meta_text_size"
-            android:textColor="@color/secondary_text_color" />
+            android:textColor="@color/streaming_secondary" />
+
+        <Button
+            android:id="@+id/play_button"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_below="@id/meta"
+            android:layout_toStartOf="@+id/stream_list_button"
+            android:layout_alignParentStart="true"
+            android:layout_marginEnd="8dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/streaming_primary"
+            android:text="@string/mobile_stream_watch"
+            android:textAllCaps="false"
+            android:textColor="@color/streaming_primary_text"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/stream_list_button"
+            android:layout_width="wrap_content"
+            android:layout_height="52dp"
+            android:layout_below="@id/meta"
+            android:layout_alignParentEnd="true"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/streaming_panel"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/mobile_stream_list"
+            android:textAllCaps="false"
+            android:textColor="@color/streaming_text"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/synopsis"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_below="@id/meta"
+            android:layout_below="@id/stream_list_button"
             android:layout_marginTop="@dimen/detail_vertical_offset"
             tools:text="Lorem ipsum dolor sit amet, consectetur adipiscing elit. Morbi ac scelerisque diam. Etiam porttitor nibh vitae purus luctus, a efficitur orci aliquam. Nulla varius mollis nisi at sagittis. Nam consectetur augue eu consequat feugiat. Aliquam."
             android:textDirection="locale"
             android:maxLines="5"
             android:ellipsize="end"
             android:textSize="@dimen/detail_desc_text_size"
-            android:textColor="@color/text_color" />
+            android:textColor="@color/streaming_text" />
     </RelativeLayout>
 
     <LinearLayout

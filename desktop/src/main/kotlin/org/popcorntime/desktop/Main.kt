@@ -3,10 +3,16 @@ package org.popcorntime.desktop
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.DropdownMenu
+import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Slider
 import androidx.compose.material.darkColors
@@ -14,7 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -29,20 +37,24 @@ import androidx.compose.ui.window.rememberWindowState
 import org.popcorntime.shared.DownloadPhase
 import org.popcorntime.shared.PlaybackPhase
 import org.popcorntime.shared.TitleType
+import org.popcorntime.shared.StreamingResolution
 import org.popcorntime.shared.LibraryKind
 import org.popcorntime.shared.DiscoveryFilter
 import org.popcorntime.shared.CatalogTitle
-import org.popcorntime.ui.CatalogCard
+import org.popcorntime.ui.StreamingAction
+import org.popcorntime.ui.StreamingHero
+import org.popcorntime.ui.StreamingPalette
+import org.popcorntime.ui.StreamingPosterCard
 import org.popcorntime.ui.CatalogMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val background = Color(0xFF10131B)
-private val surface = Color(0xFF202632)
-private val accent = Color(0xFF81A8FF)
-private val foreground = Color(0xFFF1F4FA)
-private val muted = Color(0xFFADB5C4)
+private val background = StreamingPalette.background
+private val surface = StreamingPalette.surface
+private val accent = StreamingPalette.accent
+private val foreground = StreamingPalette.text
+private val muted = StreamingPalette.muted
 
 fun main() = application {
     val controller = remember { AppController(AppStore(AppStore.defaultDirectory())) }
@@ -72,15 +84,13 @@ private fun Label(text: String, size: Int = 16, color: Color = foreground, bold:
 
 @Composable
 private fun Action(text: String, onClick: () -> Unit, selected: Boolean = false) {
-    Box(Modifier.background(if (selected) Color(0xFF344C7C) else surface, RoundedCornerShape(8.dp))
-        .clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 10.dp)) {
-        Label(text, 14, if (selected) foreground else muted, true)
-    }
+    StreamingAction(text, onClick, primary = selected)
 }
 
 @Composable
 private fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
-    Box(modifier.background(surface, RoundedCornerShape(8.dp)).padding(12.dp)) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.clip(shape).background(surface).border(1.dp, StreamingPalette.border, shape).padding(12.dp)) {
         if (value.isEmpty()) Label(placeholder, 15, muted)
         BasicTextField(value, onChange, Modifier.fillMaxWidth(), singleLine = true,
             textStyle = TextStyle(color = foreground, fontSize = 16.sp), cursorBrush = SolidColor(accent))
@@ -88,106 +98,292 @@ private fun Field(value: String, onChange: (String) -> Unit, placeholder: String
 }
 
 @Composable
-private fun App(c: AppController) {
-    Column(Modifier.fillMaxSize().background(background).padding(20.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+private fun Navigation(c: AppController, horizontal: Boolean) {
+    val entries = listOf("Explorar", "Filmes", "Séries", "Biblioteca", "Perfis", "Abrir mídia", "Downloads", "Configurações")
+    val section = when (c.screen) {
+        Screen.CATALOG -> if (c.exploring) "Explorar" else if (c.type == TitleType.MOVIE) "Filmes" else "Séries"
+        Screen.LIBRARY -> "Biblioteca"
+        Screen.PROFILES -> "Perfis"
+        Screen.OPEN -> "Abrir mídia"
+        Screen.DOWNLOADS -> "Downloads"
+        Screen.SETTINGS -> "Configurações"
+        else -> ""
+    }
+    fun open(name: String) {
+        when (name) {
+            "Explorar" -> c.explore()
+            "Filmes", "Séries" -> c.browse(if (name == "Filmes") TitleType.MOVIE else TitleType.SERIES)
+            "Biblioteca" -> c.navigate(Screen.LIBRARY)
+            "Perfis" -> c.navigate(Screen.PROFILES)
+            "Abrir mídia" -> c.navigate(Screen.OPEN)
+            "Downloads" -> c.navigate(Screen.DOWNLOADS)
+            "Configurações" -> c.navigate(Screen.SETTINGS)
+        }
+    }
+    if (horizontal) {
+        Row(Modifier.fillMaxWidth().background(StreamingPalette.raised).horizontalScroll(rememberScrollState()).padding(8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Label("Popcorn Time", 24, foreground, true)
-            Spacer(Modifier.weight(1f))
-            Action("Catálogo", { c.navigate(Screen.CATALOG); c.loadCatalog() }, c.screen == Screen.CATALOG)
-            Action("Biblioteca", { c.navigate(Screen.LIBRARY) }, c.screen == Screen.LIBRARY)
-            Action("Perfis", { c.navigate(Screen.PROFILES) }, c.screen == Screen.PROFILES)
-            Action("Abrir", { c.navigate(Screen.OPEN) }, c.screen == Screen.OPEN)
-            Action("Downloads", { c.navigate(Screen.DOWNLOADS) }, c.screen == Screen.DOWNLOADS)
-            Action("Configurações", { c.navigate(Screen.SETTINGS) }, c.screen == Screen.SETTINGS)
+            entries.forEach { Action(it, { open(it) }, section == it) }
         }
-        Spacer(Modifier.height(16.dp))
-        if (c.screen in setOf(Screen.DETAILS, Screen.STREAMS, Screen.PLAYER, Screen.DISCOVERY)) {
+    } else {
+        Column(Modifier.width(200.dp).fillMaxHeight().background(StreamingPalette.raised).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Label("Popcorn Time", 21, foreground, true)
+            Label("DESKTOP", 11, accent, true)
+            Spacer(Modifier.height(20.dp))
+            entries.forEach { name ->
+                StreamingAction(name, { open(name) }, primary = section == name, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun App(c: AppController) {
+    if (c.screen == Screen.DETAILS) {
+        DetailsScreen(c)
+        return
+    }
+    if (c.screen == Screen.PLAYER) {
+        Column(Modifier.fillMaxSize().background(background).padding(16.dp)) {
             Action("Voltar", { c.back() })
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            c.error?.let { Label("Erro · " + it, 15, Color(0xFFFF9D9D)) }
+            PlayerScreen(c)
         }
-        c.error?.let { Label("Erro · " + it, 15, Color(0xFFFF9D9D)); Spacer(Modifier.height(8.dp)) }
-        c.notice?.let { CatalogMessage(it); Spacer(Modifier.height(8.dp)) }
-        if (c.busy) {
-            Box(Modifier.fillMaxWidth().height(3.dp).background(accent))
-            Spacer(Modifier.height(10.dp))
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
+        val compact = maxWidth < 820.dp
+        Column {
+            if (compact) Navigation(c, horizontal = true)
+            Row(Modifier.fillMaxSize()) {
+                if (!compact) Navigation(c, horizontal = false)
+                Column(Modifier.fillMaxHeight().weight(1f).padding(20.dp)) {
+                    if (c.screen in setOf(Screen.STREAMS, Screen.DISCOVERY)) {
+                        Action("Voltar", { c.back() })
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    c.error?.let { Label("Erro · " + it, 15, Color(0xFFFF9D9D)); Spacer(Modifier.height(8.dp)) }
+                    c.notice?.let { CatalogMessage(it); Spacer(Modifier.height(8.dp)) }
+                    if (c.busy) {
+                        Box(Modifier.fillMaxWidth().height(3.dp).background(accent))
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    when (c.screen) {
+                        Screen.CATALOG -> CatalogScreen(c)
+                        Screen.STREAMS -> StreamsScreen(c)
+                        Screen.DOWNLOADS -> DownloadsScreen(c)
+                        Screen.LIBRARY -> LibraryScreen(c)
+                        Screen.PROFILES -> ProfilesScreen(c)
+                        Screen.DISCOVERY -> DiscoveryScreen(c)
+                        Screen.OPEN -> OpenScreen(c)
+                        Screen.SETTINGS -> SettingsScreen(c)
+                        else -> Unit
+                    }
+                }
+            }
         }
-        when (c.screen) {
-            Screen.CATALOG -> CatalogScreen(c)
-            Screen.DETAILS -> DetailsScreen(c)
-            Screen.STREAMS -> StreamsScreen(c)
-            Screen.PLAYER -> PlayerScreen(c)
-            Screen.DOWNLOADS -> DownloadsScreen(c)
-            Screen.LIBRARY -> LibraryScreen(c)
-            Screen.PROFILES -> ProfilesScreen(c)
-            Screen.DISCOVERY -> DiscoveryScreen(c)
-            Screen.OPEN -> OpenScreen(c)
-            Screen.SETTINGS -> SettingsScreen(c)
+    }
+}
+
+@Composable
+private fun artwork(title: CatalogTitle, hero: Boolean = false): ImageBitmap? {
+    val image by produceState<ImageBitmap?>(null, title.id, title.background, title.poster, hero) {
+        value = withContext(Dispatchers.IO) {
+            val preferred = if (hero) title.background.ifBlank { title.poster } else title.poster
+            val result = preferred.takeIf { it.isNotBlank() }?.let { PosterLoader.load(it) }
+            result ?: title.poster.takeIf { hero && it.isNotBlank() && it != preferred }?.let { PosterLoader.load(it) }
+        }
+    }
+    return image
+}
+
+@Composable
+private fun Poster(title: CatalogTitle, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val image = artwork(title)
+    StreamingPosterCard(title.title, title.year, image, onClick, modifier)
+}
+
+@Composable
+private fun PosterSection(label: String, titles: List<CatalogTitle>, c: AppController, all: (() -> Unit)? = null) {
+    if (titles.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Label(label, 22, foreground, true)
+            Spacer(Modifier.weight(1f))
+            if (all != null) StreamingAction("Ver todos", all)
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(titles, key = { it.id }) { title ->
+                Poster(title, { c.details(title) }, Modifier.width(144.dp))
+            }
         }
     }
 }
 
 @Composable
 private fun CatalogScreen(c: AppController) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Action("Filmes", { c.changeType(TitleType.MOVIE) }, c.type == TitleType.MOVIE)
-        Action("Séries", { c.changeType(TitleType.SERIES) }, c.type == TitleType.SERIES)
-    }
-    Spacer(Modifier.height(12.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Field(c.query, c::search, "Buscar título, ator, diretor ou gênero", Modifier.weight(1f))
-        Action("Filtros", { DesktopDialogs.filters(c.searchFilter)?.let(c::filterSearch) })
-        if (c.searchFilter != DiscoveryFilter()) Action("Limpar", { c.filterSearch(DiscoveryFilter()) })
-    }
-    val suggestions = c.suggestions()
-    if (suggestions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        suggestions.forEach { Action(it, { c.search(it) }) }
-    }
-    Spacer(Modifier.height(12.dp))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (c.query.isBlank() && c.recommendations.isNotEmpty()) {
-            item { Label("Para você", 20, foreground, true) }
-            item {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    c.recommendations.forEach { title -> Action(title.title, { c.details(title) }) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field(c.query, c::search, "Buscar filmes e séries", Modifier.weight(1f))
+            Action("Filtros", { DesktopDialogs.filters(c.searchFilter)?.let(c::filterSearch) })
+            if (c.searchFilter != DiscoveryFilter()) Action("Limpar", { c.filterSearch(DiscoveryFilter()) })
+        }
+        val suggestions = c.suggestions()
+        if (suggestions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            suggestions.forEach { Action(it, { c.search(it) }) }
+        }
+        if (c.exploring && c.query.isBlank()) {
+            val featured = c.titles.firstOrNull { it.background.isNotBlank() } ?: c.titles.firstOrNull()
+            val recent = remember(c.libraryRevision, c.library.activeId) {
+                c.library.entries().filter { it.record.continueWatching }.sortedByDescending { it.record.updatedAt }
+                    .map { it.title }.distinctBy { it.id }
+            }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(26.dp)) {
+                if (featured != null) item {
+                    val art = artwork(featured, hero = true)
+                    StreamingHero(art, Modifier.height(300.dp)) {
+                        Label("CINEMA EM CASA", 11, accent, true)
+                        Spacer(Modifier.height(10.dp))
+                        Label(featured.title, 36, foreground, true)
+                        if (featured.year.isNotBlank()) Label(featured.year, 15, muted)
+                        Spacer(Modifier.height(14.dp))
+                        BasicText(featured.description.take(170), maxLines = 2,
+                            style = TextStyle(color = StreamingPalette.secondary, fontSize = 15.sp))
+                        Spacer(Modifier.height(18.dp))
+                        StreamingAction("Ver detalhes", { c.details(featured) }, primary = true)
+                    }
+                }
+                item { PosterSection("Continuar assistindo", recent, c) }
+                item { PosterSection("Filmes em destaque", c.titles.take(24), c) { c.browse(TitleType.MOVIE) } }
+                item { PosterSection("Séries em destaque", c.homeSeries.toList().take(24), c) { c.browse(TitleType.SERIES) } }
+                if (c.recommendations.isNotEmpty()) item {
+                    PosterSection("Para você", c.recommendations.toList(), c)
                 }
             }
-            item { Label("Explorar catálogo", 20, foreground, true) }
-        }
-        items(c.titles, key = { it.id }) { title ->
-            val poster by produceState<ImageBitmap?>(null, title.poster) {
-                if (title.poster.isNotBlank()) value = withContext(Dispatchers.IO) { PosterLoader.load(title.poster) }
+        } else {
+            Label(if (c.query.isNotBlank()) "Resultados da busca" else if (c.type == TitleType.MOVIE) "Filmes" else "Séries", 24, foreground, true)
+            LazyVerticalGrid(GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                gridItems(c.titles, key = { it.id }) { title -> Poster(title, { c.details(title) }) }
+                item { StreamingAction("Carregar mais", { c.loadCatalog(next = true) }) }
             }
-            CatalogCard(title.title, title.year, poster) { c.details(title) }
         }
-        item { Action("Carregar mais", { c.loadCatalog(next = true) }) }
+    }
+}
+
+@Composable
+private fun Choice(label: String, value: String, options: List<String>, onChoose: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        StreamingAction("$label · $value", { expanded = true })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.background(StreamingPalette.raised)) {
+            options.forEach { option ->
+                DropdownMenuItem(onClick = { expanded = false; onChoose(option) }) {
+                    Label(option, 15, if (option == value) accent else foreground, option == value)
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun DetailsScreen(c: AppController) {
     val title = c.selected ?: return
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Label(title.title, 28, foreground, true)
-        CatalogMessage(title.year)
-        Label(title.description, 16, muted)
-        val revision = c.libraryRevision
-        val marks = remember(revision, title.id) { c.library.entries().filter { it.title.id == title.id } }
-        val favorite = marks.any { it.record.favorite }
-        val later = marks.any { it.record.watchLater }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action(if (favorite) "Remover favorito" else "Favoritar", { c.mark(title, favorite = !favorite) }, favorite)
-            Action(if (later) "Remover da lista" else "Minha lista", { c.mark(title, later = !later) }, later)
-            Action("Similares", { c.showSimilar(title) })
-            Action("Coleção", { DesktopDialogs.text("Nome da coleção")?.let { c.collectTitle(it, title) } })
+    val art = artwork(title, hero = true)
+    val revision = c.libraryRevision
+    val marks = remember(revision, title.id) { c.library.entries().filter { it.title.id == title.id } }
+    val later = marks.any { it.record.watchLater }
+    val favorite = marks.any { it.record.favorite }
+    var resolution by remember(title.id, c.detailVideoId) { mutableStateOf("Automática") }
+    var showVersions by remember(title.id, c.detailVideoId) { mutableStateOf(false) }
+    val resolutions = c.detailStreams.mapNotNull { StreamingResolution.height(it.label) }
+        .distinct().sortedDescending().mapNotNull { StreamingResolution.fromHeight(it) }
+    Column(Modifier.fillMaxSize().background(background).verticalScroll(rememberScrollState())) {
+        Box(Modifier.fillMaxWidth().height(365.dp)) {
+            if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                listOf(background.copy(alpha = .94f), background.copy(alpha = .61f), background.copy(alpha = .1f)))))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                listOf(Color.Transparent, background.copy(alpha = .18f), background))))
+            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Action("Voltar", { c.back() })
+                Spacer(Modifier.weight(1f))
+                Action(if (later) "Na minha lista" else "Minha lista", { c.mark(title, later = !later) }, later)
+            }
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(.7f).padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Label(listOf(if (title.type == TitleType.MOVIE) "Filme" else "Série", title.year, title.runtime)
+                    .filter(String::isNotBlank).joinToString("  ·  "), 15, accent, true)
+                Label(title.title, 42, foreground, true)
+                if (title.genres.isNotEmpty()) Label(title.genres.take(3).joinToString("  ·  "), 15, StreamingPalette.secondary)
+            }
         }
-        if (title.type == TitleType.MOVIE) Action("Ver fontes", { c.findStreams(title.id) }, true)
-        else title.episodes.sortedWith(compareBy(org.popcorntime.shared.Episode::season,
-            org.popcorntime.shared.Episode::number)).forEach { episode ->
-            val watched = marks.any { it.videoId == episode.id && it.record.completed }
-            Action("T" + episode.season + " E" + episode.number + "  " + episode.title + if (watched) " · Assistido" else "",
-                { c.findStreams(episode.id) })
+        Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (title.type == TitleType.SERIES) {
+                val episodes = title.episodes.sortedWith(compareBy(org.popcorntime.shared.Episode::season,
+                    org.popcorntime.shared.Episode::number))
+                val current = episodes.firstOrNull { it.id == c.detailVideoId }
+                if (current != null) {
+                    val seasons = episodes.map { it.season }.distinct()
+                    val seasonLabel: (Int) -> String = { if (it == 0) "Especiais" else "Temporada $it" }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Choice("Temporada", seasonLabel(current.season), seasons.map(seasonLabel)) { selected ->
+                            val n = seasons.firstOrNull { seasonLabel(it) == selected }
+                            episodes.firstOrNull { it.season == n }?.let { c.loadDetailStreams(it.id) }
+                        }
+                        val seasonEpisodes = episodes.filter { it.season == current.season }
+                        val episodeLabel: (org.popcorntime.shared.Episode) -> String = {
+                            "E" + it.number + if (it.title.isBlank()) "" else " · " + it.title
+                        }
+                        Choice("Episódio", episodeLabel(current), seasonEpisodes.map(episodeLabel)) { selected ->
+                            seasonEpisodes.firstOrNull { episodeLabel(it) == selected }?.let { c.loadDetailStreams(it.id) }
+                        }
+                    }
+                } else CatalogMessage(if (c.busy) "Carregando episódios…" else "Nenhum episódio disponível.")
+            }
+            if (c.detailStreamsLoading || (c.busy && c.detailVideoId.isBlank())) {
+                CatalogMessage("Preparando opções de reprodução…")
+            } else if (c.detailStreams.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val continuing = marks.any { it.videoId == c.detailVideoId && it.record.positionMs > 5_000 && !it.record.completed }
+                    StreamingAction(if (continuing) "Continuar" else "Assistir",
+                        { c.playDetail(if (resolution == "Automática") null else resolution) }, primary = true)
+                    if (resolutions.isNotEmpty()) Choice("Resolução", resolution, listOf("Automática") + resolutions) {
+                        resolution = it
+                    }
+                }
+            } else if (c.detailStreamsError != null) {
+                CatalogMessage(c.detailStreamsError.orEmpty())
+                if (c.detailVideoId.isNotBlank()) Action("Tentar novamente", { c.loadDetailStreams(c.detailVideoId) })
+            }
+            if (title.description.isNotBlank()) {
+                Label("Sinopse", 21, foreground, true)
+                Label(title.description, 16, StreamingPalette.secondary)
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Action(if (favorite) "Remover favorito" else "Favoritar", { c.mark(title, favorite = !favorite) }, favorite)
+                Action("Similares", { c.showSimilar(title) })
+                Action("Coleção", { DesktopDialogs.text("Nome da coleção")?.let { c.collectTitle(it, title) } })
+            }
+            if (c.detailStreams.size > 1) {
+                Action(if (showVersions) "Ocultar versões" else "Outras versões", { showVersions = !showVersions })
+                if (showVersions) c.detailStreams.forEach { stream ->
+                    Column(Modifier.fillMaxWidth().background(surface, RoundedCornerShape(13.dp)).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Label(stream.label, 15, foreground, true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("Assistir", { c.playDetail(chosen = stream) }, true)
+                            Action("Baixar", { c.addDownload(stream.location, title.title, stream.fileIndex, stream.sizeBytes) })
+                        }
+                    }
+                }
+            }
+            c.error?.let { Label("Erro · " + it, 15, Color(0xFFFF9D9D)) }
         }
     }
 }

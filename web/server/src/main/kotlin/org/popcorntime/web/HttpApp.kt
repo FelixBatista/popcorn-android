@@ -3,7 +3,9 @@ package org.popcorntime.web
 import com.sun.net.httpserver.HttpExchange
 import kotlinx.serialization.json.*
 import org.popcorntime.shared.CatalogTitle
+import org.popcorntime.shared.BrowserSourceCompatibility
 import org.popcorntime.shared.HttpByteRange
+import org.popcorntime.shared.StreamingResolution
 import org.popcorntime.shared.TitleType
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -122,6 +124,9 @@ internal class HttpApp(
                         buildJsonObject {
                             put("id", id)
                             put("label", source.label.take(1000))
+                            StreamingResolution.height(source.label)?.let { put("resolutionHeight", it) }
+                            StreamingResolution.fromLabel(source.label)?.let { put("resolution", it) }
+                            put("compatibilityRank", BrowserSourceCompatibility.rank(source.label))
                             source.fileIndex?.let { put("fileIndex", it) }
                         }
                     }

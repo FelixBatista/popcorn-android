@@ -37,12 +37,15 @@ object StreamRecommendations {
                     ?.linkDownstreamBandwidthKbps?.toLong()?.takeIf { it > 0 }
             } else null
         }.getOrNull()
+        val diskSpace = StorageUtils.getDownloadDirectory(context).usableSpace.takeIf { it > 0 }
+        val sizeLimit = PrefUtils.get(context, Prefs.STREAM_MAX_SIZE_GB, 0)
+            .takeIf { it > 0 }?.toLong()?.times(1024L * 1024 * 1024)
         return SourceEnvironment(
             screenHeight = minOf(display.widthPixels, display.heightPixels).takeIf { it > 0 },
             preferredHeight = SourceSelectionPolicy.height(preferred),
             supportedCodecs = codecs,
             availableKbps = bandwidth,
-            freeBytes = StorageUtils.getDownloadDirectory(context).usableSpace.takeIf { it > 0 },
+            freeBytes = listOfNotNull(diskSpace, sizeLimit).minOrNull(),
             preferredSubtitle = PrefUtils.get(context, Prefs.SUBTITLE_DEFAULT, ""),
         )
     }

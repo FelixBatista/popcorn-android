@@ -6,9 +6,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
@@ -19,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import butter.droid.base.content.preferences.DefaultQuality
 import butter.droid.base.providers.media.StreamOptions
 import butter.droid.base.providers.media.models.Media
@@ -175,7 +175,7 @@ class TVStreamPicker(
         list = rows
         scroll = scrolling
         val popup = PopupWindow(scrolling, popupWidth, minOf(dp(64), popupMaxHeight), true).apply {
-            setBackgroundDrawable(rounded(Color.rgb(36, 38, 48)))
+            setBackgroundDrawable(ContextCompat.getDrawable(host, R.drawable.streaming_panel))
             isOutsideTouchable = true
             isClippingEnabled = true
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
@@ -456,16 +456,8 @@ class TVStreamPicker(
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    private fun focusBackground(): StateListDrawable = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), rounded(Color.rgb(64, 81, 169)))
-        addState(intArrayOf(android.R.attr.state_selected), rounded(Color.rgb(50, 59, 110)))
-        addState(intArrayOf(), rounded(Color.rgb(43, 45, 54)))
-    }
-
-    private fun rounded(color: Int) = GradientDrawable().apply {
-        cornerRadius = dp(6).toFloat()
-        setColor(color)
-    }
+    private fun focusBackground(): Drawable =
+        requireNotNull(ContextCompat.getDrawable(host, R.drawable.streaming_focus))
 
     private fun dp(value: Int) = (value * host.resources.displayMetrics.density + 0.5f).toInt()
 

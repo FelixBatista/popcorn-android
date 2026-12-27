@@ -111,13 +111,7 @@ object SourceSelectionPolicy {
         return abs(first - second) <= 2_000
     }
 
-    fun height(label: String?): Int? {
-        if (label.isNullOrBlank()) return null
-        val lower = label.lowercase()
-        if ("4k" in lower || "uhd" in lower) return 2160
-        return Regex("""(?:^|[^0-9])(480|576|720|1080|1440|2160|4320)p(?:[^0-9]|$)""")
-            .find(lower)?.groupValues?.get(1)?.toIntOrNull()
-    }
+    fun height(label: String?): Int? = StreamingResolution.height(label)
 
     fun codec(label: String?): String? {
         val lower = label?.lowercase() ?: return null

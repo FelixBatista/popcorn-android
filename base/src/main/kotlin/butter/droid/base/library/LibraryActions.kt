@@ -14,6 +14,27 @@ import java.util.concurrent.Executors
 object LibraryActions {
     private val worker = Executors.newSingleThreadExecutor()
 
+    /** Read or toggle the current profile's watch-later flag off the UI thread. */
+    fun watchLater(activity: Activity, info: StreamInfo, toggle: Boolean = false, onResult: (Boolean?) -> Unit) {
+        val context = activity.applicationContext
+        val profile = LibraryStore.activeProfileId(context)
+        worker.execute {
+            val result = runCatching {
+                synchronized(LibraryStore) {
+                    if (LibraryStore.activeProfileId(context) != profile ||
+                        !LibraryStore.allows(context, info.getMedia(), profile)) return@synchronized null
+                    val current = LibraryStore.record(context, info)?.watchLater == true
+                    if (toggle) LibraryStore.setFlags(context, info, later = !current)
+                    if (toggle) !current else current
+                }
+            }.getOrNull()
+            activity.runOnUiThread {
+                if (!activity.isFinishing && !activity.isDestroyed &&
+                    LibraryStore.activeProfileId(context) == profile) onResult(result)
+            }
+        }
+    }
+
     fun show(activity: Activity, info: StreamInfo) {
         if (!LibraryStore.allows(activity, info.getMedia())) return
         worker.execute {
